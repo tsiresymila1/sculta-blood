@@ -51,3 +51,31 @@ pub fn split_triangle(tri: Vec<sculta_blood.math.Vec3>, pl: Plane) -> (Vec<scult
         }
     }
 }
+
+pub fn mesh_planes(m: sculta_blood.mesh.Mesh) -> Vec<Plane> {
+    let out: Vec<Plane> = []
+    let tn = m.triangle_count()
+    loop (t: u64 = 0) {
+        if t >= tn { break }
+        let i0 = m.indices.get(t * 3) catch { NotFound {} => 0 }
+        let i1 = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
+        let i2 = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+        let p0 = m.positions.get(i0) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let p1 = m.positions.get(i1) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let p2 = m.positions.get(i2) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        out.push(Plane.from_points(p0, p1, p2))
+        continue(t + 1)
+    }
+    out
+}
+
+pub fn point_inside_convex(planes: Vec<Plane>, p: sculta_blood.math.Vec3) -> bool {
+    let n = planes.len()
+    loop (i: u64 = 0) {
+        if i >= n { break true }
+        let pl = planes.get(i) catch { NotFound {} => Plane { p: sculta_blood.math.Vec3.zero(), n: sculta_blood.math.Vec3.new(0.0,0.0,1.0) } }
+        let d = Plane.classify_point(pl, p)
+        if d > 0.0001 { break false }
+        continue(i + 1)
+    }
+}
