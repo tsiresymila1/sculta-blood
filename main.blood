@@ -276,9 +276,10 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
             return 0
         } else if cmd == "view" {
             let expr = if n > 1 { args.get(1) catch { NotFound {} => demo_expr() } } else { demo_expr() }
-            // if arg looks like a file path, load OBJ; else eval expression
             provide { sculta_blood.gpu.Sdl } {
-                if expr.ends_with(".obj") {
+                if expr == "tea" {
+                    return sculta_blood.gpu.view_scene(tea_scene())?
+                } else if expr.ends_with(".obj") {
                     return sculta_blood.gpu.view_obj(expr)?
                 } else {
                     let m = sculta_blood.pipe.eval(expr)?

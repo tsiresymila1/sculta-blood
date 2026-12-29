@@ -11,7 +11,7 @@
 #include <QuartzCore/CAMetalLayer.h>
 #endif
 
-typedef struct { float px,py,pz,nx,ny,nz; } Vertex;
+typedef struct { float px,py,pz,nx,ny,nz,r,g,b; } Vertex;
 typedef struct { float m[16]; float light[4]; } Uniforms;
 
 typedef struct {
@@ -36,10 +36,10 @@ typedef struct {
 static const char *WGSL =
 "struct U { mvp: mat4x4f, light: vec4f };\n"
 "@group(0) @binding(0) var<uniform> u: U;\n"
-"struct VSIn { @location(0) pos: vec3f, @location(1) nor: vec3f };\n"
-"struct VSOut { @builtin(position) p: vec4f, @location(0) n: vec3f };\n"
-"@vertex fn vs_main(in: VSIn) -> VSOut { var o: VSOut; o.p = u.mvp * vec4f(in.pos, 1.0); o.n = in.nor; return o; }\n"
-"@fragment fn fs_main(in: VSOut) -> @location(0) vec4f { let l = normalize(u.light.xyz); let nn = normalize(in.n); let nd = max(dot(nn,l), -dot(nn,l)*0.4); let shade = 0.18 + 0.82*nd; return vec4f(vec3f(0.88,0.43,0.27) * shade, 1.0); }\n";
+"struct VSIn { @location(0) pos: vec3f, @location(1) nor: vec3f, @location(2) col: vec3f };\n"
+"struct VSOut { @builtin(position) p: vec4f, @location(0) n: vec3f, @location(1) col: vec3f };\n"
+"@vertex fn vs_main(in: VSIn) -> VSOut { var o: VSOut; o.p = u.mvp * vec4f(in.pos, 1.0); o.n = in.nor; o.col = in.col; return o; }\n"
+"@fragment fn fs_main(in: VSOut) -> @location(0) vec4f { let l = normalize(u.light.xyz); let nn = normalize(in.n); let nd = max(dot(nn,l), -dot(nn,l)*0.4); let shade = 0.18 + 0.82*nd; return vec4f(in.col * shade, 1.0); }\n";
 
 static void on_adapter(WGPURequestAdapterStatus status, WGPUAdapter adapter, WGPUStringView message, void* userdata1, void* userdata2) {
     (void)message; (void)userdata2;
@@ -82,9 +82,9 @@ static void push_tri(Vertex *v, int *n, float ax,float ay,float az,float bx,floa
     float ux=bx-ax, uy=by-ay, uz=bz-az, wx=cx-ax, wy=cy-ay, wz=cz-az;
     float nx=uy*wz-uz*wy, ny=uz*wx-ux*wz, nz=ux*wy-uy*wx;
     float l=sqrtf(nx*nx+ny*ny+nz*nz); if(l>0){nx/=l;ny/=l;nz/=l;}
-    v[*n]=(Vertex){ax,ay,az,nx,ny,nz}; (*n)++;
-    v[*n]=(Vertex){bx,by,bz,nx,ny,nz}; (*n)++;
-    v[*n]=(Vertex){cx,cy,cz,nx,ny,nz}; (*n)++;
+    v[*n]=(Vertex){ax,ay,az,nx,ny,nz,0.88f,0.43f,0.27f}; (*n)++;
+    v[*n]=(Vertex){bx,by,bz,nx,ny,nz,0.88f,0.43f,0.27f}; (*n)++;
+    v[*n]=(Vertex){cx,cy,cz,nx,ny,nz,0.88f,0.43f,0.27f}; (*n)++;
 }
 
 static Vertex *make_cube_mesh(uint32_t *count) {
@@ -232,13 +232,14 @@ static uint64_t sculta_wgpu_init_with_verts(uint64_t window_ptr, uint32_t width,
     WGPUShaderModule shader = wgpuDeviceCreateShaderModule(ctx->device, &smd);
 
     // Pipeline
-    WGPUVertexAttribute attrs[2] = {0};
+    WGPUVertexAttribute attrs[3] = {0};
     attrs[0].format = WGPUVertexFormat_Float32x3; attrs[0].offset = 0; attrs[0].shaderLocation = 0;
     attrs[1].format = WGPUVertexFormat_Float32x3; attrs[1].offset = 12; attrs[1].shaderLocation = 1;
+    attrs[2].format = WGPUVertexFormat_Float32x3; attrs[2].offset = 24; attrs[2].shaderLocation = 2;
     WGPUVertexBufferLayout vbl = {0};
     vbl.arrayStride = sizeof(Vertex);
     vbl.stepMode = WGPUVertexStepMode_Vertex;
-    vbl.attributeCount = 2;
+    vbl.attributeCount = 3;
     vbl.attributes = attrs;
 
     WGPUBlendState blend = {0};
@@ -351,7 +352,7 @@ int32_t sculta_wgpu_render_frame(uint64_t ctx_ptr, float angle) {
 }
 
 uint64_t sculta_wgpu_init(uint64_t window_ptr, uint32_t width, uint32_t height, const float *vertices, size_t floats_count) {
-    uint32_t vertex_count = (uint32_t)(floats_count / 6);
+    uint32_t vertex_count = (uint32_t)(floats_count / 9);
     return sculta_wgpu_init_with_verts(window_ptr, width, height, (const Vertex*)vertices, vertex_count);
 }
 
