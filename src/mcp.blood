@@ -88,7 +88,7 @@ pub fn serve() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
         let b = std.bytes.Bytes.new()
         let n = std.sys.Stdio.read_in(mut b)?
         if n == 0 { break 0 }
-        let chunk = b.view_of().to_str() catch { std.Malformed { .. } => "" }
+        let chunk = b.view_of().to_str() catch { std.Malformed { .. } => continue(acc_s) }
         let cur = ""
         cur.push(acc_s)
         cur.push(chunk)
