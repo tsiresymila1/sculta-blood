@@ -63,7 +63,7 @@ fn handle(line: str) -> str {
     if line.contains("\"method\":\"notifications/initialized\"") { return "" }
     if line.contains("\"method\":\"ping\"") { return "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}" }
     if line.contains("\"method\":\"tools/list\"") {
-        return "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[{\"name\":\"eval\",\"description\":\"Evaluate Sculta expression\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"expr\":{\"type\":\"string\"}},\"required\":[\"expr\"]}},{\"name\":\"inspect\",\"description\":\"Inspect mesh\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"expr\":{\"type\":\"string\"}},\"required\":[\"expr\"]}},{\"name\":\"export_obj\",\"description\":\"Export OBJ\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"expr\":{\"type\":\"string\"}},\"required\":[\"expr\"]}}]}}"
+        return "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[{\"name\":\"eval\",\"description\":\"Evaluate Sculta expression\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"expr\":{\"type\":\"string\"}},\"required\":[\"expr\"]}},{\"name\":\"inspect\",\"description\":\"Inspect mesh (bounds/volume/area)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"expr\":{\"type\":\"string\"}},\"required\":[\"expr\"]}},{\"name\":\"export_obj\",\"description\":\"Export OBJ\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"expr\":{\"type\":\"string\"}},\"required\":[\"expr\"]}},{\"name\":\"export_step\",\"description\":\"Export STEP\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"expr\":{\"type\":\"string\"}},\"required\":[\"expr\"]}},{\"name\":\"render_info\",\"description\":\"Render guidance\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"expr\":{\"type\":\"string\"}},\"required\":[\"expr\"]}}]}}"
     }
     if line.contains("\"method\":\"tools/call\"") {
         let expr = extract_expr(line)
@@ -71,6 +71,9 @@ fn handle(line: str) -> str {
             sculta_blood.inspect_expr(expr) catch { std.Malformed { .. } => "error: malformed expression" }
         } else if line.contains("\"name\":\"export_obj\"") {
             sculta_blood.eval_to_obj(expr) catch { std.Malformed { .. } => "error: malformed expression" }
+        } else if line.contains("\"name\":\"export_step\"") {
+            let m = sculta_blood.pipe.eval(expr) catch { std.Malformed { .. } => sculta_blood.mesh.Mesh.empty() }
+            sculta_blood.export.mesh_to_step("model", m)
         } else {
             sculta_blood.eval_summary(expr) catch { std.Malformed { .. } => "error: malformed expression" }
         }
