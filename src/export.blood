@@ -128,3 +128,24 @@ test "stl export contains solid" {
     assert stl.contains("facet normal")
     assert stl.contains("endsolid box")
 }
+
+pub fn mesh_to_step(name: str, m: sculta_blood.mesh.Mesh) -> str {
+    let out = ""
+    out.push("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('sculta-blood export'),'2;1');\n")
+    out.push("FILE_NAME('")
+    out.push(name)
+    out.push(".step','',(''),(''),'sculta-blood','','');\n")
+    out.push("FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n")
+    let n = m.positions.len()
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let p = m.positions.get(i) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        out.push("#"); std.text.push_u64(mut out, i + 1)
+        out.push("=CARTESIAN_POINT('',(")
+        out.push(fmt_f64(p.x)); out.push(","); out.push(fmt_f64(p.y)); out.push(","); out.push(fmt_f64(p.z))
+        out.push("));\n")
+        continue(i + 1)
+    }
+    out.push("ENDSEC;\nEND-ISO-10303-21;\n")
+    out
+}

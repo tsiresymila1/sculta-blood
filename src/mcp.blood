@@ -1,0 +1,6 @@
+namespace sculta_blood.mcp
+
+pub fn serve() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"sculta-blood\",\"version\":\"0.1.0\"}}}\n")?
+    0
+}

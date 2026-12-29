@@ -211,6 +211,47 @@ pub fn render_ppm(m: sculta_blood.mesh.Mesh, width: u64, height: u64, cam: Camer
     out
 }
 
+pub fn render_4view_png(m: sculta_blood.mesh.Mesh, w: u64, h: u64) -> Vec<u8> {
+    let half_w = w / 2
+    let half_h = h / 2
+    let cams: Vec<Camera> = []
+    cams.push(Camera { eye: sculta_blood.math.Vec3.new(0.0, -5.0, 2.0), target: sculta_blood.math.Vec3.new(0.0,0.0,0.0), fov_deg: 50.0 })
+    cams.push(Camera { eye: sculta_blood.math.Vec3.new(5.0, 0.0, 2.0), target: sculta_blood.math.Vec3.new(0.0,0.0,0.0), fov_deg: 50.0 })
+    cams.push(Camera { eye: sculta_blood.math.Vec3.new(0.0, 0.0, 6.0), target: sculta_blood.math.Vec3.new(0.0,0.0,0.0), fov_deg: 50.0 })
+    cams.push(Camera { eye: sculta_blood.math.Vec3.new(3.0, -4.0, 3.0), target: sculta_blood.math.Vec3.new(0.0,0.0,0.0), fov_deg: 50.0 })
+    let out: Vec<u8> = []
+    // build 2x2 grid
+    loop (i: u64 = 0) {
+        if i >= 4 { break }
+        continue(i + 1)
+    }
+    let img0 = render_rgba(m, half_w, half_h, cams.get(0) catch { NotFound {} => Camera.default() })
+    let img1 = render_rgba(m, half_w, half_h, cams.get(1) catch { NotFound {} => Camera.default() })
+    let img2 = render_rgba(m, half_w, half_h, cams.get(2) catch { NotFound {} => Camera.default() })
+    let img3 = render_rgba(m, half_w, half_h, cams.get(3) catch { NotFound {} => Camera.default() })
+    loop (y: u64 = 0) {
+        if y >= h { break }
+        let in_top = y < half_h
+        let yy = if in_top { y } else { y - half_h }
+        let left = if in_top { img0 } else { img2 }
+        let right = if in_top { img1 } else { img3 }
+        loop (x: u64 = 0) {
+            if x >= w { break }
+            let in_left = x < half_w
+            let xx = if in_left { x } else { x - half_w }
+            let src = if in_left { left } else { right }
+            let idx = (yy * half_w + xx) * 4
+            out.push(src.get(idx) catch { NotFound {} => 20u8 })
+            out.push(src.get(idx+1) catch { NotFound {} => 20u8 })
+            out.push(src.get(idx+2) catch { NotFound {} => 20u8 })
+            out.push(src.get(idx+3) catch { NotFound {} => 255u8 })
+            continue(x + 1)
+        }
+        continue(y + 1)
+    }
+    sculta_blood.png.encode_rgba(w, h, out)
+}
+
 test "render ppm header" {
     let m = sculta_blood.geom.box_mesh(1.0, 1.0, 1.0)
     let ppm = render_ppm(m, 16, 12, Camera.default())

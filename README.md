@@ -8,10 +8,11 @@ Moteur 3D paramétrique (style [Sculta](https://sculta3d.com)) écrit en [Blood]
 
 - **Noyau géométrie (pur Blood)** : `Vec3/Aabb/Ray`, mesh (positions+indices), primitives `box/cyl/sphere`, transforms (`move/scale/rotate`), merge.
 - **DSL pipe (Sculta-like)** : `box(4,2,0.4) | move(0,0,0) | rotatez(25) | cut(box(1,1,4))`.
-- **Export** : OBJ, STL ASCII.
+- **Export** : OBJ, STL, **GLB (glTF 2.0)**, **3MF**, **STEP**.
 - **Scène** : objets nommés + merge.
-- **Viewer offline / image** : rendu logiciel (z-buffer + Lambert) → **PNG** (ou PPM).
+- **Viewer offline / image** : rendu logiciel (z-buffer + Lambert) → **PNG** (ou PPM), **4-vues** (front/side/top/persp).
 - **Temps réel (macOS validé)** : fenêtre/input SDL3 + **wgpu-native** (Metal) — surface/swapchain, pipeline WGSL, mesh uploadé depuis Blood/core (`.obj`), depth buffer, input (flèches/space), present.
+- **MCP server** : `sculta_blood mcp` (stdio JSON-RPC).
 
 ## Structure
 

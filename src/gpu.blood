@@ -13,6 +13,9 @@ extern service Sdl {
     fn wgpu_init_obj(win: u64, width: u32, height: u32, path: [u8]) -> u64 = "sculta_wgpu_init_obj"
     fn wgpu_render_frame(ctx: u64, angle: f32) -> i32 = "sculta_wgpu_render_frame"
     fn wgpu_shutdown(ctx: u64) = "sculta_wgpu_shutdown"
+    fn export_glb(path: [u8], pos: [f32], idx: [u32]) -> i32 = "sculta_export_glb"
+        fn export_stl_bin(path: [u8], pos: [f32], idx: [u32]) -> i32 = "sculta_export_stl_bin"
+    fn export_3mf(path: [u8], pos: [f32], idx: [u32]) -> i32 = "sculta_export_3mf" 
 }
 
 fn push_v(mut out: Vec<f32>, px: f32, py: f32, pz: f32, nx: f32, ny: f32, nz: f32) {
@@ -101,4 +104,42 @@ pub fn view_obj(path: str) -> u8 needs { Sdl, std.sys.Stdio } fails { std.sys.Io
         Sdl.destroy_window(win)
         Sdl.quit()
         0
+}
+
+pub fn mesh_positions_f32(m: sculta_blood.mesh.Mesh) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let n = m.positions.len()
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let p = m.positions.get(i) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        out.push(p.x.to_f32()); out.push(p.y.to_f32()); out.push(p.z.to_f32())
+        continue(i + 1)
+    }
+    out
+}
+
+pub fn mesh_indices_u32(m: sculta_blood.mesh.Mesh) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let n = m.indices.len()
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let v = m.indices.get(i) catch { NotFound {} => 0 }
+        out.push(v.to_u32())
+        continue(i + 1)
+    }
+    out
+}
+
+pub fn export_glb_file(m: sculta_blood.mesh.Mesh, path: str) -> i32 needs { Sdl } {
+    let pos = mesh_positions_f32(m)
+    let idx = mesh_indices_u32(m)
+    let p = std.bytes.of_str(path)
+    Sdl.export_glb(p.view_of(), pos.view_of(), idx.view_of())
+}
+
+pub fn export_3mf_file(m: sculta_blood.mesh.Mesh, path: str) -> i32 needs { Sdl } {
+    let pos = mesh_positions_f32(m)
+    let idx = mesh_indices_u32(m)
+    let p = std.bytes.of_str(path)
+    Sdl.export_3mf(p.view_of(), pos.view_of(), idx.view_of())
 }

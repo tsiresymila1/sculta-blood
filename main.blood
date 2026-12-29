@@ -1,7 +1,8 @@
 namespace sculta_blood
 
 pub fn greet() -> str {
-    "sculta-blood - parametric 3D engine (Blood)\n\nCommands:\n  demo                         Run demo\n  eval <expr>                  Evaluate expression (summary)\n  inspect <expr>               Inspect bounds/size/counts\n  obj <expr>                   Export OBJ to stdout\n  stl <expr>                   Export STL to stdout\n  export <expr> <file.obj>     Export OBJ to file\n  render <expr> [file.png]     Render image (PNG or PPM)\n  view <expr|file.obj>         Realtime GPU view (SDL3+wgpu)\n  scene                        Scene demo\n  info                         Engine info\n  setup                        Download wgpu-native libs\n  help                         Show help\n\nExpr: box(w,h,d) | cyl(r,h[,segs]) | sphere(r[,segs,rings]) | move(x,y,z) | scale(s) | rotatex/y/z(deg) | merge(<expr>) | cut(<expr>)\n"
+    "sculta-blood - parametric 3D engine (Blood)\n\nCommands:\n  demo                         Run demo\n  eval <expr>                  Evaluate expression (summary)\n  inspect <expr>               Inspect bounds/size/counts\n  obj <expr>                   Export OBJ to stdout\n  stl <expr>                   Export STL to stdout\n  export <expr> <file>         Export (obj/glb/3mf/step)\n  render <expr> [file.png]     Render image (PNG or PPM)\n  render4 <expr> [file.png]    Render 4-view PNG (front/side/top/persp)\n  view <expr|file.obj>         Realtime GPU view (SDL3+wgpu)\n  scene                        Scene demo\n  info                         Engine info\n  setup                        Download wgpu-native libs\n  mcp                          MCP server (stdio)
+  help                         Show help\n\nExpr: box(w,h,d) | cyl(r,h[,segs]) | sphere(r[,segs,rings]) | move(x,y,z) | scale(s) | rotatex/y/z(deg) | merge(<expr>) | cut(<expr>)\n"
 }
 
 pub fn demo_expr() -> str {
@@ -58,6 +59,11 @@ pub fn eval_to_png(expr: str, width: u64, height: u64) -> Vec<u8> fails { std.Ma
     let m = sculta_blood.pipe.eval(expr)?
     let rgba = sculta_blood.render.render_rgba(m, width, height, sculta_blood.render.Camera.default())
     sculta_blood.png.encode_rgba(width, height, rgba)
+}
+
+pub fn eval_to_4view(expr: str, width: u64, height: u64) -> Vec<u8> fails { std.Malformed } {
+    let m = sculta_blood.pipe.eval(expr)?
+    sculta_blood.render.render_4view_png(m, width, height)
 }
 
 pub fn inspect_expr(expr: str) -> str fails { std.Malformed } {
@@ -170,13 +176,32 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
         } else if cmd == "export" {
             let expr = if n > 1 { args.get(1) catch { NotFound {} => demo_expr() } } else { demo_expr() }
             let path = if n > 2 { args.get(2) catch { NotFound {} => "out.obj" } } else { "out.obj" }
-            let obj = eval_to_obj(expr)?
-            std.sys.write_text(path, obj)?
+            if path.ends_with(".glb") {
+                let m = sculta_blood.pipe.eval(expr)?
+                provide { sculta_blood.gpu.Sdl } { let _ = sculta_blood.gpu.export_glb_file(m, path) }
+            } else if path.ends_with(".3mf") {
+                let m = sculta_blood.pipe.eval(expr)?
+                provide { sculta_blood.gpu.Sdl } { let _ = sculta_blood.gpu.export_3mf_file(m, path) }
+            } else if path.ends_with(".step") || path.ends_with(".stp") {
+                let m = sculta_blood.pipe.eval(expr)?
+                let step = sculta_blood.export.mesh_to_step("model", m)
+                std.sys.write_text(path, step)?
+            } else {
+                let obj = eval_to_obj(expr)?
+                std.sys.write_text(path, obj)?
+            }
             let msg = ""
             msg.push("exported: ")
             msg.push(path)
             msg.push("\n")
             std.sys.Stdio.write_out(msg)?
+            return 0
+        } else if cmd == "render4" {
+            let expr = if n > 1 { args.get(1) catch { NotFound {} => demo_expr() } } else { demo_expr() }
+            let path = if n > 2 { args.get(2) catch { NotFound {} => "out_4view.png" } } else { "out_4view.png" }
+            let png = eval_to_4view(expr, 800, 600)?
+            std.sys.Fs.write(path, png)?
+            std.sys.Stdio.write_out("rendered: ")?; std.sys.Stdio.write_out(path)?; std.sys.Stdio.write_out("\n")?
             return 0
         } else if cmd == "render" {
             let expr = if n > 1 { args.get(1) catch { NotFound {} => demo_expr() } } else { demo_expr() }
@@ -203,6 +228,8 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
         } else if cmd == "help" || cmd == "--help" || cmd == "-h" {
             std.sys.Stdio.write_out(greet())?
             return 0
+        } else if cmd == "mcp" {
+            return sculta_blood.mcp.serve()?
         } else if cmd == "setup" {
             std.sys.Stdio.write_out("fetching wgpu-native libs...\n")?
             let result = std.sys.Process.run(std.sys.command("./realtime/scripts/fetch_wgpu.sh")) catch {
