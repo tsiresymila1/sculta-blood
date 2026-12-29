@@ -53,7 +53,12 @@ jobs:
           sudo cmake --install /tmp/sdl3build
           sudo ldconfig
       - name: Fetch wgpu-native
-        run: ./realtime/scripts/fetch_wgpu.sh && mkdir -p vendor && cp -R realtime/vendor/wgpu-linux-x86_64 vendor/
+        run: |
+          ./realtime/scripts/fetch_wgpu.sh
+          mkdir -p vendor && cp -R realtime/vendor/wgpu-linux-x86_64 vendor/
+          sudo cp realtime/vendor/wgpu-linux-x86_64/lib/libwgpu_native.so /usr/local/lib/ || true
+          sudo ldconfig || true
+          echo "LD libs:" && ls -la realtime/vendor/wgpu-linux-x86_64/lib/ || true
       - name: Check / Test / Build
         env:
           LD_LIBRARY_PATH: /usr/local/lib:${{ github.workspace }}/realtime/vendor/wgpu-linux-x86_64/lib:${{ github.workspace }}/vendor/wgpu-linux-x86_64/lib
