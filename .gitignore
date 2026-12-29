@@ -1,0 +1,16 @@
+# build
+sculta_blood
+sculta_blood.exe
+realtime/sculta_realtime
+realtime/sculta_realtime.exe
+*.o
+*.obj
+*.ppm
+out.obj
+/tmp/
+
+# vendored native libs (download via realtime/scripts/fetch_wgpu.sh)
+realtime/vendor/
+
+# blood local
+.blood/

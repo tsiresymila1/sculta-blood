@@ -1,0 +1,5 @@
+Package {
+    name: "sculta_blood"
+    version: "0.1.0"
+    entry: "sculta_blood.main"
+}

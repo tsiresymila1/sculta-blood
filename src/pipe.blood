@@ -1,0 +1,234 @@
+namespace sculta_blood.pipe
+
+pub struct Call {
+    name: str
+    args: Vec<f64>
+    raw: str
+}
+
+pub fn split_top_level(s: str, sep: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = ""
+    let bytes = s
+    let n = bytes.len()
+    loop (i: u64 = 0, d: i64 = 0, part: str = cur) {
+        if i >= n {
+            out.push(part.trim())
+            break out
+        }
+        let b = bytes.byte(i)
+        if b == 40 { // '('
+            let p = part
+            p.push("(")
+            continue(i + 1, d + 1, p)
+        } else if b == 41 { // ')'
+            let p = part
+            p.push(")")
+            let nd = if d > 0 { d - 1 } else { 0 }
+            continue(i + 1, nd, p)
+        } else if b == sep && d == 0 {
+            out.push(part.trim())
+            continue(i + 1, d, "")
+        } else {
+            let p = part
+            // append single-byte char
+            let one = bytes[i..i+1]
+            p.push(one)
+            continue(i + 1, d, p)
+        }
+    }
+}
+
+pub fn parse_call(s: str) -> Call fails { std.Malformed } {
+    let t = s.trim()
+    let open = t.find("(") catch { NotFound {} => fail std.Malformed { at: 0 } }
+    let name = t[0..open].trim()
+    let end = t.len()
+    if end < 2 { fail std.Malformed { at: 0 } }
+    let close = end - 1
+    // find last ')'
+    let last = loop (i: u64 = 0, found: u64 = close) {
+        if i >= t.len() { break found }
+        if t.byte(i) == 41 { continue(i + 1, i) } else { continue(i + 1, found) }
+    }
+    let inner = t[open + 1..last].trim()
+    let raw = ""
+    raw.push(inner)
+    let args: Vec<f64> = []
+    if inner.len() == 0 {
+        return Call { name, args, raw }
+    }
+    // if inner contains '(' it's a nested expression; don't parse as f64 list
+    let is_nested = loop (i: u64 = 0, found: bool = false) {
+        if i >= inner.len() { break found }
+        if inner.byte(i) == 40 { break true } else { continue(i + 1, found) }
+    }
+    if is_nested {
+        return Call { name, args, raw }
+    }
+    let parts = inner.split(",")
+    let pn = parts.len()
+    loop (i: u64 = 0) {
+        if i >= pn { break }
+        let token = parts.get_cloned(i).unwrap_or("0")
+        let v = std.num.parse_f64(token.trim()) catch {
+            std.Malformed { .. } => fail std.Malformed { at: i }
+        }
+        args.push(v)
+        continue(i + 1)
+    }
+    Call { name, args, raw }
+}
+
+pub fn arg(args: Vec<f64>, idx: u64, fallback: f64) -> f64 {
+    args.get(idx) catch { NotFound {} => fallback }
+}
+
+pub fn eval_call(c: Call) -> sculta_blood.mesh.Mesh fails { std.Malformed } {
+    if c.name == "box" {
+        let w = arg(c.args, 0, 1.0)
+        let h = arg(c.args, 1, 1.0)
+        let d = arg(c.args, 2, 1.0)
+        return sculta_blood.geom.box_mesh(w, h, d)
+    } else if c.name == "cyl" || c.name == "cylinder" {
+        let r = arg(c.args, 0, 0.5)
+        let h = arg(c.args, 1, 1.0)
+        let segs = arg(c.args, 2, 24.0).to_u64()
+        return sculta_blood.geom.cyl_mesh(r, h, segs)
+    } else if c.name == "sphere" {
+        let r = arg(c.args, 0, 0.5)
+        let segs = arg(c.args, 1, 16.0).to_u64()
+        let rings = arg(c.args, 2, 12.0).to_u64()
+        return sculta_blood.geom.sphere_mesh(r, segs, rings)
+    } else {
+        fail std.Malformed { at: 0 }
+    }
+}
+
+pub fn apply_op(move m: sculta_blood.mesh.Mesh, c: Call) -> sculta_blood.mesh.Mesh fails { std.Malformed } {
+    if c.name == "move" || c.name == "translate" {
+        let x = arg(c.args, 0, 0.0)
+        let y = arg(c.args, 1, 0.0)
+        let z = arg(c.args, 2, 0.0)
+        return m.translate(sculta_blood.math.Vec3.new(x, y, z))
+    } else if c.name == "scale" {
+        let s = arg(c.args, 0, 1.0)
+        return m.scale(s)
+    } else if c.name == "rotatex" || c.name == "rot_x" {
+        let a = arg(c.args, 0, 0.0)
+        return m.rotate_x(a)
+    } else if c.name == "rotatey" || c.name == "rot_y" {
+        let a = arg(c.args, 0, 0.0)
+        return m.rotate_y(a)
+    } else if c.name == "rotatez" || c.name == "rot_z" {
+        let a = arg(c.args, 0, 0.0)
+        return m.rotate_z(a)
+    } else if c.name == "merge" || c.name == "union" {
+        let other = eval(c.raw)?
+        return m.merge(move other)
+    } else if c.name == "cut" || c.name == "difference" {
+        // Naive AABB cut: removes triangles whose centroid falls inside cutter AABB.
+        let cutter = eval(c.raw)?
+        let bb = cutter.bounds()
+        return cut_by_aabb(move m, bb)
+    } else {
+        // unknown op -> no-op
+        return m
+    }
+}
+
+pub fn cut_by_aabb(move m: sculta_blood.mesh.Mesh, bb: sculta_blood.math.Aabb) -> sculta_blood.mesh.Mesh {
+    let positions = m.positions
+    let indices = m.indices
+    let tn = indices.len() / 3
+    let mut_idx: Vec<u64> = []
+    loop (t: u64 = 0) {
+        if t >= tn { break }
+        let i0 = indices.get(t * 3) catch { NotFound {} => 0 }
+        let i1 = indices.get(t * 3 + 1) catch { NotFound {} => 0 }
+        let i2 = indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+        let p0 = positions.get(i0) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let p1 = positions.get(i1) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let p2 = positions.get(i2) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let cx = (p0.x + p1.x + p2.x) / 3.0
+        let cy = (p0.y + p1.y + p2.y) / 3.0
+        let cz = (p0.z + p1.z + p2.z) / 3.0
+        let inside = cx >= bb.min.x && cx <= bb.max.x && cy >= bb.min.y && cy <= bb.max.y && cz >= bb.min.z && cz <= bb.max.z
+        if !inside {
+            mut_idx.push(i0)
+            mut_idx.push(i1)
+            mut_idx.push(i2)
+        }
+        continue(t + 1)
+    }
+    sculta_blood.mesh.Mesh { positions, indices: mut_idx }
+}
+
+pub fn eval(expr: str) -> sculta_blood.mesh.Mesh fails { std.Malformed } {
+    let parts = split_top_level(expr, 124) // '|'
+    let n = parts.len()
+    if n == 0 { fail std.Malformed { at: 0 } }
+    let first = parts.get_cloned(0).unwrap_or("box(1,1,1)")
+    let c0 = parse_call(first)?
+    let m = eval_call(c0)?
+    loop (i: u64 = 1, cur: sculta_blood.mesh.Mesh = m) {
+        if i >= n { break cur }
+        let seg = parts.get_cloned(i).unwrap_or("")
+        let t = seg.trim()
+        if t.len() == 0 { continue(i + 1, cur) }
+        let c = parse_call(t)?
+        let next = apply_op(move cur, c)?
+        continue(i + 1, next)
+    }
+}
+
+test "parse call" {
+    let c = parse_call("box(4, 2, 0.4)") catch { std.Malformed { .. } => Call { name: "bad", args: [], raw: "" } }
+    assert c.name == "box"
+    assert c.args.len() == 3
+}
+
+test "eval box" {
+    let m = eval("box(4, 2, 0.4)") catch { std.Malformed { .. } => sculta_blood.mesh.Mesh.empty() }
+    assert m.vertex_count() == 8
+    assert m.triangle_count() == 12
+}
+
+test "eval pipe move" {
+    let m = eval("box(2, 2, 2) | move(1, 0, 0)") catch { std.Malformed { .. } => sculta_blood.mesh.Mesh.empty() }
+    let b = m.bounds()
+    assert b.min.x > -0.1
+    assert b.max.x > 1.9
+}
+
+test "eval merge" {
+    let m = eval("box(1,1,1) | merge(box(1,1,1))") catch { std.Malformed { .. } => sculta_blood.mesh.Mesh.empty() }
+    assert m.vertex_count() == 16
+    assert m.triangle_count() == 24
+}
+
+test "eval cut naive aabb" {
+    let m = eval("box(2,2,2) | cut(box(1,1,4))") catch { std.Malformed { .. } => sculta_blood.mesh.Mesh.empty() }
+    // naive cut removes triangles whose centroid is inside cutter AABB
+    assert m.triangle_count() > 0
+    assert m.triangle_count() < 12
+}
+
+test "eval sculta-like pipe" {
+    let m = eval("box(4, 2, 0.4) | move(0,0,0)") catch { std.Malformed { .. } => sculta_blood.mesh.Mesh.empty() }
+    assert m.vertex_count() == 8
+    assert m.triangle_count() == 12
+}
+
+test "eval cut cylinder aabb" {
+    let m = eval("box(0.5,0.5,0.5) | cut(cyl(0.2, 1, 16))") catch { std.Malformed { .. } => sculta_blood.mesh.Mesh.empty() }
+    assert m.triangle_count() > 0
+    assert m.triangle_count() < 12
+}
+
+test "eval rotate" {
+    let m = eval("box(1,2,1) | rotatez(90)") catch { std.Malformed { .. } => sculta_blood.mesh.Mesh.empty() }
+    let b = m.bounds()
+    // after 90deg z, x extent should reflect original y
+    assert b.max.x > 0.9
+}

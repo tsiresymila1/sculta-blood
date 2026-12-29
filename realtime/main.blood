@@ -1,0 +1,131 @@
+namespace sculta_realtime
+
+extern service Sdl {
+    fn init_video() -> i32 = "sculta_sdl_init_video"
+    fn quit() = "sculta_sdl_quit"
+    fn create_window(title: std.ffi.CStr, w: i32, h: i32) -> u64 = "sculta_create_window"
+    fn destroy_window(win: u64) = "sculta_destroy_window"
+    fn create_renderer(win: u64) -> u64 = "sculta_create_renderer"
+    fn destroy_renderer(ren: u64) = "sculta_destroy_renderer"
+    fn create_texture(ren: u64, w: i32, h: i32) -> u64 = "sculta_create_texture"
+    fn destroy_texture(tex: u64) = "sculta_destroy_texture"
+    fn update_texture(tex: u64, pixels: [u8], pitch: i32) -> i32 = "sculta_update_texture"
+    fn render_clear(ren: u64) -> i32 = "sculta_render_clear"
+    fn render_texture(ren: u64, tex: u64) -> i32 = "sculta_render_texture"
+    fn render_present(ren: u64) = "sculta_render_present"
+    fn poll_quit() -> i32 = "sculta_poll_quit"
+    fn poll_input() -> i32 = "sculta_poll_input"
+    fn delay(ms: u32) = "sculta_delay"
+    fn wgpu_probe() -> u32 = "sculta_wgpu_probe"
+    fn wgpu_init(win: u64, width: u32, height: u32, vertices: [f32]) -> u64 = "sculta_wgpu_init"
+    fn wgpu_render_clear(ctx: u64, r: f32, g: f32, b: f32, a: f32) -> i32 = "sculta_wgpu_render_clear"
+    fn wgpu_render_frame(ctx: u64, angle: f32) -> i32 = "sculta_wgpu_render_frame"
+    fn wgpu_shutdown(ctx: u64) = "sculta_wgpu_shutdown"
+}
+
+fn push_v(mut out: Vec<f32>, px: f32, py: f32, pz: f32, nx: f32, ny: f32, nz: f32) {
+    out.push(px); out.push(py); out.push(pz); out.push(nx); out.push(ny); out.push(nz)
+}
+
+fn push_tri(mut out: Vec<f32>, ax: f32,ay: f32,az: f32, bx: f32,by: f32,bz: f32, cx: f32,cy: f32,cz: f32) {
+    let ux = bx-ax; let uy = by-ay; let uz = bz-az
+    let wx = cx-ax; let wy = cy-ay; let wz = cz-az
+    let nx = uy*wz-uz*wy; let ny = uz*wx-ux*wz; let nz = ux*wy-uy*wx
+    let l = sqrtf((nx*nx + ny*ny + nz*nz).to_f64()).to_f32()
+    let nnx = if l > 0.0f32 { nx/l } else { 0.0f32 }
+    let nny = if l > 0.0f32 { ny/l } else { 0.0f32 }
+    let nnz = if l > 0.0f32 { nz/l } else { 0.0f32 }
+    push_v(mut out, ax,ay,az, nnx,nny,nnz)
+    push_v(mut out, bx,by,bz, nnx,nny,nnz)
+    push_v(mut out, cx,cy,cz, nnx,nny,nnz)
+}
+
+pub fn cube_vertices() -> Vec<f32> {
+    let out: Vec<f32> = []
+    // front z=-1
+    push_tri(mut out, -1.0f32,-1.0f32,-1.0f32, 1.0f32,-1.0f32,-1.0f32, 1.0f32,1.0f32,-1.0f32)
+    push_tri(mut out, -1.0f32,-1.0f32,-1.0f32, 1.0f32,1.0f32,-1.0f32, -1.0f32,1.0f32,-1.0f32)
+    // back z=1
+    push_tri(mut out, -1.0f32,-1.0f32,1.0f32, 1.0f32,1.0f32,1.0f32, 1.0f32,-1.0f32,1.0f32)
+    push_tri(mut out, -1.0f32,-1.0f32,1.0f32, -1.0f32,1.0f32,1.0f32, 1.0f32,1.0f32,1.0f32)
+    // bottom y=-1
+    push_tri(mut out, -1.0f32,-1.0f32,-1.0f32, -1.0f32,-1.0f32,1.0f32, 1.0f32,-1.0f32,1.0f32)
+    push_tri(mut out, -1.0f32,-1.0f32,-1.0f32, 1.0f32,-1.0f32,1.0f32, 1.0f32,-1.0f32,-1.0f32)
+    // top y=1
+    push_tri(mut out, -1.0f32,1.0f32,-1.0f32, 1.0f32,1.0f32,1.0f32, -1.0f32,1.0f32,1.0f32)
+    push_tri(mut out, -1.0f32,1.0f32,-1.0f32, 1.0f32,1.0f32,-1.0f32, 1.0f32,1.0f32,1.0f32)
+    // left x=-1
+    push_tri(mut out, -1.0f32,-1.0f32,-1.0f32, -1.0f32,1.0f32,-1.0f32, -1.0f32,1.0f32,1.0f32)
+    push_tri(mut out, -1.0f32,-1.0f32,-1.0f32, -1.0f32,1.0f32,1.0f32, -1.0f32,-1.0f32,1.0f32)
+    // right x=1
+    push_tri(mut out, 1.0f32,-1.0f32,-1.0f32, 1.0f32,-1.0f32,1.0f32, 1.0f32,1.0f32,1.0f32)
+    push_tri(mut out, 1.0f32,-1.0f32,-1.0f32, 1.0f32,1.0f32,1.0f32, 1.0f32,1.0f32,-1.0f32)
+    out
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+    provide { Sdl } {
+    let wgpu_ok = Sdl.wgpu_probe()
+    let msg = ""
+    msg.push("wgpu-native probe: ")
+    if wgpu_ok == 1 { msg.push("ok\n") } else { msg.push("failed\n") }
+    std.sys.Stdio.write_out(msg)?
+
+    let ok = Sdl.init_video()
+    if ok != 0 { return 1 }
+    let win = Sdl.create_window(c"sculta-blood realtime (wgpu)", 800, 600)
+    if win == 0 { Sdl.quit(); return 1 }
+
+    let verts = cube_vertices()
+    let ctx = Sdl.wgpu_init(win, 800, 600, verts.view_of())
+    if ctx != 0 {
+        std.sys.Stdio.write_out("wgpu surface: ok (GPU mesh pipeline, depth, input)\n")?
+        let angle: f64 = 0.0
+        let user_angle: f64 = 0.0
+        let auto: bool = true
+        loop (f: u64 = 0, a: f64 = 0.0, ua: f64 = 0.0, spinning: bool = true) {
+            let inp = Sdl.poll_input()
+            if inp & 1 != 0 { break }
+            if f > 300 { break } // auto-exit validation
+            let ua2 = if inp & 2 != 0 { ua - 0.05 } else if inp & 4 != 0 { ua + 0.05 } else { ua }
+            let sp2 = if inp & 32 != 0 { false } else { spinning }
+            let a2 = if sp2 { a + 0.03 } else { a }
+            let final_angle = a2 + ua2
+            let _ = Sdl.wgpu_render_frame(ctx, final_angle.to_f32())
+            Sdl.delay(16)
+            continue(f + 1, a2, ua2, sp2)
+        }
+        Sdl.wgpu_shutdown(ctx)
+        Sdl.destroy_window(win)
+        Sdl.quit()
+        return 0
+    }
+
+    // Fallback: SDL renderer + software rasterized mesh
+    std.sys.Stdio.write_out("wgpu surface: unavailable, fallback software\n")?
+    let ren = Sdl.create_renderer(win)
+    if ren == 0 { Sdl.destroy_window(win); Sdl.quit(); return 1 }
+    let tex = Sdl.create_texture(ren, 320, 240)
+    if tex == 0 { Sdl.destroy_renderer(ren); Sdl.destroy_window(win); Sdl.quit(); return 1 }
+    loop (f: u64 = 0) {
+        let quit = Sdl.poll_quit()
+        if quit != 0 { break }
+        if f > 180 { break }
+        let angle = (f.to_f64()) * 0.03
+        let pixels = render_cube_rgba(320, 240, angle)
+        let _ = Sdl.update_texture(tex, pixels.view_of(), 320 * 4)
+        let _ = Sdl.render_clear(ren)
+        let _ = Sdl.render_texture(ren, tex)
+        Sdl.render_present(ren)
+        Sdl.delay(16)
+        continue(f + 1)
+    }
+    Sdl.destroy_texture(tex)
+    Sdl.destroy_renderer(ren)
+    Sdl.destroy_window(win)
+    Sdl.quit()
+    0
+    }
+    }
+}

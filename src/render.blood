@@ -1,0 +1,151 @@
+namespace sculta_blood.render
+
+@derive(Copy)
+pub struct Camera {
+    eye: sculta_blood.math.Vec3
+    target: sculta_blood.math.Vec3
+    fov_deg: f64
+}
+
+pub fn Camera.default() -> Camera {
+    Camera {
+        eye: sculta_blood.math.Vec3.new(3.0, -4.0, 3.0)
+        target: sculta_blood.math.Vec3.new(0.0, 0.0, 0.0)
+        fov_deg: 50.0
+    }
+}
+
+pub fn edge(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> f64 {
+    (px - ax) * (by - ay) - (py - ay) * (bx - ax)
+}
+
+pub fn clamp_u8(v: f64) -> u8 {
+    let x = if v < 0.0 { 0.0 } else if v > 255.0 { 255.0 } else { v }
+    x.to_u64().to_u8()
+}
+
+pub fn render_ppm(m: sculta_blood.mesh.Mesh, width: u64, height: u64, cam: Camera) -> str {
+    let w = if width < 1 { 1 } else { width }
+    let h = if height < 1 { 1 } else { height }
+    let wf = w.to_f64()
+    let hf = h.to_f64()
+    let aspect = wf / hf
+
+    // camera basis
+    let forward = cam.target.sub(cam.eye).norm()
+    let world_up = sculta_blood.math.Vec3.new(0.0, 0.0, 1.0)
+    let right = forward.cross(world_up).norm()
+    let up = right.cross(forward).norm()
+    let fov = sculta_blood.math.deg_to_rad(cam.fov_deg)
+    let scale = sculta_blood.math.sin_f64(fov / 2.0) / sculta_blood.math.cos_f64(fov / 2.0)
+
+    let light = sculta_blood.math.Vec3.new(0.4, -0.3, 0.8).norm()
+    let tn = m.triangle_count()
+
+    // header
+    let out = ""
+    out.push("P3\n")
+    std.text.push_u64(mut out, w)
+    out.push(" ")
+    std.text.push_u64(mut out, h)
+    out.push("\n255\n")
+
+    // for each pixel, find closest triangle (single pass build, no random mutation)
+    loop (y: u64 = 0) {
+        if y >= h { break }
+        loop (x: u64 = 0) {
+            if x >= w { break }
+            let px = (2.0 * ((x.to_f64() + 0.5) / wf) - 1.0) * aspect * scale
+            let py = (1.0 - 2.0 * ((y.to_f64() + 0.5) / hf)) * scale
+
+            let best_z = 1000000000.0
+            let best_r: u8 = 20
+            let best_g: u8 = 24
+            let best_b: u8 = 32
+
+            let hit = loop (ti: u64 = 0, bz: f64 = best_z, br: u8 = best_r, bg: u8 = best_g, bb: u8 = best_b) {
+                if ti >= tn { break (bz, br, bg, bb) }
+                let i0 = m.indices.get(ti * 3) catch { NotFound {} => 0 }
+                let i1 = m.indices.get(ti * 3 + 1) catch { NotFound {} => 0 }
+                let i2 = m.indices.get(ti * 3 + 2) catch { NotFound {} => 0 }
+                let p0 = m.positions.get(i0) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+                let p1 = m.positions.get(i1) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+                let p2 = m.positions.get(i2) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+
+                // transform to camera space
+                let v0 = p0.sub(cam.eye)
+                let v1 = p1.sub(cam.eye)
+                let v2 = p2.sub(cam.eye)
+                let c0z = v0.dot(forward)
+                let c1z = v1.dot(forward)
+                let c2z = v2.dot(forward)
+
+                // behind camera
+                if c0z <= 0.1 || c1z <= 0.1 || c2z <= 0.1 {
+                    continue(ti + 1, bz, br, bg, bb)
+                }
+
+                let s0x = v0.dot(right) / c0z
+                let s0y = v0.dot(up) / c0z
+                let s1x = v1.dot(right) / c1z
+                let s1y = v1.dot(up) / c1z
+                let s2x = v2.dot(right) / c2z
+                let s2y = v2.dot(up) / c2z
+
+                let area = edge(s0x, s0y, s1x, s1y, s2x, s2y)
+                if sculta_blood.math.abs_f64(area) < 0.0000001 {
+                    continue(ti + 1, bz, br, bg, bb)
+                }
+                let w0 = edge(s1x, s1y, s2x, s2y, px, py)
+                let w1 = edge(s2x, s2y, s0x, s0y, px, py)
+                let w2 = edge(s0x, s0y, s1x, s1y, px, py)
+
+                let inside = (w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 && area > 0.0) || (w0 <= 0.0 && w1 <= 0.0 && w2 <= 0.0 && area < 0.0)
+                if !inside {
+                    continue(ti + 1, bz, br, bg, bb)
+                }
+
+                // depth as interpolated camera-space z
+                let inv_area = 1.0 / area
+                let bw0 = w0 * inv_area
+                let bw1 = w1 * inv_area
+                let bw2 = w2 * inv_area
+                let z = c0z * bw0 + c1z * bw1 + c2z * bw2
+
+                if z < bz {
+                    let e1 = p1.sub(p0)
+                    let e2 = p2.sub(p0)
+                    let nrm = e1.cross(e2).norm()
+                    let ndotl = nrm.dot(light)
+                    let diff = if ndotl < 0.0 { 0.0 - ndotl * 0.6 } else { ndotl }
+                    let shade = 0.18 + 0.82 * diff
+                    let rr = clamp_u8(210.0 * shade)
+                    let gg = clamp_u8(120.0 * shade)
+                    let bbb = clamp_u8(80.0 * shade)
+                    continue(ti + 1, z, rr, gg, bbb)
+                }
+                continue(ti + 1, bz, br, bg, bb)
+            }
+
+            let hr = hit.1
+            let hg = hit.2
+            let hb = hit.3
+            std.text.push_u64(mut out, hr.to_u64())
+            out.push(" ")
+            std.text.push_u64(mut out, hg.to_u64())
+            out.push(" ")
+            std.text.push_u64(mut out, hb.to_u64())
+            out.push(" ")
+            continue(x + 1)
+        }
+        out.push("\n")
+        continue(y + 1)
+    }
+    out
+}
+
+test "render ppm header" {
+    let m = sculta_blood.geom.box_mesh(1.0, 1.0, 1.0)
+    let ppm = render_ppm(m, 16, 12, Camera.default())
+    assert ppm.starts_with("P3\n16 12\n255\n")
+}

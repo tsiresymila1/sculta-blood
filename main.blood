@@ -1,0 +1,211 @@
+namespace sculta_blood
+
+pub fn greet() -> str {
+    "sculta-blood: parametric 3D geometry engine (Blood)\n"
+}
+
+pub fn demo_expr() -> str {
+    "box(4, 2, 0.4) | move(0, 0, 0)"
+}
+
+pub fn demo_ray_point() -> sculta_blood.math.Vec3 {
+    let r = sculta_blood.math.Ray.new(sculta_blood.math.Vec3.zero(), sculta_blood.math.Vec3.new(1.0, 0.0, 0.0))
+    r.at(2.0)
+}
+
+pub fn eval_summary(expr: str) -> str fails { std.Malformed } {
+    let m = sculta_blood.pipe.eval(expr)?
+    let b = m.bounds()
+    let out = ""
+    out.push("expr: ")
+    out.push(expr)
+    out.push("\nvertices: ")
+    std.text.push_u64(mut out, m.vertex_count())
+    out.push("\ntriangles: ")
+    std.text.push_u64(mut out, m.triangle_count())
+    out.push("\nbounds.min: ")
+    out.push(sculta_blood.export.fmt_f64(b.min.x))
+    out.push(", ")
+    out.push(sculta_blood.export.fmt_f64(b.min.y))
+    out.push(", ")
+    out.push(sculta_blood.export.fmt_f64(b.min.z))
+    out.push("\nbounds.max: ")
+    out.push(sculta_blood.export.fmt_f64(b.max.x))
+    out.push(", ")
+    out.push(sculta_blood.export.fmt_f64(b.max.y))
+    out.push(", ")
+    out.push(sculta_blood.export.fmt_f64(b.max.z))
+    out.push("\n")
+    out
+}
+
+pub fn eval_to_obj(expr: str) -> str fails { std.Malformed } {
+    let m = sculta_blood.pipe.eval(expr)?
+    sculta_blood.export.mesh_to_obj(m)
+}
+
+pub fn eval_to_stl(name: str, expr: str) -> str fails { std.Malformed } {
+    let m = sculta_blood.pipe.eval(expr)?
+    sculta_blood.export.mesh_to_stl_ascii(name, m)
+}
+
+pub fn eval_to_ppm(expr: str, width: u64, height: u64) -> str fails { std.Malformed } {
+    let m = sculta_blood.pipe.eval(expr)?
+    sculta_blood.render.render_ppm(m, width, height, sculta_blood.render.Camera.default())
+}
+
+pub fn scene_demo() -> str {
+    let s = sculta_blood.scene.Scene.empty()
+    let s2 = s.add("box", sculta_blood.geom.box_mesh(2.0, 1.0, 1.0))
+    let s3 = s2.add("cyl", sculta_blood.geom.cyl_mesh(0.3, 2.0, 16))
+    let out = s3.summary()
+    let m = s3.merged()
+    out.push("merged triangles: ")
+    std.text.push_u64(mut out, m.triangle_count())
+    out.push("\n")
+    out
+}
+
+pub fn engine_info() -> str {
+    let cfg = sculta_blood.renderer.RenderConfig.default()
+    let win = sculta_blood.platform.WindowConfig.default()
+    let ev = sculta_blood.platform.Event.none()
+    let out = ""
+    out.push("engine: sculta-blood\n")
+    out.push("backend: ")
+    out.push(sculta_blood.platform.backend_name(.Macos))
+    out.push(",")
+    out.push(sculta_blood.platform.backend_name(.Linux))
+    out.push(",")
+    out.push(sculta_blood.platform.backend_name(.Windows))
+    out.push("\n")
+    out.push("render mode: ")
+    out.push(sculta_blood.renderer.mode_name(cfg.mode))
+    out.push("\nwindow: ")
+    std.text.push_u64(mut out, win.width)
+    out.push("x")
+    std.text.push_u64(mut out, win.height)
+    out.push("\nevent.default: ")
+    out.push(if ev.kind == .None { "none" } else { "other" })
+    out.push("\n")
+    let sample = sculta_blood.geom.box_mesh(1.0, 1.0, 1.0)
+    let stats = sculta_blood.renderer.FrameStats.from_mesh(sample, cfg.width, cfg.height)
+    out.push("sample.stats.triangles: ")
+    std.text.push_u64(mut out, stats.triangles)
+    out.push("\n")
+    out
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let n = args.len()
+        if n == 0 {
+            std.sys.Stdio.write_out(greet())?
+            let expr = demo_expr()
+            let summary = eval_summary(expr)?
+            std.sys.Stdio.write_out(summary)?
+            let rp = demo_ray_point()
+            let ray_line = ""
+            ray_line.push("ray_sample.x: ")
+            ray_line.push(sculta_blood.export.fmt_f64(rp.x))
+            ray_line.push("\n")
+            std.sys.Stdio.write_out(ray_line)?
+            return 0
+        }
+        let cmd = args.get(0) catch { NotFound {} => "demo" }
+        if cmd == "demo" {
+            std.sys.Stdio.write_out(greet())?
+            let expr = demo_expr()
+            let summary = eval_summary(expr)?
+            std.sys.Stdio.write_out(summary)?
+            return 0
+        } else if cmd == "eval" {
+            let expr = if n > 1 { args.get(1) catch { NotFound {} => demo_expr() } } else { demo_expr() }
+            let summary = eval_summary(expr)?
+            std.sys.Stdio.write_out(summary)?
+            return 0
+        } else if cmd == "obj" {
+            let expr = if n > 1 { args.get(1) catch { NotFound {} => demo_expr() } } else { demo_expr() }
+            let obj = eval_to_obj(expr)?
+            std.sys.Stdio.write_out(obj)?
+            return 0
+        } else if cmd == "stl" {
+            let expr = if n > 1 { args.get(1) catch { NotFound {} => demo_expr() } } else { demo_expr() }
+            let stl = eval_to_stl("model", expr)?
+            std.sys.Stdio.write_out(stl)?
+            return 0
+        } else if cmd == "export" {
+            let expr = if n > 1 { args.get(1) catch { NotFound {} => demo_expr() } } else { demo_expr() }
+            let path = if n > 2 { args.get(2) catch { NotFound {} => "out.obj" } } else { "out.obj" }
+            let obj = eval_to_obj(expr)?
+            std.sys.write_text(path, obj)?
+            let msg = ""
+            msg.push("exported: ")
+            msg.push(path)
+            msg.push("\n")
+            std.sys.Stdio.write_out(msg)?
+            return 0
+        } else if cmd == "render" {
+            let expr = if n > 1 { args.get(1) catch { NotFound {} => demo_expr() } } else { demo_expr() }
+            let path = if n > 2 { args.get(2) catch { NotFound {} => "out.ppm" } } else { "out.ppm" }
+            let ppm = eval_to_ppm(expr, 240, 180)?
+            std.sys.write_text(path, ppm)?
+            let msg = ""
+            msg.push("rendered: ")
+            msg.push(path)
+            msg.push("\n")
+            std.sys.Stdio.write_out(msg)?
+            return 0
+        } else if cmd == "scene" {
+            std.sys.Stdio.write_out(scene_demo())?
+            return 0
+        } else if cmd == "info" {
+            std.sys.Stdio.write_out(engine_info())?
+            return 0
+        } else {
+            // treat arg as expression
+            let summary = eval_summary(cmd)?
+            std.sys.Stdio.write_out(summary)?
+            return 0
+        }
+    }
+}
+
+test "greets" {
+    assert greet().contains("sculta-blood")
+}
+
+test "demo summary" {
+    let s = eval_summary("box(1,2,3)")?
+    assert s.contains("vertices: 8")
+    assert s.contains("triangles: 12")
+}
+
+test "obj output" {
+    let s = eval_to_obj("box(1,1,1)")?
+    assert s.contains("v ")
+    assert s.contains("f ")
+}
+
+test "stl output" {
+    let s = eval_to_stl("box", "box(1,1,1)")?
+    assert s.contains("solid box")
+}
+
+test "ppm output" {
+    let s = eval_to_ppm("box(1,1,1)", 16, 12)?
+    assert s.starts_with("P3\n16 12\n255\n")
+}
+
+test "scene demo output" {
+    let s = scene_demo()
+    assert s.contains("scene items: 2")
+    assert s.contains("merged triangles:")
+}
+
+test "engine info output" {
+    let s = engine_info()
+    assert s.contains("backend: macos,linux,windows")
+    assert s.contains("render mode: solid")
+}

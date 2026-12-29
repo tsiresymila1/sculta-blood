@@ -1,0 +1,73 @@
+namespace sculta_blood.scene
+
+pub struct Item {
+    name: str
+    mesh: sculta_blood.mesh.Mesh
+}
+
+pub struct Scene {
+    items: Vec<Item>
+}
+
+pub fn Scene.empty() -> Scene {
+    Scene { items: [] }
+}
+
+pub fn Scene.add(move s: Scene, move name: str, move mesh: sculta_blood.mesh.Mesh) -> Scene {
+    let items = s.items
+    let it = items
+    it.push(Item { name, mesh })
+    Scene { items: it }
+}
+
+pub fn Scene.count(s: Scene) -> u64 {
+    s.items.len()
+}
+
+pub fn Scene.merged(s: Scene) -> sculta_blood.mesh.Mesh {
+    let n = s.items.len()
+    loop (i: u64 = 0, cur: sculta_blood.mesh.Mesh = sculta_blood.mesh.Mesh.empty()) {
+        if i >= n { break cur }
+        let item = s.items.get_cloned(i)
+        let next = match item {
+            .Some(it) => cur.merge(move it.mesh)
+            .None => cur
+        }
+        continue(i + 1, next)
+    }
+}
+
+pub fn Scene.summary(s: Scene) -> str {
+    let out = ""
+    out.push("scene items: ")
+    std.text.push_u64(mut out, s.count())
+    out.push("\n")
+    let n = s.items.len()
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let item = s.items.get_view(i)
+        match item {
+            .Some(it) => {
+                out.push("- ")
+                out.push(it.name)
+                out.push(" (v=")
+                std.text.push_u64(mut out, it.mesh.vertex_count())
+                out.push(", t=")
+                std.text.push_u64(mut out, it.mesh.triangle_count())
+                out.push(")\n")
+            }
+            .None => {}
+        }
+        continue(i + 1)
+    }
+    out
+}
+
+test "scene merge" {
+    let s = Scene.empty()
+    let s2 = s.add("a", sculta_blood.geom.box_mesh(1.0, 1.0, 1.0))
+    let s3 = s2.add("b", sculta_blood.geom.box_mesh(1.0, 1.0, 1.0))
+    assert s3.count() == 2
+    let m = s3.merged()
+    assert m.vertex_count() == 16
+}

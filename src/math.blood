@@ -1,0 +1,225 @@
+namespace sculta_blood.math
+
+pub fn abs_f64(x: f64) -> f64 {
+    if x < 0.0 { 0.0 - x } else { x }
+}
+
+pub fn sqrt_f64(x: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0
+    }
+    loop (g: f64 = x, i: u64 = 0) {
+        if i >= 32 {
+            break g
+        }
+        let next = (g + x / g) / 2.0
+        if abs_f64(next - g) < 0.000000000001 {
+            break next
+        }
+        continue(next, i + 1)
+    }
+}
+
+pub fn min_f64(a: f64, b: f64) -> f64 {
+    if a < b { a } else { b }
+}
+
+pub fn max_f64(a: f64, b: f64) -> f64 {
+    if a > b { a } else { b }
+}
+
+pub fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn pi() -> f64 {
+    3.141592653589793
+}
+
+pub fn sin_f64(x: f64) -> f64 {
+    // Taylor series around nearest multiple of 2*pi, good enough for geometry.
+    let two_pi = 2.0 * pi()
+    let mut_x = x - (floor_f64(x / two_pi) * two_pi)
+    // map to [-pi, pi]
+    let v = if mut_x > pi() { mut_x - two_pi } else { mut_x }
+    let x2 = v * v
+    let x3 = v * x2
+    let x5 = x3 * x2
+    let x7 = x5 * x2
+    let x9 = x7 * x2
+    v - (x3 / 6.0) + (x5 / 120.0) - (x7 / 5040.0) + (x9 / 362880.0)
+}
+
+pub fn cos_f64(x: f64) -> f64 {
+    sin_f64(x + pi() / 2.0)
+}
+
+pub fn floor_f64(x: f64) -> f64 {
+    let i = x.to_i64()
+    let fi = i.to_f64()
+    if x < fi { (i - 1).to_f64() } else { fi }
+}
+
+@derive(Copy)
+pub struct Vec3 {
+    x: f64
+    y: f64
+    z: f64
+}
+
+pub fn Vec3.new(x: f64, y: f64, z: f64) -> Vec3 {
+    Vec3 { x, y, z }
+}
+
+pub fn Vec3.zero() -> Vec3 {
+    Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+pub fn Vec3.sub(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+pub fn Vec3.scale(a: Vec3, s: f64) -> Vec3 {
+    Vec3 { x: a.x * s, y: a.y * s, z: a.z * s }
+}
+
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 {
+        x: a.y * b.z - a.z * b.y
+        y: a.z * b.x - a.x * b.z
+        z: a.x * b.y - a.y * b.x
+    }
+}
+
+pub fn Vec3.len(a: Vec3) -> f64 {
+    sqrt_f64(a.dot(a))
+}
+
+pub fn Vec3.norm(a: Vec3) -> Vec3 {
+    let l = a.len()
+    if l <= 0.0000000001 {
+        Vec3.zero()
+    } else {
+        a.scale(1.0 / l)
+    }
+}
+
+pub fn Vec3.neg(a: Vec3) -> Vec3 {
+    Vec3 { x: 0.0 - a.x, y: 0.0 - a.y, z: 0.0 - a.z }
+}
+
+@derive(Copy)
+pub struct Aabb {
+    min: Vec3
+    max: Vec3
+}
+
+pub fn Aabb.empty() -> Aabb {
+    Aabb {
+        min: Vec3.new(1000000000.0, 1000000000.0, 1000000000.0)
+        max: Vec3.new(0.0 - 1000000000.0, 0.0 - 1000000000.0, 0.0 - 1000000000.0)
+    }
+}
+
+pub fn Aabb.from_points(move min: Vec3, move max: Vec3) -> Aabb {
+    Aabb { min, max }
+}
+
+pub fn Aabb.include_point(b: Aabb, p: Vec3) -> Aabb {
+    Aabb {
+        min: Vec3.new(min_f64(b.min.x, p.x), min_f64(b.min.y, p.y), min_f64(b.min.z, p.z))
+        max: Vec3.new(max_f64(b.max.x, p.x), max_f64(b.max.y, p.y), max_f64(b.max.z, p.z))
+    }
+}
+
+pub fn Aabb.center(b: Aabb) -> Vec3 {
+    Vec3.new((b.min.x + b.max.x) / 2.0, (b.min.y + b.max.y) / 2.0, (b.min.z + b.max.z) / 2.0)
+}
+
+pub fn Aabb.size(b: Aabb) -> Vec3 {
+    b.max.sub(b.min)
+}
+
+@derive(Copy)
+pub struct Ray {
+    origin: Vec3
+    dir: Vec3
+}
+
+pub fn Ray.new(move origin: Vec3, dir: Vec3) -> Ray {
+    Ray { origin, dir: dir.norm() }
+}
+
+pub fn Ray.at(r: Ray, t: f64) -> Vec3 {
+    r.origin.add(r.dir.scale(t))
+}
+
+test "sqrt" {
+    let v = sqrt_f64(9.0)
+    assert abs_f64(v - 3.0) < 0.000001
+}
+
+test "vec3 ops" {
+    let a = Vec3.new(1.0, 2.0, 3.0)
+    let b = Vec3.new(4.0, 5.0, 6.0)
+    let c = a.add(b)
+    assert c.x == 5.0
+    assert c.y == 7.0
+    assert c.z == 9.0
+    let d = a.cross(b)
+    assert abs_f64(d.x - (0.0 - 3.0)) < 0.000001
+    assert abs_f64(d.y - 6.0) < 0.000001
+    assert abs_f64(d.z - (0.0 - 3.0)) < 0.000001
+}
+
+test "aabb include" {
+    let b = Aabb.empty()
+    let b2 = b.include_point(Vec3.new(1.0, 2.0, 3.0))
+    let b3 = b2.include_point(Vec3.new(-1.0, 4.0, 0.0))
+    assert b3.min.x == 0.0 - 1.0
+    assert b3.max.y == 4.0
+}
+
+test "ray at" {
+    let r = Ray.new(Vec3.new(0.0, 0.0, 0.0), Vec3.new(1.0, 0.0, 0.0))
+    let p = r.at(5.0)
+    assert abs_f64(p.x - 5.0) < 0.000001
+    assert abs_f64(p.y) < 0.000001
+}
+
+pub fn deg_to_rad(d: f64) -> f64 {
+    d * pi() / 180.0
+}
+
+pub fn Vec3.rotate_x(v: Vec3, angle: f64) -> Vec3 {
+    let c = cos_f64(angle)
+    let s = sin_f64(angle)
+    Vec3.new(v.x, v.y * c - v.z * s, v.y * s + v.z * c)
+}
+
+pub fn Vec3.rotate_y(v: Vec3, angle: f64) -> Vec3 {
+    let c = cos_f64(angle)
+    let s = sin_f64(angle)
+    Vec3.new(v.x * c + v.z * s, v.y, (0.0 - v.x) * s + v.z * c)
+}
+
+pub fn Vec3.rotate_z(v: Vec3, angle: f64) -> Vec3 {
+    let c = cos_f64(angle)
+    let s = sin_f64(angle)
+    Vec3.new(v.x * c - v.y * s, v.x * s + v.y * c, v.z)
+}
+
+test "rotate z 90" {
+    let v = Vec3.new(1.0, 0.0, 0.0)
+    let r = v.rotate_z(deg_to_rad(90.0))
+    assert abs_f64(r.x) < 0.01
+    assert abs_f64(r.y - 1.0) < 0.01
+}
