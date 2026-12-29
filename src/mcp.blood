@@ -1,6 +1,116 @@
 namespace sculta_blood.mcp
 
+fn json_escape(s: str) -> str {
+    let out = ""
+    let n = s.len()
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let ch = s[i..i+1]
+        if ch == "\"" { out.push("\\\"") }
+        else if ch == "\\" { out.push("\\\\") }
+        else if ch == "\n" { out.push("\\n") }
+        else { out.push(ch) }
+        continue(i + 1)
+    }
+    out
+}
+
+fn tool_result(text: str) -> str {
+    let out = "{\"content\":[{\"type\":\"text\",\"text\":\""
+    out.push(json_escape(text))
+    out.push("\"")
+    out.push("]}")
+    out
+}
+
+fn extract_expr(line: str) -> str {
+    let key = "\"expr\":\""
+    let pos = line.find(key) catch { NotFound {} => 999999 }
+    if pos < line.len() {
+        let start = pos + 8
+        if start < line.len() {
+            let rest = line[start..line.len()]
+            let end = rest.find("\"") catch { NotFound {} => rest.len() }
+            if end > 0 && end <= rest.len() {
+                let v = ""
+                v.push(rest[0..end])
+                return v
+            }
+        }
+    }
+    // try with space
+    let key2 = "\"expr\": \""
+    let pos2 = line.find(key2) catch { NotFound {} => 999999 }
+    if pos2 < line.len() {
+        let start2 = pos2 + 9
+        if start2 < line.len() {
+            let rest2 = line[start2..line.len()]
+            let end2 = rest2.find("\"") catch { NotFound {} => rest2.len() }
+            if end2 > 0 && end2 <= rest2.len() {
+                let v2 = ""
+                v2.push(rest2[0..end2])
+                return v2
+            }
+        }
+    }
+    "box(1,1,1)"
+}
+
+fn handle(line: str) -> str {
+    if line.contains("\"method\":\"initialize\"") {
+        return "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"sculta-blood\",\"version\":\"0.1.0\"}}}"
+    }
+    if line.contains("\"method\":\"notifications/initialized\"") { return "" }
+    if line.contains("\"method\":\"ping\"") { return "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}" }
+    if line.contains("\"method\":\"tools/list\"") {
+        return "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[{\"name\":\"eval\",\"description\":\"Evaluate Sculta expression\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"expr\":{\"type\":\"string\"}},\"required\":[\"expr\"]}},{\"name\":\"inspect\",\"description\":\"Inspect mesh\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"expr\":{\"type\":\"string\"}},\"required\":[\"expr\"]}},{\"name\":\"export_obj\",\"description\":\"Export OBJ\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"expr\":{\"type\":\"string\"}},\"required\":[\"expr\"]}}]}}"
+    }
+    if line.contains("\"method\":\"tools/call\"") {
+        let expr = extract_expr(line)
+        let text = if line.contains("\"name\":\"inspect\"") {
+            sculta_blood.inspect_expr(expr) catch { std.Malformed { .. } => "error: malformed expression" }
+        } else if line.contains("\"name\":\"export_obj\"") {
+            sculta_blood.eval_to_obj(expr) catch { std.Malformed { .. } => "error: malformed expression" }
+        } else {
+            sculta_blood.eval_summary(expr) catch { std.Malformed { .. } => "error: malformed expression" }
+        }
+        let out = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":"
+        out.push(tool_result(text))
+        out.push("}")
+        return out
+    }
+    ""
+}
+
 pub fn serve() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"sculta-blood\",\"version\":\"0.1.0\"}}}\n")?
-    0
+    let acc = ""
+    loop (acc_s: str = acc) {
+        let b = std.bytes.Bytes.new()
+        let n = std.sys.Stdio.read_in(mut b)?
+        if n == 0 { break 0 }
+        let chunk = b.view_of().to_str() catch { std.Malformed { .. } => "" }
+        let cur = ""
+        cur.push(acc_s)
+        cur.push(chunk)
+        let rest = loop (w: str = cur) {
+            let nl = w.find("\n") catch { NotFound {} => 999999 }
+            if nl >= w.len() { break w }
+            let line = ""
+            line.push(w[0..nl])
+            let next = if nl + 1 < w.len() {
+                let r = ""
+                r.push(w[nl+1..w.len()])
+                r
+            } else { "" }
+            if line.len() > 0 {
+                let resp = handle(line)
+                if resp.len() > 0 {
+                    std.sys.Stdio.write_out(resp)?
+                    std.sys.Stdio.write_out("\n")?
+                }
+            }
+            continue(next)
+        }
+        continue(rest)
+    }
 }
