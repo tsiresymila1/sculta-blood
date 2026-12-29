@@ -103,10 +103,12 @@ pub fn encode_rgba(width: u64, height: u64, rgba: Vec<u8>) -> Vec<u8> {
         let block = if remain > 65535 { 65535 } else { remain }
         let bfinal = if pos + block >= n { 1u8 } else { 0u8 }
         z.push(bfinal) // BFINAL=1/0, BTYPE=00
-        let blen = block.to_u32()
-        push_u32_le(mut z, blen & 65535u32)
-        let nlen = (65535u32 ^ (blen & 65535u32))
-        push_u32_le(mut z, nlen)
+        let blen = block.to_u32() & 65535u32
+        let nlen = 65535u32 ^ blen
+        z.push((blen & 255u32).to_u8())
+        z.push(((blen >> 8) & 255u32).to_u8())
+        z.push((nlen & 255u32).to_u8())
+        z.push(((nlen >> 8) & 255u32).to_u8())
         loop (i: u64 = 0) {
             if i >= block { break }
             let b = raw.get(pos + i) catch { NotFound {} => 0u8 }
