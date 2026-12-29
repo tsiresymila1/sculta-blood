@@ -1,5 +1,6 @@
 namespace sculta_blood.bsp
 
+@derive(Copy)
 pub struct Plane {
     p: sculta_blood.math.Vec3
     n: sculta_blood.math.Vec3

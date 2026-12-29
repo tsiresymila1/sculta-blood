@@ -298,6 +298,30 @@ fn mesh_normals(m: sculta_blood.mesh.Mesh) -> Vec<sculta_blood.math.Vec3> {
     }
 }
 
+
+fn ray_aabb_hit(eye: sculta_blood.math.Vec3, dir: sculta_blood.math.Vec3, bmin: sculta_blood.math.Vec3, bmax: sculta_blood.math.Vec3) -> bool {
+    let invx = if sculta_blood.math.abs_f64(dir.x) < 0.0000001 { 999999999.0 } else { 1.0 / dir.x }
+    let invy = if sculta_blood.math.abs_f64(dir.y) < 0.0000001 { 999999999.0 } else { 1.0 / dir.y }
+    let invz = if sculta_blood.math.abs_f64(dir.z) < 0.0000001 { 999999999.0 } else { 1.0 / dir.z }
+    let t1x = (bmin.x - eye.x) * invx
+    let t2x = (bmax.x - eye.x) * invx
+    let t1y = (bmin.y - eye.y) * invy
+    let t2y = (bmax.y - eye.y) * invy
+    let t1z = (bmin.z - eye.z) * invz
+    let t2z = (bmax.z - eye.z) * invz
+    let tmin_x = if t1x < t2x { t1x } else { t2x }
+    let tmax_x = if t1x > t2x { t1x } else { t2x }
+    let tmin_y = if t1y < t2y { t1y } else { t2y }
+    let tmax_y = if t1y > t2y { t1y } else { t2y }
+    let tmin_z = if t1z < t2z { t1z } else { t2z }
+    let tmax_z = if t1z > t2z { t1z } else { t2z }
+    let tmin = if tmin_y > tmin_x { tmin_y } else { tmin_x }
+    let tmin2 = if tmin_z > tmin { tmin_z } else { tmin }
+    let tmax = if tmax_y < tmax_x { tmax_y } else { tmax_x }
+    let tmax2 = if tmax_z < tmax { tmax_z } else { tmax }
+    tmax2 >= tmin2 && tmax2 >= 0.0
+}
+
 pub fn render_scene_rgba(scene: sculta_blood.scene.Scene, width: u64, height: u64, cam: Camera) -> Vec<u8> {
     let w = if width < 1 { 1 } else { width }
     let h = if height < 1 { 1 } else { height }
@@ -357,12 +381,7 @@ pub fn render_scene_rgba(scene: sculta_blood.scene.Scene, width: u64, height: u6
                             let z = c0z * bw0 + c1z * bw1 + c2z * bw2
                             if z < cz {
                                 let e1 = p1.sub(p0); let e2 = p2.sub(p0)
-                                let fnrm = e1.cross(e2).norm()
-                                let n0 = p0.norm()
-                                let n1 = p1.norm()
-                                let n2 = p2.norm()
-                                let smooth = n0.scale(bw0).add(n1.scale(bw1)).add(n2.scale(bw2)).norm()
-                                let nrm = if smooth.len() > 0.001 { smooth } else { fnrm }
+                                let nrm = e1.cross(e2).norm()
                                 let ndotl = nrm.dot(light)
                                 let diff = if ndotl < 0.0 { 0.0 - ndotl * 0.55 } else { ndotl }
                                 let shade = 0.16 + 0.74 * diff
@@ -428,10 +447,7 @@ fn downscale_2x(src: Vec<u8>, w: u64, h: u64) -> Vec<u8> {
 
 pub fn render_scene_png(scene: sculta_blood.scene.Scene, width: u64, height: u64) -> Vec<u8> {
     let cam = Camera { eye: sculta_blood.math.Vec3.new(3.2, -4.2, 3.2), target: sculta_blood.math.Vec3.new(0.0,0.0,0.2), fov_deg: 45.0 }
-    let w2 = width * 2
-    let h2 = height * 2
-    let rgba2 = render_scene_rgba(scene, w2, h2, cam)
-    let rgba = downscale_2x(rgba2, w2, h2)
+    let rgba = render_scene_rgba(scene, width, height, cam)
     sculta_blood.png.encode_rgba(width, height, rgba)
 }
 
