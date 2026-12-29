@@ -13,6 +13,8 @@ extern service Sdl {
     fn wgpu_init_obj(win: u64, width: u32, height: u32, path: [u8]) -> u64 = "sculta_wgpu_init_obj"
     fn wgpu_set_texture(ctx: u64, path: [u8]) -> i32 = "sculta_wgpu_set_texture"
     fn wgpu_render_frame(ctx: u64, angle: f32) -> i32 = "sculta_wgpu_render_frame"
+    fn wgpu_offscreen_init(width: u32, height: u32, vertices: [f32]) -> u64 = "sculta_wgpu_offscreen_init"
+    fn wgpu_capture(ctx: u64, angle: f32, path: [u8]) -> i32 = "sculta_wgpu_capture"
     fn wgpu_shutdown(ctx: u64) = "sculta_wgpu_shutdown"
     fn export_glb(path: [u8], pos: [f32], idx: [u32]) -> i32 = "sculta_export_glb"
         fn export_stl_bin(path: [u8], pos: [f32], idx: [u32]) -> i32 = "sculta_export_stl_bin"
@@ -185,6 +187,29 @@ pub fn view_obj(path: str) -> u8 needs { Sdl, std.sys.Stdio } fails { std.sys.Io
         Sdl.destroy_window(win)
         Sdl.quit()
         0
+}
+
+fn capture_vertices(verts: Vec<f32>, width: u32, height: u32, angle: f32, path: str) -> i32 needs { Sdl, std.sys.Fs } fails { std.sys.IoError } {
+    let ctx = Sdl.wgpu_offscreen_init(width, height, verts.view_of())
+    if ctx == 0 { return 1 }
+    let p = std.bytes.of_str(path)
+    let rc = Sdl.wgpu_capture(ctx, angle, p.view_of())
+    Sdl.wgpu_shutdown(ctx)
+    if rc != 0 { return 2 }
+    let raw = std.sys.Fs.read(path)?
+    let png = sculta_core.png.encode_rgba(width.to_u64(), height.to_u64(), raw)
+    std.sys.Fs.write(path, png)?
+    0
+}
+
+pub fn capture_scene(scene: sculta_core.scene.Scene, width: u32, height: u32, angle: f32, path: str) -> i32 needs { Sdl, std.sys.Fs } fails { std.sys.IoError } {
+    let verts = scene_to_vertices(scene)
+    capture_vertices(verts, width, height, angle, path)?
+}
+
+pub fn capture_mesh(m: sculta_core.mesh.Mesh, width: u32, height: u32, angle: f32, path: str) -> i32 needs { Sdl, std.sys.Fs } fails { std.sys.IoError } {
+    let verts = mesh_to_vertices(m)
+    capture_vertices(verts, width, height, angle, path)?
 }
 
 pub fn mesh_positions_f32(m: sculta_core.mesh.Mesh) -> Vec<f32> {

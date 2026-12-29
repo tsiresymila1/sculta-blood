@@ -850,8 +850,7 @@ pub fn render_scene_png(scene: sculta_core.scene.Scene, width: u64, height: u64)
         target: sculta_core.math.Vec3.new(0.05, 0.0, 0.72)
         fov_deg: 38.0
     }
-    let ss = render_scene_rgba(scene, width * 2, height * 2, cam)
-    let rgba = downscale_2x(width, height, ss)
+    let rgba = render_scene_rgba(scene, width, height, cam)
     sculta_core.png.encode_rgba(width, height, rgba)
 }
 

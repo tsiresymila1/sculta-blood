@@ -40,6 +40,9 @@ typedef struct {
     uint32_t width;
     uint32_t height;
     int ok;
+    int offscreen;
+    WGPUTexture capture_texture;
+    WGPUTextureView capture_view;
 } WgpuCtx;
 
 static const char *WGSL =
@@ -126,6 +129,8 @@ static int set_color_pixels(WgpuCtx *ctx, const void *pixels, uint32_t width, ui
     free(owned);
     WGPUTextureView view = wgpuTextureCreateView(texture, NULL);
     if (!view) { wgpuTextureRelease(texture); return 0; }
+    if (ctx->capture_view) wgpuTextureViewRelease(ctx->capture_view);
+    if (ctx->capture_texture) wgpuTextureRelease(ctx->capture_texture);
     if (ctx->color_view) wgpuTextureViewRelease(ctx->color_view);
     if (ctx->color_texture) wgpuTextureRelease(ctx->color_texture);
     ctx->color_texture = texture; ctx->color_view = view;
@@ -265,23 +270,28 @@ static uint64_t sculta_wgpu_init_with_verts(uint64_t window_ptr, uint32_t width,
     ctx->instance = wgpuCreateInstance(NULL);
     if (!ctx->instance) { free(ctx); return 0; }
 
+    if (window_ptr == 0) {
+        ctx->offscreen = 1;
+        ctx->surface = NULL;
+    } else {
 #ifdef __APPLE__
-    SDL_Window *window = (SDL_Window *)(uintptr_t)window_ptr;
-    SDL_MetalView view = SDL_Metal_CreateView(window);
-    if (!view) { wgpuInstanceRelease(ctx->instance); free(ctx); return 0; }
-    void *layer = SDL_Metal_GetLayer(view);
-    if (!layer) { SDL_Metal_DestroyView(view); wgpuInstanceRelease(ctx->instance); free(ctx); return 0; }
-    WGPUSurfaceSourceMetalLayer metal_desc = {0};
-    metal_desc.chain.sType = WGPUSType_SurfaceSourceMetalLayer;
-    metal_desc.layer = layer;
-    WGPUSurfaceDescriptor surf_desc = {0};
-    surf_desc.nextInChain = (WGPUChainedStruct*)&metal_desc;
-    ctx->surface = wgpuInstanceCreateSurface(ctx->instance, &surf_desc);
+        SDL_Window *window = (SDL_Window *)(uintptr_t)window_ptr;
+        SDL_MetalView view = SDL_Metal_CreateView(window);
+        if (!view) { wgpuInstanceRelease(ctx->instance); free(ctx); return 0; }
+        void *layer = SDL_Metal_GetLayer(view);
+        if (!layer) { SDL_Metal_DestroyView(view); wgpuInstanceRelease(ctx->instance); free(ctx); return 0; }
+        WGPUSurfaceSourceMetalLayer metal_desc = {0};
+        metal_desc.chain.sType = WGPUSType_SurfaceSourceMetalLayer;
+        metal_desc.layer = layer;
+        WGPUSurfaceDescriptor surf_desc = {0};
+        surf_desc.nextInChain = (WGPUChainedStruct*)&metal_desc;
+        ctx->surface = wgpuInstanceCreateSurface(ctx->instance, &surf_desc);
 #else
-    (void)window_ptr;
-    ctx->surface = NULL;
+        (void)window_ptr;
+        ctx->surface = NULL;
 #endif
-    if (!ctx->surface) { wgpuInstanceRelease(ctx->instance); free(ctx); return 0; }
+        if (!ctx->surface) { wgpuInstanceRelease(ctx->instance); free(ctx); return 0; }
+    }
 
     WGPURequestAdapterOptions opts = {0};
     opts.compatibleSurface = ctx->surface;
@@ -291,7 +301,7 @@ static uint64_t sculta_wgpu_init_with_verts(uint64_t window_ptr, uint32_t width,
     cb.userdata1 = &ctx->adapter;
     (void)wgpuInstanceRequestAdapter(ctx->instance, &opts, cb);
     for (int i = 0; i < 1000 && ctx->adapter == NULL; i++) { wgpuInstanceProcessEvents(ctx->instance); SDL_Delay(1); }
-    if (!ctx->adapter || ctx->adapter == (WGPUAdapter)(uintptr_t)1) { wgpuSurfaceRelease(ctx->surface); wgpuInstanceRelease(ctx->instance); free(ctx); return 0; }
+    if (!ctx->adapter || ctx->adapter == (WGPUAdapter)(uintptr_t)1) { if (ctx->surface) wgpuSurfaceRelease(ctx->surface); wgpuInstanceRelease(ctx->instance); free(ctx); return 0; }
 
     WGPURequestDeviceCallbackInfo dcb = {0};
     dcb.mode = WGPUCallbackMode_AllowProcessEvents;
@@ -299,19 +309,21 @@ static uint64_t sculta_wgpu_init_with_verts(uint64_t window_ptr, uint32_t width,
     dcb.userdata1 = &ctx->device;
     (void)wgpuAdapterRequestDevice(ctx->adapter, NULL, dcb);
     for (int i = 0; i < 1000 && ctx->device == NULL; i++) { wgpuInstanceProcessEvents(ctx->instance); SDL_Delay(1); }
-    if (!ctx->device || ctx->device == (WGPUDevice)(uintptr_t)1) { wgpuAdapterRelease(ctx->adapter); wgpuSurfaceRelease(ctx->surface); wgpuInstanceRelease(ctx->instance); free(ctx); return 0; }
+    if (!ctx->device || ctx->device == (WGPUDevice)(uintptr_t)1) { wgpuAdapterRelease(ctx->adapter); if (ctx->surface) wgpuSurfaceRelease(ctx->surface); wgpuInstanceRelease(ctx->instance); free(ctx); return 0; }
 
     ctx->queue = wgpuDeviceGetQueue(ctx->device);
     ctx->format = WGPUTextureFormat_BGRA8Unorm;
 
-    WGPUSurfaceConfiguration config = {0};
-    config.device = ctx->device;
-    config.format = ctx->format;
-    config.usage = WGPUTextureUsage_RenderAttachment;
-    config.width = width; config.height = height;
-    config.presentMode = WGPUPresentMode_Fifo;
-    config.alphaMode = WGPUCompositeAlphaMode_Auto;
-    wgpuSurfaceConfigure(ctx->surface, &config);
+    if (!ctx->offscreen) {
+        WGPUSurfaceConfiguration config = {0};
+        config.device = ctx->device;
+        config.format = ctx->format;
+        config.usage = WGPUTextureUsage_RenderAttachment;
+        config.width = width; config.height = height;
+        config.presentMode = WGPUPresentMode_Fifo;
+        config.alphaMode = WGPUCompositeAlphaMode_Auto;
+        wgpuSurfaceConfigure(ctx->surface, &config);
+    }
 
     // Mesh
     ctx->vertex_count = vertex_count;
@@ -456,6 +468,20 @@ static uint64_t sculta_wgpu_init_with_verts(uint64_t window_ptr, uint32_t width,
     bind_scene_resources(ctx);
     wgpuShaderModuleRelease(shader);
 
+    if (ctx->offscreen) {
+        WGPUTextureDescriptor cd = {0};
+        cd.size = (WGPUExtent3D){width, height, 1};
+        cd.format = ctx->format;
+        cd.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc;
+        cd.dimension = WGPUTextureDimension_2D;
+        cd.mipLevelCount = 1;
+        cd.sampleCount = 1;
+        ctx->capture_texture = wgpuDeviceCreateTexture(ctx->device, &cd);
+        if (!ctx->capture_texture) { free(ctx); return 0; }
+        ctx->capture_view = wgpuTextureCreateView(ctx->capture_texture, NULL);
+        if (!ctx->capture_view) { wgpuTextureRelease(ctx->capture_texture); free(ctx); return 0; }
+    }
+
     ctx->ok = 1;
     return (uint64_t)(uintptr_t)ctx;
 }
@@ -488,13 +514,21 @@ int32_t sculta_wgpu_render_frame(uint64_t ctx_ptr, float angle) {
     u.light[0]=0.4f; u.light[1]=-0.3f; u.light[2]=0.8f; u.light[3]=0.42f;
     wgpuQueueWriteBuffer(ctx->queue, ctx->uniform_buf, 0, &u, sizeof(u));
 
-    WGPUSurfaceTexture st = {0};
-    wgpuSurfaceGetCurrentTexture(ctx->surface, &st);
-    if (st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal &&
-        st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
-        return -2;
+    WGPUTextureView view = NULL;
+    WGPUTexture st_texture = NULL;
+    if (ctx->offscreen) {
+        view = wgpuTextureCreateView(ctx->capture_texture, NULL);
+        if (!view) return -2;
+    } else {
+        WGPUSurfaceTexture st = {0};
+        wgpuSurfaceGetCurrentTexture(ctx->surface, &st);
+        if (st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal &&
+            st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
+            return -2;
+        }
+        view = wgpuTextureCreateView(st.texture, NULL);
+        st_texture = st.texture;
     }
-    WGPUTextureView view = wgpuTextureCreateView(st.texture, NULL);
 
     WGPURenderPassColorAttachment color = {0};
     color.view = view;
@@ -542,8 +576,10 @@ int32_t sculta_wgpu_render_frame(uint64_t ctx_ptr, float angle) {
     wgpuCommandBufferRelease(cmd);
     wgpuCommandEncoderRelease(encoder);
     wgpuTextureViewRelease(view);
-    wgpuSurfacePresent(ctx->surface);
-    wgpuTextureRelease(st.texture);
+    if (!ctx->offscreen) {
+        wgpuSurfacePresent(ctx->surface);
+        wgpuTextureRelease(st_texture);
+    }
     return 0;
 }
 
@@ -562,6 +598,89 @@ uint64_t sculta_wgpu_init_obj(uint64_t window_ptr, uint32_t width, uint32_t heig
     uint64_t ctx = sculta_wgpu_init_with_verts(window_ptr, width, height, verts, count);
     free(verts);
     return ctx;
+}
+
+uint64_t sculta_wgpu_offscreen_init(uint32_t width, uint32_t height, const float *vertices, size_t floats_count) {
+    uint32_t vertex_count = (uint32_t)(floats_count / 12);
+    return sculta_wgpu_init_with_verts(0, width, height, (const Vertex*)vertices, vertex_count);
+}
+
+typedef struct { int done; int ok; } MapState;
+static void on_map(WGPUMapAsyncStatus status, WGPUStringView message, void* userdata1, void* userdata2) {
+    (void)message; (void)userdata2;
+    MapState *s = (MapState*)userdata1;
+    s->ok = (status == WGPUMapAsyncStatus_Success);
+    s->done = 1;
+}
+
+int32_t sculta_wgpu_capture(uint64_t ctx_ptr, float angle, const uint8_t *path, size_t path_len) {
+    WgpuCtx *ctx = (WgpuCtx *)(uintptr_t)ctx_ptr;
+    if (!ctx || !ctx->ok || !ctx->offscreen || !path || path_len == 0) return -1;
+    if (sculta_wgpu_render_frame(ctx_ptr, angle) != 0) return -2;
+
+    uint32_t width = ctx->width, height = ctx->height;
+    uint32_t bytes_per_row = ((width * 4 + 255) / 256) * 256;
+    uint64_t size = (uint64_t)bytes_per_row * height;
+    WGPUBufferDescriptor bd = {0};
+    bd.size = size;
+    bd.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead;
+    WGPUBuffer readback = wgpuDeviceCreateBuffer(ctx->device, &bd);
+    if (!readback) return -3;
+
+    WGPUTexelCopyTextureInfo src = {0};
+    src.texture = ctx->capture_texture;
+    src.mipLevel = 0;
+    src.origin = (WGPUOrigin3D){0, 0, 0};
+    src.aspect = WGPUTextureAspect_All;
+    WGPUTexelCopyBufferInfo dst = {0};
+    dst.buffer = readback;
+    dst.layout.offset = 0;
+    dst.layout.bytesPerRow = bytes_per_row;
+    dst.layout.rowsPerImage = height;
+    WGPUExtent3D extent = {width, height, 1};
+    WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(ctx->device, NULL);
+    wgpuCommandEncoderCopyTextureToBuffer(enc, &src, &dst, &extent);
+    WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, NULL);
+    wgpuQueueSubmit(ctx->queue, 1, &cmd);
+    wgpuCommandBufferRelease(cmd);
+    wgpuCommandEncoderRelease(enc);
+
+    MapState ms = {0, 0};
+    WGPUBufferMapCallbackInfo mcb = {0};
+    mcb.mode = WGPUCallbackMode_AllowProcessEvents;
+    mcb.callback = on_map;
+    mcb.userdata1 = &ms;
+    (void)wgpuBufferMapAsync(readback, WGPUMapMode_Read, 0, size, mcb);
+    for (int i = 0; i < 2000 && !ms.done; i++) { wgpuInstanceProcessEvents(ctx->instance); SDL_Delay(1); }
+    if (!ms.done || !ms.ok) { wgpuBufferRelease(readback); return -4; }
+
+    const uint8_t *pixels = (const uint8_t*)wgpuBufferGetMappedRange(readback, 0, size);
+    if (!pixels) { wgpuBufferUnmap(readback); wgpuBufferRelease(readback); return -5; }
+    uint8_t *rgba = (uint8_t*)malloc((size_t)width * height * 4);
+    if (!rgba) { wgpuBufferUnmap(readback); wgpuBufferRelease(readback); return -6; }
+    for (uint32_t y = 0; y < height; y++) {
+        const uint8_t *row = pixels + (size_t)y * bytes_per_row;
+        uint8_t *out = rgba + (size_t)y * width * 4;
+        for (uint32_t x = 0; x < width; x++) {
+            out[x * 4 + 0] = row[x * 4 + 2];
+            out[x * 4 + 1] = row[x * 4 + 1];
+            out[x * 4 + 2] = row[x * 4 + 0];
+            out[x * 4 + 3] = 255;
+        }
+    }
+    wgpuBufferUnmap(readback);
+    wgpuBufferRelease(readback);
+
+    char *name = (char*)malloc(path_len + 1);
+    if (!name) { free(rgba); return -7; }
+    memcpy(name, path, path_len); name[path_len] = 0;
+    FILE *f = fopen(name, "wb");
+    free(name);
+    if (!f) { free(rgba); return -8; }
+    size_t written = fwrite(rgba, 1, (size_t)width * height * 4, f);
+    fclose(f);
+    free(rgba);
+    return written == (size_t)width * height * 4 ? 0 : -9;
 }
 
 int32_t sculta_wgpu_render_clear(uint64_t ctx_ptr, float r, float g, float b, float a) {
@@ -603,6 +722,8 @@ int32_t sculta_wgpu_render_clear(uint64_t ctx_ptr, float r, float g, float b, fl
 void sculta_wgpu_shutdown(uint64_t ctx_ptr) {
     WgpuCtx *ctx = (WgpuCtx *)(uintptr_t)ctx_ptr;
     if (!ctx) return;
+    if (ctx->capture_view) wgpuTextureViewRelease(ctx->capture_view);
+    if (ctx->capture_texture) wgpuTextureRelease(ctx->capture_texture);
     if (ctx->color_view) wgpuTextureViewRelease(ctx->color_view);
     if (ctx->color_texture) wgpuTextureRelease(ctx->color_texture);
     if (ctx->color_sampler) wgpuSamplerRelease(ctx->color_sampler);

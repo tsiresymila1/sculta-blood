@@ -1,7 +1,8 @@
 namespace sculta_desktop
 
 pub fn greet() -> str {
-    "sculta-blood - parametric 3D engine (Blood)\n\nCommands:\n  demo                         Run demo\n  eval <expr>                  Evaluate expression (summary)\n  inspect <expr>               Inspect bounds/size/counts\n  validate <expr>              Check closed oriented solid\n  obj <expr>                   Export OBJ to stdout\n  stl <expr>                   Export STL to stdout\n  export <expr> <file>         Export (obj/stl/glb/3mf/step)\n  render <expr> [file.png]     Render image (PNG or PPM)\n  render4 <expr> [file.png]    Render 4-view PNG (front/side/top/persp)\n  view <expr|file.obj>         Realtime GPU view (SDL3+wgpu)\n  viewtex <expr> <file.bmp>    GPU view with a BMP texture\n  scene                        Scene demo\n  info                         Engine info\n  setup                        Download wgpu-native libs\n  tea [file.png]               Render realistic tea cup scene
+    "sculta-blood - parametric 3D engine (Blood)\n\nCommands:\n  demo                         Run demo\n  eval <expr>                  Evaluate expression (summary)\n  inspect <expr>               Inspect bounds/size/counts\n  validate <expr>              Check closed oriented solid\n  obj <expr>                   Export OBJ to stdout\n  stl <expr>                   Export STL to stdout\n  export <expr> <file>         Export (obj/stl/glb/3mf/step)\n  render <expr> [file.png]     Render image (PNG or PPM)\n  render4 <expr> [file.png]    Render 4-view PNG (front/side/top/persp)\n  gpu <expr|tea> [file.png]    Offscreen GPU capture (wgpu, PNG)
+  view <expr|file.obj>         Realtime GPU view (SDL3+wgpu)\n  viewtex <expr> <file.bmp>    GPU view with a BMP texture\n  scene                        Scene demo\n  info                         Engine info\n  setup                        Download wgpu-native libs\n  tea [file.png]               Render realistic tea cup scene
   mcp                          MCP server (stdio)
   help                         Show help\n\nExpr: box(w,h,d) | cyl(r,h[,segs]) | sphere(r[,segs,rings]) | move(x,y,z) | scale(s) | rotatex/y/z(deg) | merge(<expr>) | cut(<expr>)\n"
 }
@@ -310,7 +311,7 @@ pub fn run() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.E
         } else if cmd == "tea" {
             let path = if n > 1 { args.get(1) catch { NotFound {} => "tea_cup.png" } } else { "tea_cup.png" }
             let scene = tea_scene()
-            let png = sculta_core.render.render_scene_png(scene, 960, 720)
+            let png = sculta_core.render.render_scene_png(scene, 1280, 960)
             std.sys.Fs.write(path, png)?
             std.sys.Stdio.write_out("rendered: ")?
             std.sys.Stdio.write_out(path)?
@@ -332,6 +333,23 @@ pub fn run() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.E
             }
             std.sys.Stdio.write_out(result.stdout)?
             std.sys.Stdio.write_out("ok\n")?
+            return 0
+        } else if cmd == "gpu" {
+            let target = if n > 1 { args.get(1) catch { NotFound {} => "tea" } } else { "tea" }
+            let path = if n > 2 { args.get(2) catch { NotFound {} => "gpu.png" } } else { "gpu.png" }
+            let rc = if target == "tea" {
+                sculta_desktop.gpu.capture_scene(tea_scene(), 960u32, 720u32, 0.6f32, path)?
+            } else {
+                let mesh = sculta_core.pipe.eval(target)?
+                sculta_desktop.gpu.capture_mesh(mesh, 960u32, 720u32, 0.6f32, path)?
+            }
+            if rc != 0 {
+                std.sys.Stdio.write_out("GPU capture failed\n")?
+                return 1
+            }
+            std.sys.Stdio.write_out("gpu rendered: ")?
+            std.sys.Stdio.write_out(path)?
+            std.sys.Stdio.write_out("\n")?
             return 0
         } else if cmd == "viewtex" {
             if n < 3 { std.sys.Stdio.write_out("Usage: viewtex <expr> <file.bmp>\n")?; return 1 }

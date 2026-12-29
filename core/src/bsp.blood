@@ -1,5 +1,20 @@
 namespace sculta_core.bsp
 
+// Central tolerance model for f64 geometry (all lengths in scene units).
+// Exact orientation predicates stay adaptive; these constants gate
+// classification, welding, ray tests and the public coordinate envelope.
+pub const PLANE_EPS: f64 = 0.0000001            // 1e-7: coplanar classification
+pub const INSIDE_EPS: f64 = 0.0001              // 1e-4: convex half-space slack
+pub const BOUNDARY_EPS: f64 = 0.000001          // 1e-6: on-boundary tests
+pub const WELD_DIST2_EPS: f64 = 0.000000000001  // 1e-12 squared distance (~1e-6)
+pub const DEGENERATE_AREA_EPS: f64 = 0.000000000001 // 1e-12 relative area cutoff
+pub const SEGMENT_LEN2_EPS: f64 = 0.0000000001  // 1e-10 minimum segment length^2
+pub const DET_EPS: f64 = 0.0000000001           // 1e-10 ray determinant cutoff
+pub const RAY_EPS: f64 = 0.000000001           // 1e-9 ray hit distance
+pub const RAY_EDGE_EPS: f64 = 0.00000001        // 1e-8 barycentric edge margin
+pub const ORIENT_EPS: f64 = 0.000000000000000001 // 1e-18 conform orientation
+pub const COORD_LIMIT: f64 = 1000000000.0       // 1e9 scene-unit coordinate envelope
+
 @derive(Copy)
 pub struct Plane {
     p: sculta_core.math.Vec3
@@ -25,7 +40,7 @@ pub fn split_triangle(poly: Vec<sculta_core.math.Vec3>, pl: Plane) -> (Vec<scult
     let has_front = loop (i: u64 = 0) {
         if i >= n { break false }
         let p = poly.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-        if pl.classify_point(p) > 0.0000001 { break true }
+        if pl.classify_point(p) > PLANE_EPS { break true }
         continue(i + 1)
     }
     if !has_front { return (front, poly.clone()) }
@@ -35,8 +50,8 @@ pub fn split_triangle(poly: Vec<sculta_core.math.Vec3>, pl: Plane) -> (Vec<scult
         let next = poly.get((i + 1) % n) catch { NotFound {} => sculta_core.math.Vec3.zero() }
         let raw_a = pl.classify_point(a)
         let raw_b = pl.classify_point(next)
-        let da = if sculta_core.math.abs_f64(raw_a) < 0.0000001 { 0.0 } else { raw_a }
-        let db = if sculta_core.math.abs_f64(raw_b) < 0.0000001 { 0.0 } else { raw_b }
+        let da = if sculta_core.math.abs_f64(raw_a) < PLANE_EPS { 0.0 } else { raw_a }
+        let db = if sculta_core.math.abs_f64(raw_b) < PLANE_EPS { 0.0 } else { raw_b }
         if da >= 0.0 { f.push(a) }
         if da <= 0.0 { b.push(a) }
         if (da > 0.0 && db < 0.0) || (da < 0.0 && db > 0.0) {
@@ -63,7 +78,7 @@ pub fn mesh_planes(m: sculta_core.mesh.Mesh) -> Vec<Plane> {
         let duplicate = loop (i: u64 = 0) {
             if i >= out.len() { break false }
             let other = out.get(i) catch { NotFound {} => pl }
-            if pl.n.dot(other.n) > 0.99999999 && sculta_core.math.abs_f64(other.classify_point(pl.p)) < 0.0000001 { break true }
+            if pl.n.dot(other.n) > 0.99999999 && sculta_core.math.abs_f64(other.classify_point(pl.p)) < PLANE_EPS { break true }
             continue(i + 1)
         }
         if !duplicate && pl.n.dot(pl.n) > 0.5 { out.push(pl) }
@@ -78,7 +93,7 @@ pub fn point_inside_convex(planes: Vec<Plane>, p: sculta_core.math.Vec3) -> bool
         if i >= n { break true }
         let pl = planes.get(i) catch { NotFound {} => Plane { p: sculta_core.math.Vec3.zero(), n: sculta_core.math.Vec3.new(0.0,0.0,1.0) } }
         let d = Plane.classify_point(pl, p)
-        if d > 0.0001 { break false }
+        if d > INSIDE_EPS { break false }
         continue(i + 1)
     }
 }
@@ -170,7 +185,7 @@ pub fn is_convex(m: sculta_core.mesh.Mesh, planes: Vec<Plane>) -> bool {
             if i >= m.positions.len() { break }
             let p = m.positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
             // Allow the same surface tolerance used by clipping.
-            if n.dot(p.sub(a)) > 0.0001 && orient3d_sign(a, b, c, p) > 0 { return false }
+            if n.dot(p.sub(a)) > INSIDE_EPS && orient3d_sign(a, b, c, p) > 0 { return false }
             continue(i + 1)
         }
         continue(t + 1)
@@ -182,7 +197,7 @@ fn weld_vertex(mut positions: Vec<sculta_core.math.Vec3>, p: sculta_core.math.Ve
         if i >= positions.len() { break i }
         let v = positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
         let d = v.sub(p)
-        if d.dot(d) <= 0.000000000001 { break i }
+        if d.dot(d) <= WELD_DIST2_EPS { break i }
         continue(i + 1)
     }
     if found == positions.len() { positions.push(p) }
@@ -205,7 +220,7 @@ pub fn weld_mesh(m: sculta_core.mesh.Mesh) -> sculta_core.mesh.Mesh {
         let e1 = r.sub(p).dot(r.sub(p))
         let e2 = r.sub(q).dot(r.sub(q))
         let max_edge = sculta_core.math.max_f64(e0, sculta_core.math.max_f64(e1, e2))
-        if normal.dot(normal) > max_edge * 0.000000000001 {
+        if normal.dot(normal) > max_edge * DEGENERATE_AREA_EPS {
             let ia = weld_vertex(mut positions, p)
             let ib = weld_vertex(mut positions, q)
             let ic = weld_vertex(mut positions, r)
@@ -239,7 +254,7 @@ pub fn difference_convex(subject: sculta_core.mesh.Mesh, cutter: sculta_core.mes
         let on_boundary = loop (i: u64 = 0) {
             if i >= subject_planes.len() { break false }
             let pl = subject_planes.get(i) catch { NotFound {} => Plane { p: sculta_core.math.Vec3.zero(), n: sculta_core.math.Vec3.zero() } }
-            if sculta_core.math.abs_f64(pl.classify_point(p)) < 0.000001 && sculta_core.math.abs_f64(pl.classify_point(q)) < 0.000001 && sculta_core.math.abs_f64(pl.classify_point(r)) < 0.000001 { break true }
+            if sculta_core.math.abs_f64(pl.classify_point(p)) < BOUNDARY_EPS && sculta_core.math.abs_f64(pl.classify_point(q)) < BOUNDARY_EPS && sculta_core.math.abs_f64(pl.classify_point(r)) < BOUNDARY_EPS { break true }
             continue(i + 1)
         }
         if !on_boundary { reversed.push(c); reversed.push(b); reversed.push(a) }
@@ -283,21 +298,21 @@ pub fn conform_edges(m: sculta_core.mesh.Mesh) -> sculta_core.mesh.Mesh {
             let w = positions.get(end) catch { NotFound {} => sculta_core.math.Vec3.zero() }
             let d = w.sub(v)
             let len2 = d.dot(d)
-            if len2 > 0.0000000001 {
+            if len2 > SEGMENT_LEN2_EPS {
                 let _ = loop (prev: u64 = start, last: f64 = 0.0) {
                     let next = loop (i: u64 = 0, best: u64 = end, best_t: f64 = 1.0) {
                         if i >= original_count { break best }
                         let point = positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
                         let u = point.sub(v).dot(d) / len2
                         let delta = point.sub(v.add(d.scale(u)))
-                        if u > last + 0.000001 && u < best_t - 0.000001 && delta.dot(delta) < 0.000000000001 {
+                        if u > last + BOUNDARY_EPS && u < best_t - BOUNDARY_EPS && delta.dot(delta) < WELD_DIST2_EPS {
                             continue(i + 1, i, u)
                         }
                         continue(i + 1, best, best_t)
                     }
                     let pv = positions.get(prev) catch { NotFound {} => sculta_core.math.Vec3.zero() }
                     let nv = positions.get(next) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-                    if pv.sub(centroid).cross(nv.sub(centroid)).dot(normal) > 0.000000000000000001 {
+                    if pv.sub(centroid).cross(nv.sub(centroid)).dot(normal) > ORIENT_EPS {
                         indices.push(center); indices.push(prev); indices.push(next)
                     }
                     if next == end { break }
@@ -373,14 +388,14 @@ fn ray_crossings(m: sculta_core.mesh.Mesh, origin: sculta_core.math.Vec3, direct
         let e2 = r.sub(p)
         let h = direction.cross(e2)
         let det = e1.dot(h)
-        if sculta_core.math.abs_f64(det) > 0.0000000001 {
+        if sculta_core.math.abs_f64(det) > DET_EPS {
             let inv = 1.0 / det
             let s = origin.sub(p)
             let u = inv * s.dot(h)
             let v = inv * direction.dot(s.cross(e1))
             let distance = inv * e2.dot(s.cross(e1))
-            if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && distance > 0.000000001 {
-                let edge = u < 0.00000001 || v < 0.00000001 || 1.0 - u - v < 0.00000001
+            if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && distance > RAY_EPS {
+                let edge = u < RAY_EDGE_EPS || v < RAY_EDGE_EPS || 1.0 - u - v < RAY_EDGE_EPS
                 continue(t + 1, hits + 1, ambiguous || edge)
             }
         }
@@ -531,7 +546,7 @@ pub fn valid_coordinates(m: sculta_core.mesh.Mesh) -> bool {
         if i >= m.positions.len() { break true }
         let p = m.positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
         if p.x != p.x || p.y != p.y || p.z != p.z { break false }
-        if sculta_core.math.abs_f64(p.x) > 1000000000.0 || sculta_core.math.abs_f64(p.y) > 1000000000.0 || sculta_core.math.abs_f64(p.z) > 1000000000.0 { break false }
+        if sculta_core.math.abs_f64(p.x) > COORD_LIMIT || sculta_core.math.abs_f64(p.y) > COORD_LIMIT || sculta_core.math.abs_f64(p.z) > COORD_LIMIT { break false }
         continue(i + 1)
     }
 }
@@ -1013,4 +1028,38 @@ test "crossing shells are rejected as solid exports" {
     let overlap = weld_mesh(a.clone().merge(move b))
     assert has_self_intersections(overlap)
     assert !has_self_intersections(a)
+}
+
+
+test "coordinate envelope accepts f64 limits and rejects out-of-range" {
+    let ok = sculta_core.geom.box_mesh(2.0, 2.0, 2.0).translate(sculta_core.math.Vec3.new(999999998.0, -999999998.0, 0.0))
+    assert valid_coordinates(ok)
+    let far = sculta_core.geom.box_mesh(2.0, 2.0, 2.0).translate(sculta_core.math.Vec3.new(1000000000.0, 0.0, 0.0))
+    assert !valid_coordinates(far)
+    let bad = sculta_core.mesh.Mesh.empty().add_vertex(sculta_core.math.Vec3.zero()).add_triangle(0, 0, 1)
+    assert !valid_coordinates(bad)
+}
+
+test "weld tolerance merges coincident seams" {
+    let m = sculta_core.mesh.Mesh.empty()
+    let m1 = m.add_vertex(sculta_core.math.Vec3.zero())
+    let m2 = m1.add_vertex(sculta_core.math.Vec3.new(1.0, 0.0, 0.0))
+    let m3 = m2.add_vertex(sculta_core.math.Vec3.new(0.0, 1.0, 0.0))
+    let m4 = m3.add_vertex(sculta_core.math.Vec3.new(0.0000005, 0.0, 0.0))
+    let tri = m4.add_triangle(0, 1, 2).add_triangle(3, 1, 2)
+    let welded = weld_mesh(tri)
+    assert welded.positions.len() == 3
+    assert welded.triangle_count() == 2
+}
+
+test "plane tolerance classifies near-coplanar point as on-plane" {
+    let x = sculta_core.math.Vec3.new(1.0, 0.0, 0.0)
+    let pl = Plane { p: sculta_core.math.Vec3.zero(), n: x }
+    let tri: Vec<sculta_core.math.Vec3> = []
+    tri.push(sculta_core.math.Vec3.new(0.0, 0.0, 0.0))
+    tri.push(sculta_core.math.Vec3.new(0.0, 1.0, 0.0))
+    tri.push(sculta_core.math.Vec3.new(0.0, 0.0, 1.0))
+    let parts = split_triangle(tri, pl)
+    assert parts.0.len() == 0
+    assert parts.1.len() == 3
 }

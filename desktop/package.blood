@@ -13,7 +13,7 @@ Package {
             "sculta_update_texture", "sculta_render_clear", "sculta_render_texture", "sculta_render_present",
             "sculta_poll_quit", "sculta_poll_input", "sculta_delay",
             "sculta_wgpu_probe", "sculta_wgpu_backend_name",
-            "sculta_wgpu_set_texture", "sculta_wgpu_init", "sculta_wgpu_init_obj", "sculta_wgpu_render_clear", "sculta_wgpu_render_frame", "sculta_wgpu_shutdown",
+            "sculta_wgpu_set_texture", "sculta_wgpu_init", "sculta_wgpu_init_obj", "sculta_wgpu_render_clear", "sculta_wgpu_render_frame", "sculta_wgpu_offscreen_init", "sculta_wgpu_capture", "sculta_wgpu_shutdown",
             "sculta_export_glb", "sculta_export_stl_bin", "sculta_export_3mf"
         ]
         macos: Link {

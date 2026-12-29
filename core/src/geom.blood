@@ -320,3 +320,33 @@ test "grid mesh is flat with upward normals and expected triangle count" {
     assert sculta_core.math.abs_f64(b.max.x - 4.0) < 0.0001
     assert g.triangle_count() == 128
 }
+
+test "lathe hollow cup is a closed valid solid" {
+    let p: Vec<f64> = []
+    p.push(0.0); p.push(0.0)
+    p.push(0.7); p.push(0.0)
+    p.push(1.0); p.push(0.5)
+    p.push(1.0); p.push(1.2)
+    p.push(0.88); p.push(1.2)
+    p.push(0.88); p.push(0.5)
+    p.push(0.65); p.push(0.15)
+    p.push(0.0); p.push(0.15)
+    let cup = lathe_mesh(p, 48)
+    assert sculta_core.bsp.valid_coordinates(cup)
+    assert sculta_core.bsp.is_closed_oriented(cup)
+    assert sculta_core.bsp.signed_solid_volume(cup) > 0.0
+    assert !sculta_core.bsp.has_self_intersections(cup)
+}
+
+test "tube arc handle is a closed valid solid" {
+    let h = tube_arc_mesh(1.0, 0.78, 0.42, 0.05, -90.0, 90.0, 24, 12)
+    assert sculta_core.bsp.valid_coordinates(h)
+    assert sculta_core.bsp.is_closed_oriented(h)
+    assert sculta_core.bsp.signed_solid_volume(h) > 0.0
+    assert !sculta_core.bsp.has_self_intersections(h)
+}
+
+test "grid plane has valid finite coordinates" {
+    let g = grid_mesh(8.0, 8, 0.0)
+    assert sculta_core.bsp.valid_coordinates(g)
+}
