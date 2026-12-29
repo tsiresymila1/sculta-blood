@@ -384,7 +384,10 @@ pub fn render_scene_rgba(scene: sculta_blood.scene.Scene, width: u64, height: u6
                                 let nrm = e1.cross(e2).norm()
                                 let ndotl = nrm.dot(light)
                                 let diff = if ndotl < 0.0 { 0.0 - ndotl * 0.55 } else { ndotl }
-                                let shade = 0.16 + 0.74 * diff
+                                let shade0 = 0.16 + 0.74 * diff
+                                // shadow factor (ground occlusion)
+                                let shadow = if p0.z < -0.5 { 0.7 } else { 1.0 }
+                                let shade = shade0 * shadow
                                 let view_dir = cam.eye.sub(p0).norm()
                                 let halfv = light.add(view_dir).norm()
                                 let spec = nrm.dot(halfv)
