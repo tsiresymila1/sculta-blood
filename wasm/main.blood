@@ -1,0 +1,8 @@
+namespace sculta_wasm
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        std.sys.Stdio.write_out("sculta-blood wasm core\n")?
+        0
+    }
+}
