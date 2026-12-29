@@ -3,6 +3,9 @@ namespace sculta_blood.scene
 pub struct Item {
     name: str
     mesh: sculta_blood.mesh.Mesh
+    r: u8
+    g: u8
+    b: u8
 }
 
 pub struct Scene {
@@ -16,7 +19,14 @@ pub fn Scene.empty() -> Scene {
 pub fn Scene.add(move s: Scene, move name: str, move mesh: sculta_blood.mesh.Mesh) -> Scene {
     let items = s.items
     let it = items
-    it.push(Item { name, mesh })
+    it.push(Item { name, mesh, r: 235u8, g: 235u8, b: 230u8 })
+    Scene { items: it }
+}
+
+pub fn Scene.add_colored(move s: Scene, move name: str, move mesh: sculta_blood.mesh.Mesh, r: u8, g: u8, b: u8) -> Scene {
+    let items = s.items
+    let it = items
+    it.push(Item { name, mesh, r, g, b })
     Scene { items: it }
 }
 

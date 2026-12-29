@@ -1,7 +1,8 @@
 namespace sculta_blood
 
 pub fn greet() -> str {
-    "sculta-blood - parametric 3D engine (Blood)\n\nCommands:\n  demo                         Run demo\n  eval <expr>                  Evaluate expression (summary)\n  inspect <expr>               Inspect bounds/size/counts\n  obj <expr>                   Export OBJ to stdout\n  stl <expr>                   Export STL to stdout\n  export <expr> <file>         Export (obj/glb/3mf/step)\n  render <expr> [file.png]     Render image (PNG or PPM)\n  render4 <expr> [file.png]    Render 4-view PNG (front/side/top/persp)\n  view <expr|file.obj>         Realtime GPU view (SDL3+wgpu)\n  scene                        Scene demo\n  info                         Engine info\n  setup                        Download wgpu-native libs\n  mcp                          MCP server (stdio)
+    "sculta-blood - parametric 3D engine (Blood)\n\nCommands:\n  demo                         Run demo\n  eval <expr>                  Evaluate expression (summary)\n  inspect <expr>               Inspect bounds/size/counts\n  obj <expr>                   Export OBJ to stdout\n  stl <expr>                   Export STL to stdout\n  export <expr> <file>         Export (obj/glb/3mf/step)\n  render <expr> [file.png]     Render image (PNG or PPM)\n  render4 <expr> [file.png]    Render 4-view PNG (front/side/top/persp)\n  view <expr|file.obj>         Realtime GPU view (SDL3+wgpu)\n  scene                        Scene demo\n  info                         Engine info\n  setup                        Download wgpu-native libs\n  tea [file.png]               Render realistic tea cup scene
+  mcp                          MCP server (stdio)
   help                         Show help\n\nExpr: box(w,h,d) | cyl(r,h[,segs]) | sphere(r[,segs,rings]) | move(x,y,z) | scale(s) | rotatex/y/z(deg) | merge(<expr>) | cut(<expr>)\n"
 }
 
@@ -85,6 +86,31 @@ pub fn inspect_expr(expr: str) -> str fails { std.Malformed } {
     out.push(sculta_blood.export.fmt_f64(size.x)); out.push(" "); out.push(sculta_blood.export.fmt_f64(size.y)); out.push(" "); out.push(sculta_blood.export.fmt_f64(size.z))
     out.push("\n")
     out
+}
+
+pub fn tea_scene() -> sculta_blood.scene.Scene {
+    let s = sculta_blood.scene.Scene.empty()
+    // saucer (white ceramic)
+    let saucer = sculta_blood.geom.cyl_mesh(2.0, 0.12, 48)
+    let s2 = s.add_colored("saucer", saucer, 240u8, 240u8, 236u8)
+    // cup body
+    let cup = sculta_blood.geom.cyl_mesh(1.2, 1.6, 48)
+    let cup2 = cup.translate(sculta_blood.math.Vec3.new(0.0, 0.0, 0.2))
+    let s3 = s2.add_colored("cup", cup2, 245u8, 245u8, 242u8)
+    // tea surface
+    let tea = sculta_blood.geom.cyl_mesh(1.02, 0.10, 48)
+    let tea2 = tea.translate(sculta_blood.math.Vec3.new(0.0, 0.0, 0.85))
+    let s4 = s3.add_colored("tea", tea2, 120u8, 62u8, 28u8)
+    // handle
+    let h1 = sculta_blood.geom.box_mesh(0.18, 0.5, 1.1)
+    let h1b = h1.translate(sculta_blood.math.Vec3.new(1.35, 0.0, 0.25))
+    let s5 = s4.add_colored("handle", h1b, 245u8, 245u8, 242u8)
+    let h2 = sculta_blood.geom.box_mesh(0.18, 0.5, 0.2)
+    let h2b = h2.translate(sculta_blood.math.Vec3.new(1.15, 0.0, 0.75))
+    let s6 = s5.add_colored("handle2", h2b, 245u8, 245u8, 242u8)
+    let h3 = sculta_blood.geom.box_mesh(0.18, 0.5, 0.2)
+    let h3b = h3.translate(sculta_blood.math.Vec3.new(1.15, 0.0, -0.25))
+    s6.add_colored("handle3", h3b, 245u8, 245u8, 242u8)
 }
 
 pub fn scene_demo() -> str {
@@ -221,6 +247,15 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
             return 0
         } else if cmd == "scene" {
             std.sys.Stdio.write_out(scene_demo())?
+            return 0
+        } else if cmd == "tea" {
+            let path = if n > 1 { args.get(1) catch { NotFound {} => "tea_cup.png" } } else { "tea_cup.png" }
+            let scene = tea_scene()
+            let png = sculta_blood.render.render_scene_png(scene, 960, 720)
+            std.sys.Fs.write(path, png)?
+            std.sys.Stdio.write_out("rendered: ")?
+            std.sys.Stdio.write_out(path)?
+            std.sys.Stdio.write_out("\n")?
             return 0
         } else if cmd == "info" {
             std.sys.Stdio.write_out(engine_info())?
