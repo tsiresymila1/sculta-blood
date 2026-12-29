@@ -1,0 +1,1016 @@
+namespace sculta_core.bsp
+
+@derive(Copy)
+pub struct Plane {
+    p: sculta_core.math.Vec3
+    n: sculta_core.math.Vec3
+}
+
+pub fn Plane.from_points(a: sculta_core.math.Vec3, b: sculta_core.math.Vec3, c: sculta_core.math.Vec3) -> Plane {
+    let n = b.sub(a).cross(c.sub(a)).norm()
+    Plane { p: a, n }
+}
+
+pub fn Plane.classify_point(pl: Plane, p: sculta_core.math.Vec3) -> f64 {
+    p.sub(pl.p).dot(pl.n)
+}
+
+// Split a convex polygon into the positive and negative half-spaces.
+// A coplanar polygon belongs to the negative half-space.
+pub fn split_triangle(poly: Vec<sculta_core.math.Vec3>, pl: Plane) -> (Vec<sculta_core.math.Vec3>, Vec<sculta_core.math.Vec3>) {
+    let front: Vec<sculta_core.math.Vec3> = []
+    let back: Vec<sculta_core.math.Vec3> = []
+    let n = poly.len()
+    if n == 0 { return (front, back) }
+    let has_front = loop (i: u64 = 0) {
+        if i >= n { break false }
+        let p = poly.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        if pl.classify_point(p) > 0.0000001 { break true }
+        continue(i + 1)
+    }
+    if !has_front { return (front, poly.clone()) }
+    loop (i: u64 = 0, f: Vec<sculta_core.math.Vec3> = front, b: Vec<sculta_core.math.Vec3> = back) {
+        if i >= n { break (f, b) }
+        let a = poly.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let next = poly.get((i + 1) % n) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let raw_a = pl.classify_point(a)
+        let raw_b = pl.classify_point(next)
+        let da = if sculta_core.math.abs_f64(raw_a) < 0.0000001 { 0.0 } else { raw_a }
+        let db = if sculta_core.math.abs_f64(raw_b) < 0.0000001 { 0.0 } else { raw_b }
+        if da >= 0.0 { f.push(a) }
+        if da <= 0.0 { b.push(a) }
+        if (da > 0.0 && db < 0.0) || (da < 0.0 && db > 0.0) {
+            let intersection = a.add(next.sub(a).scale(da / (da - db)))
+            f.push(intersection)
+            b.push(intersection)
+        }
+        continue(i + 1, f, b)
+    }
+}
+
+pub fn mesh_planes(m: sculta_core.mesh.Mesh) -> Vec<Plane> {
+    let out: Vec<Plane> = []
+    let tn = m.triangle_count()
+    loop (t: u64 = 0) {
+        if t >= tn { break }
+        let i0 = m.indices.get(t * 3) catch { NotFound {} => 0 }
+        let i1 = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
+        let i2 = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+        let p0 = m.positions.get(i0) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let p1 = m.positions.get(i1) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let p2 = m.positions.get(i2) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let pl = Plane.from_points(p0, p1, p2)
+        let duplicate = loop (i: u64 = 0) {
+            if i >= out.len() { break false }
+            let other = out.get(i) catch { NotFound {} => pl }
+            if pl.n.dot(other.n) > 0.99999999 && sculta_core.math.abs_f64(other.classify_point(pl.p)) < 0.0000001 { break true }
+            continue(i + 1)
+        }
+        if !duplicate && pl.n.dot(pl.n) > 0.5 { out.push(pl) }
+        continue(t + 1)
+    }
+    out
+}
+
+pub fn point_inside_convex(planes: Vec<Plane>, p: sculta_core.math.Vec3) -> bool {
+    let n = planes.len()
+    loop (i: u64 = 0) {
+        if i >= n { break true }
+        let pl = planes.get(i) catch { NotFound {} => Plane { p: sculta_core.math.Vec3.zero(), n: sculta_core.math.Vec3.new(0.0,0.0,1.0) } }
+        let d = Plane.classify_point(pl, p)
+        if d > 0.0001 { break false }
+        continue(i + 1)
+    }
+}
+
+fn append_polygon(move m: sculta_core.mesh.Mesh, poly: Vec<sculta_core.math.Vec3>) -> sculta_core.mesh.Mesh {
+    if poly.len() < 3 { return m }
+    let positions = m.positions
+    let indices = m.indices
+    let base = positions.len()
+    loop (i: u64 = 0) {
+        if i >= poly.len() { break }
+        positions.push(poly.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() })
+        continue(i + 1)
+    }
+    loop (i: u64 = 1) {
+        if i + 1 >= poly.len() { break }
+        indices.push(base)
+        indices.push(base + i)
+        indices.push(base + i + 1)
+        continue(i + 1)
+    }
+    sculta_core.mesh.Mesh { positions, indices }
+}
+
+// For a convex cutter, each positive fragment is outside the cutter.
+// Carry only the negative fragment to the next plane.
+pub fn clip_mesh_by_planes(m: sculta_core.mesh.Mesh, planes: Vec<Plane>, keep_inside: bool) -> sculta_core.mesh.Mesh {
+    let out = sculta_core.mesh.Mesh.empty()
+    loop (t: u64 = 0, result: sculta_core.mesh.Mesh = out) {
+        if t >= m.triangle_count() { break result }
+        let i0 = m.indices.get(t * 3) catch { NotFound {} => 0 }
+        let i1 = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
+        let i2 = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+        let p0 = m.positions.get(i0) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let p1 = m.positions.get(i1) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let p2 = m.positions.get(i2) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let poly: Vec<sculta_core.math.Vec3> = [p0, p1, p2]
+        let updated = loop (pi: u64 = 0, cur: Vec<sculta_core.math.Vec3> = poly, acc: sculta_core.mesh.Mesh = result) {
+            if pi >= planes.len() || cur.len() < 3 {
+                if keep_inside { break append_polygon(move acc, cur) }
+                break acc
+            }
+            let pl = planes.get(pi) catch { NotFound {} => Plane { p: sculta_core.math.Vec3.zero(), n: sculta_core.math.Vec3.new(0.0, 0.0, 1.0) } }
+            let parts = split_triangle(cur, pl)
+            let next_acc = if keep_inside { acc } else { append_polygon(move acc, parts.0) }
+            continue(pi + 1, parts.1, next_acc)
+        }
+        continue(t + 1, updated)
+    }
+}
+
+test "split crossing polygon preserves both sides" {
+    let x = sculta_core.math.Vec3.new(1.0, 0.0, 0.0)
+    let pl = Plane { p: sculta_core.math.Vec3.zero(), n: x }
+    let tri: Vec<sculta_core.math.Vec3> = []
+    tri.push(sculta_core.math.Vec3.new(-1.0, 0.0, 0.0))
+    tri.push(sculta_core.math.Vec3.new(1.0, 0.0, 0.0))
+    tri.push(sculta_core.math.Vec3.new(1.0, 1.0, 0.0))
+    let parts = split_triangle(tri, pl)
+    assert parts.0.len() == 4
+    assert parts.1.len() == 3
+}
+
+test "outside convex cutter emits each fragment once" {
+    let m = sculta_core.mesh.Mesh.empty()
+    let m1 = m.add_vertex(sculta_core.math.Vec3.new(1.0, 1.0, 0.0))
+    let m2 = m1.add_vertex(sculta_core.math.Vec3.new(2.0, 1.0, 0.0))
+    let m3 = m2.add_vertex(sculta_core.math.Vec3.new(1.0, 2.0, 0.0))
+    let tri = m3.add_triangle(0, 1, 2)
+    let planes: Vec<Plane> = []
+    planes.push(Plane { p: sculta_core.math.Vec3.zero(), n: sculta_core.math.Vec3.new(1.0, 0.0, 0.0) })
+    planes.push(Plane { p: sculta_core.math.Vec3.zero(), n: sculta_core.math.Vec3.new(0.0, 1.0, 0.0) })
+    let result = clip_mesh_by_planes(tri, planes, false)
+    assert result.triangle_count() == 1
+}
+
+pub fn is_convex(m: sculta_core.mesh.Mesh, planes: Vec<Plane>) -> bool {
+    if m.triangle_count() == 0 || planes.len() == 0 { return false }
+    loop (t: u64 = 0) {
+        if t >= m.triangle_count() { break true }
+        let ia = m.indices.get(t * 3) catch { NotFound {} => 0 }
+        let ib = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
+        let ic = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+        let a = m.positions.get(ia) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let b = m.positions.get(ib) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let c = m.positions.get(ic) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let n = b.sub(a).cross(c.sub(a)).norm()
+        loop (i: u64 = 0) {
+            if i >= m.positions.len() { break }
+            let p = m.positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+            // Allow the same surface tolerance used by clipping.
+            if n.dot(p.sub(a)) > 0.0001 && orient3d_sign(a, b, c, p) > 0 { return false }
+            continue(i + 1)
+        }
+        continue(t + 1)
+    }
+}
+
+fn weld_vertex(mut positions: Vec<sculta_core.math.Vec3>, p: sculta_core.math.Vec3) -> u64 {
+    let found = loop (i: u64 = 0) {
+        if i >= positions.len() { break i }
+        let v = positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let d = v.sub(p)
+        if d.dot(d) <= 0.000000000001 { break i }
+        continue(i + 1)
+    }
+    if found == positions.len() { positions.push(p) }
+    found
+}
+
+pub fn weld_mesh(m: sculta_core.mesh.Mesh) -> sculta_core.mesh.Mesh {
+    let positions: Vec<sculta_core.math.Vec3> = []
+    let indices: Vec<u64> = []
+    loop (t: u64 = 0) {
+        if t >= m.triangle_count() { break }
+        let a = m.indices.get(t * 3) catch { NotFound {} => 0 }
+        let b = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
+        let c = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+        let p = m.positions.get(a) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let q = m.positions.get(b) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let r = m.positions.get(c) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let normal = q.sub(p).cross(r.sub(p))
+        let e0 = q.sub(p).dot(q.sub(p))
+        let e1 = r.sub(p).dot(r.sub(p))
+        let e2 = r.sub(q).dot(r.sub(q))
+        let max_edge = sculta_core.math.max_f64(e0, sculta_core.math.max_f64(e1, e2))
+        if normal.dot(normal) > max_edge * 0.000000000001 {
+            let ia = weld_vertex(mut positions, p)
+            let ib = weld_vertex(mut positions, q)
+            let ic = weld_vertex(mut positions, r)
+            if ia != ib && ib != ic && ic != ia {
+                indices.push(ia); indices.push(ib); indices.push(ic)
+            }
+        }
+        continue(t + 1)
+    }
+    sculta_core.mesh.Mesh { positions, indices }
+}
+
+// Add the reversed cutter surface that lies inside a convex subject.
+pub fn difference_convex(subject: sculta_core.mesh.Mesh, cutter: sculta_core.mesh.Mesh) -> sculta_core.mesh.Mesh fails { std.Malformed } {
+    if !valid_coordinates(subject) || !valid_coordinates(cutter) { fail std.Malformed { at: 0 } }
+    let subject_planes = mesh_planes(subject)
+    let cutter_planes = mesh_planes(cutter)
+    if !is_convex(subject, subject_planes) || !is_convex(cutter, cutter_planes) { fail std.Malformed { at: 0 } }
+    if !is_closed_oriented(weld_mesh(subject)) || !is_closed_oriented(weld_mesh(cutter)) { fail std.Malformed { at: 0 } }
+    let outside = clip_mesh_by_planes(subject, cutter_planes, false)
+    let caps = clip_mesh_by_planes(cutter, subject_planes, true)
+    let reversed: Vec<u64> = []
+    loop (t: u64 = 0) {
+        if t >= caps.triangle_count() { break }
+        let a = caps.indices.get(t * 3) catch { NotFound {} => 0 }
+        let b = caps.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
+        let c = caps.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+        let p = caps.positions.get(a) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let q = caps.positions.get(b) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let r = caps.positions.get(c) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let on_boundary = loop (i: u64 = 0) {
+            if i >= subject_planes.len() { break false }
+            let pl = subject_planes.get(i) catch { NotFound {} => Plane { p: sculta_core.math.Vec3.zero(), n: sculta_core.math.Vec3.zero() } }
+            if sculta_core.math.abs_f64(pl.classify_point(p)) < 0.000001 && sculta_core.math.abs_f64(pl.classify_point(q)) < 0.000001 && sculta_core.math.abs_f64(pl.classify_point(r)) < 0.000001 { break true }
+            continue(i + 1)
+        }
+        if !on_boundary { reversed.push(c); reversed.push(b); reversed.push(a) }
+        continue(t + 1)
+    }
+    let cap_mesh = sculta_core.mesh.Mesh { positions: caps.positions, indices: reversed }
+    let result = conform_edges(weld_mesh(outside.merge(move cap_mesh)))
+    if result.triangle_count() > 0 && (!is_closed_oriented(result) || signed_solid_volume(result) <= 0.0) { fail std.Malformed { at: 0 } }
+    result
+}
+
+test "convex box difference volume" {
+    let a = sculta_core.geom.box_mesh(2.0, 2.0, 2.0)
+    let b = sculta_core.geom.box_mesh(1.0, 1.0, 4.0)
+    let result = difference_convex(a, b) catch { std.Malformed { .. } => sculta_core.mesh.Mesh.empty() }
+    assert sculta_core.math.abs_f64(result.volume() - 6.0) < 0.001
+}
+
+// Subdivide triangle edges at existing vertices to remove T-junctions.
+pub fn conform_edges(m: sculta_core.mesh.Mesh) -> sculta_core.mesh.Mesh {
+    let positions = m.positions.clone()
+    let indices: Vec<u64> = []
+    let original_count = positions.len()
+    loop (t: u64 = 0) {
+        if t >= m.triangle_count() { break }
+        let a = m.indices.get(t * 3) catch { NotFound {} => 0 }
+        let b = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
+        let c = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+        let p = positions.get(a) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let q = positions.get(b) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let r = positions.get(c) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let normal = q.sub(p).cross(r.sub(p))
+        let centroid = p.add(q).add(r).scale(1.0 / 3.0)
+        let center = positions.len()
+        positions.push(centroid)
+        loop (edge: u64 = 0) {
+            if edge >= 3 { break }
+            let start = if edge == 0 { a } else if edge == 1 { b } else { c }
+            let end = if edge == 0 { b } else if edge == 1 { c } else { a }
+            let v = positions.get(start) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+            let w = positions.get(end) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+            let d = w.sub(v)
+            let len2 = d.dot(d)
+            if len2 > 0.0000000001 {
+                let _ = loop (prev: u64 = start, last: f64 = 0.0) {
+                    let next = loop (i: u64 = 0, best: u64 = end, best_t: f64 = 1.0) {
+                        if i >= original_count { break best }
+                        let point = positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+                        let u = point.sub(v).dot(d) / len2
+                        let delta = point.sub(v.add(d.scale(u)))
+                        if u > last + 0.000001 && u < best_t - 0.000001 && delta.dot(delta) < 0.000000000001 {
+                            continue(i + 1, i, u)
+                        }
+                        continue(i + 1, best, best_t)
+                    }
+                    let pv = positions.get(prev) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+                    let nv = positions.get(next) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+                    if pv.sub(centroid).cross(nv.sub(centroid)).dot(normal) > 0.000000000000000001 {
+                        indices.push(center); indices.push(prev); indices.push(next)
+                    }
+                    if next == end { break }
+                    let point = positions.get(next) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+                    let u = point.sub(v).dot(d) / len2
+                    continue(next, u)
+                }
+            }
+            continue(edge + 1)
+        }
+        continue(t + 1)
+    }
+    sculta_core.mesh.Mesh { positions, indices }
+}
+
+fn is_edge_closed_oriented(m: sculta_core.mesh.Mesh) -> bool {
+    if m.triangle_count() == 0 { return false }
+    loop (t: u64 = 0) {
+        if t >= m.triangle_count() { break true }
+        loop (e: u64 = 0) {
+            if e >= 3 { break }
+            let a = m.indices.get(t * 3 + e) catch { NotFound {} => 0 }
+            let b = m.indices.get(t * 3 + (e + 1) % 3) catch { NotFound {} => 0 }
+            let counts = loop (j: u64 = 0, forward: u64 = 0, reverse: u64 = 0) {
+                if j >= m.triangle_count() * 3 { break (forward, reverse) }
+                let x = m.indices.get(j) catch { NotFound {} => 0 }
+                let y = m.indices.get((j / 3) * 3 + (j + 1) % 3) catch { NotFound {} => 0 }
+                let f = if x == a && y == b { forward + 1 } else { forward }
+                let r = if x == b && y == a { reverse + 1 } else { reverse }
+                continue(j + 1, f, r)
+            }
+            if a == b || counts.0 != 1 || counts.1 != 1 { return false }
+            continue(e + 1)
+        }
+        continue(t + 1)
+    }
+}
+
+test "convex difference has paired oriented edges" {
+    let a = sculta_core.geom.box_mesh(2.0, 2.0, 2.0)
+    let b = sculta_core.geom.box_mesh(1.0, 1.0, 4.0)
+    let result = difference_convex(a, b) catch { std.Malformed { .. } => sculta_core.mesh.Mesh.empty() }
+    assert is_closed_oriented(result)
+}
+
+test "convex difference enclosed cutter" {
+    let a = sculta_core.geom.box_mesh(2.0, 2.0, 2.0)
+    let b = sculta_core.geom.box_mesh(1.0, 1.0, 1.0)
+    let result = difference_convex(a, b) catch { std.Malformed { .. } => sculta_core.mesh.Mesh.empty() }
+    assert sculta_core.math.abs_f64(result.volume() - 7.0) < 0.001
+    assert is_closed_oriented(result)
+}
+
+test "convex difference disjoint cutter" {
+    let a = sculta_core.geom.box_mesh(2.0, 2.0, 2.0)
+    let b = sculta_core.geom.box_mesh(1.0, 1.0, 1.0).translate(sculta_core.math.Vec3.new(5.0, 0.0, 0.0))
+    let result = difference_convex(a, b) catch { std.Malformed { .. } => sculta_core.mesh.Mesh.empty() }
+    assert sculta_core.math.abs_f64(result.volume() - 8.0) < 0.001
+    assert is_closed_oriented(result)
+}
+
+// Intersect a ray with the mesh. Edge hits are retried with another direction.
+fn ray_crossings(m: sculta_core.mesh.Mesh, origin: sculta_core.math.Vec3, direction: sculta_core.math.Vec3) -> (u64, bool) {
+    loop (t: u64 = 0, hits: u64 = 0, ambiguous: bool = false) {
+        if t >= m.triangle_count() { break (hits, ambiguous) }
+        let a = m.indices.get(t * 3) catch { NotFound {} => 0 }
+        let b = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
+        let c = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+        let p = m.positions.get(a) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let q = m.positions.get(b) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let r = m.positions.get(c) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let e1 = q.sub(p)
+        let e2 = r.sub(p)
+        let h = direction.cross(e2)
+        let det = e1.dot(h)
+        if sculta_core.math.abs_f64(det) > 0.0000000001 {
+            let inv = 1.0 / det
+            let s = origin.sub(p)
+            let u = inv * s.dot(h)
+            let v = inv * direction.dot(s.cross(e1))
+            let distance = inv * e2.dot(s.cross(e1))
+            if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && distance > 0.000000001 {
+                let edge = u < 0.00000001 || v < 0.00000001 || 1.0 - u - v < 0.00000001
+                continue(t + 1, hits + 1, ambiguous || edge)
+            }
+        }
+        continue(t + 1, hits, ambiguous)
+    }
+}
+
+pub fn point_inside_solid(m: sculta_core.mesh.Mesh, p: sculta_core.math.Vec3) -> bool {
+    let first = ray_crossings(m, p, sculta_core.math.Vec3.new(1.0, 0.37139, 0.52917))
+    if !first.1 { return first.0 % 2 == 1 }
+    let second = ray_crossings(m, p, sculta_core.math.Vec3.new(0.21973, 1.0, 0.41753))
+    if !second.1 { return second.0 % 2 == 1 }
+    let third = ray_crossings(m, p, sculta_core.math.Vec3.new(0.31791, 0.61371, 1.0))
+    third.0 % 2 == 1
+}
+
+// Partition a triangle by the planes of the other solid.
+fn partition_face(p: sculta_core.math.Vec3, q: sculta_core.math.Vec3, r: sculta_core.math.Vec3, planes: Vec<Plane>) -> Vec<Vec<sculta_core.math.Vec3>> fails { std.Malformed } {
+    let initial: Vec<sculta_core.math.Vec3> = []
+    initial.push(p); initial.push(q); initial.push(r)
+    let pieces: Vec<Vec<sculta_core.math.Vec3>> = []
+    pieces.push(initial)
+    loop (i: u64 = 0, current: Vec<Vec<sculta_core.math.Vec3>> = pieces) {
+        if i >= planes.len() { break current }
+        let pl = planes.get(i) catch { NotFound {} => Plane { p: p, n: sculta_core.math.Vec3.zero() } }
+        let next: Vec<Vec<sculta_core.math.Vec3>> = []
+        loop (j: u64 = 0) {
+            if j >= current.len() { break }
+            let polygon = current.get_cloned(j)
+            match polygon {
+                .Some(poly) => {
+                    let split = split_triangle(poly, pl)
+                    if split.0.len() >= 3 { next.push(split.0) }
+                    if split.1.len() >= 3 { next.push(split.1) }
+                }
+                .None => {}
+            }
+            continue(j + 1)
+        }
+        if next.len() > 65536 { fail std.Malformed { at: 0 } }
+        continue(i + 1, next)
+    }
+}
+
+fn polygon_center(poly: Vec<sculta_core.math.Vec3>) -> sculta_core.math.Vec3 {
+    if poly.len() == 0 { return sculta_core.math.Vec3.zero() }
+    let sum = loop (i: u64 = 0, acc: sculta_core.math.Vec3 = sculta_core.math.Vec3.zero()) {
+        if i >= poly.len() { break acc }
+        let p = poly.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        continue(i + 1, acc.add(p))
+    }
+    sum.scale(1.0 / poly.len().to_f64())
+}
+
+fn reverse_polygon(poly: Vec<sculta_core.math.Vec3>) -> Vec<sculta_core.math.Vec3> {
+    let out: Vec<sculta_core.math.Vec3> = []
+    loop (i: u64 = 0) {
+        if i >= poly.len() { break }
+        out.push(poly.get(poly.len() - 1 - i) catch { NotFound {} => sculta_core.math.Vec3.zero() })
+        continue(i + 1)
+    }
+    out
+}
+
+@derive(Copy, Eq)
+enum SolidOperation {
+    Difference
+    Union
+    Intersection
+}
+
+fn collect_boundary(source: sculta_core.mesh.Mesh, other: sculta_core.mesh.Mesh, planes: Vec<Plane>, cutter_side: bool, operation: SolidOperation) -> sculta_core.mesh.Mesh fails { std.Malformed } {
+    let empty = sculta_core.mesh.Mesh.empty()
+    loop (t: u64 = 0, result: sculta_core.mesh.Mesh = empty) {
+        if t >= source.triangle_count() { break result }
+        let a = source.indices.get(t * 3) catch { NotFound {} => 0 }
+        let b = source.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
+        let c = source.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+        let p = source.positions.get(a) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let q = source.positions.get(b) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let r = source.positions.get(c) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let normal = q.sub(p).cross(r.sub(p)).norm()
+        let fragments = partition_face(p, q, r, planes)?
+        let updated = loop (i: u64 = 0, acc: sculta_core.mesh.Mesh = result) {
+            if i >= fragments.len() { break acc }
+            let part = fragments.get_cloned(i)
+            match part {
+                .Some(poly) => {
+                    let center = polygon_center(poly)
+                    let inner = center.sub(normal.scale(0.00001))
+                    let outer = center.add(normal.scale(0.00001))
+                    let inside_inner = point_inside_solid(other, inner)
+                    let inside_outer = point_inside_solid(other, outer)
+                    let keep = if operation == .Difference {
+                        if cutter_side { inside_inner && inside_outer } else { !inside_inner }
+                    } else if operation == .Union {
+                        if cutter_side { !inside_inner && !inside_outer } else { !inside_outer }
+                    } else {
+                        if cutter_side { inside_inner && inside_outer } else { inside_inner }
+                    }
+                    let next = if keep {
+                        if cutter_side && operation == .Difference { append_polygon(move acc, reverse_polygon(poly)) } else { append_polygon(move acc, poly) }
+                    } else { acc }
+                    continue(i + 1, next)
+                }
+                .None => { continue(i + 1, acc) }
+            }
+        }
+        continue(t + 1, updated)
+    }
+}
+
+// Translate the tetrahedra to a mesh vertex to reduce cancellation.
+pub fn signed_solid_volume(m: sculta_core.mesh.Mesh) -> f64 {
+    if m.positions.len() == 0 { return 0.0 }
+    let origin = m.positions.get(0) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+    loop (t: u64 = 0, total: f64 = 0.0, correction: f64 = 0.0) {
+        if t >= m.triangle_count() { break total / 6.0 }
+        let a = m.indices.get(t * 3) catch { NotFound {} => 0 }
+        let b = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
+        let c = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+        let p = (m.positions.get(a) catch { NotFound {} => origin }).sub(origin)
+        let q = (m.positions.get(b) catch { NotFound {} => origin }).sub(origin)
+        let r = (m.positions.get(c) catch { NotFound {} => origin }).sub(origin)
+        let term = p.dot(q.cross(r)) - correction
+        let next = total + term
+        continue(t + 1, next, (next - total) - term)
+    }
+}
+
+fn bounds_disjoint(a: sculta_core.mesh.Mesh, b: sculta_core.mesh.Mesh) -> bool {
+    let x = a.bounds()
+    let y = b.bounds()
+    x.max.x < y.min.x || y.max.x < x.min.x ||
+        x.max.y < y.min.y || y.max.y < x.min.y ||
+        x.max.z < y.min.z || y.max.z < x.min.z
+}
+
+pub fn valid_coordinates(m: sculta_core.mesh.Mesh) -> bool {
+    if m.indices.len() % 3 != 0 { return false }
+    loop (i: u64 = 0) {
+        if i >= m.indices.len() { break }
+        let idx = m.indices.get(i) catch { NotFound {} => m.positions.len() }
+        if idx >= m.positions.len() { return false }
+        continue(i + 1)
+    }
+    loop (i: u64 = 0) {
+        if i >= m.positions.len() { break true }
+        let p = m.positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        if p.x != p.x || p.y != p.y || p.z != p.z { break false }
+        if sculta_core.math.abs_f64(p.x) > 1000000000.0 || sculta_core.math.abs_f64(p.y) > 1000000000.0 || sculta_core.math.abs_f64(p.z) > 1000000000.0 { break false }
+        continue(i + 1)
+    }
+}
+
+pub fn difference_solid(subject: sculta_core.mesh.Mesh, cutter: sculta_core.mesh.Mesh) -> sculta_core.mesh.Mesh fails { std.Malformed } {
+    if !valid_coordinates(subject) || !valid_coordinates(cutter) { fail std.Malformed { at: 0 } }
+    let a = weld_mesh(subject)
+    let b = weld_mesh(cutter)
+    if a.triangle_count() == 0 { return sculta_core.mesh.Mesh.empty() }
+    if b.triangle_count() == 0 {
+        if !is_closed_oriented(a) || signed_solid_volume(a) <= 0.0 || has_self_intersections(a) { fail std.Malformed { at: 0 } }
+        return a
+    }
+    if !is_closed_oriented(a) || !is_closed_oriented(b) { fail std.Malformed { at: 0 } }
+    if signed_solid_volume(a) <= 0.0 || signed_solid_volume(b) <= 0.0 { fail std.Malformed { at: 0 } }
+    if has_self_intersections(a) || has_self_intersections(b) { fail std.Malformed { at: 0 } }
+    if bounds_disjoint(a, b) { return a }
+    let ap = mesh_planes(a)
+    let bp = mesh_planes(b)
+    if is_convex(a, ap) && is_convex(b, bp) { return difference_convex(a, b)? }
+    let outer = collect_boundary(a, b, bp, false, .Difference)?
+    let inner = collect_boundary(b, a, ap, true, .Difference)?
+    let result = conform_edges(weld_mesh(outer.merge(move inner)))
+    if result.triangle_count() > 0 && (!is_closed_oriented(result) || signed_solid_volume(result) <= 0.0) { fail std.Malformed { at: 0 } }
+    result
+}
+
+test "nonconvex solid sequential difference" {
+    let a = sculta_core.geom.box_mesh(2.0, 2.0, 2.0)
+    let hole = sculta_core.geom.box_mesh(1.0, 1.0, 4.0)
+    let ring = difference_convex(a, hole) catch { std.Malformed { .. } => sculta_core.mesh.Mesh.empty() }
+    let second = sculta_core.geom.box_mesh(0.3, 0.5, 4.0).translate(sculta_core.math.Vec3.new(0.75, 0.0, 0.0))
+    let result = difference_solid(ring, second) catch { std.Malformed { .. } => sculta_core.mesh.Mesh.empty() }
+    assert sculta_core.math.abs_f64(result.volume() - 5.7) < 0.001
+    assert is_closed_oriented(result)
+}
+
+test "nonconvex cutter creates enclosed cavity" {
+    let outer = sculta_core.geom.box_mesh(4.0, 4.0, 4.0)
+    let a = sculta_core.geom.box_mesh(2.0, 2.0, 2.0)
+    let b = sculta_core.geom.box_mesh(1.0, 1.0, 4.0)
+    let cutter = difference_convex(a, b) catch { std.Malformed { .. } => sculta_core.mesh.Mesh.empty() }
+    let result = difference_solid(outer, cutter) catch { std.Malformed { .. } => sculta_core.mesh.Mesh.empty() }
+    assert sculta_core.math.abs_f64(result.volume() - 58.0) < 0.001
+    assert is_closed_oriented(result)
+}
+
+test "solid containment ray classification" {
+    let box = sculta_core.geom.box_mesh(2.0, 2.0, 2.0)
+    assert point_inside_solid(box, sculta_core.math.Vec3.zero())
+    assert !point_inside_solid(box, sculta_core.math.Vec3.new(3.0, 0.0, 0.0))
+}
+
+fn combine_solid(subject: sculta_core.mesh.Mesh, other: sculta_core.mesh.Mesh, operation: SolidOperation) -> sculta_core.mesh.Mesh fails { std.Malformed } {
+    if !valid_coordinates(subject) || !valid_coordinates(other) { fail std.Malformed { at: 0 } }
+    let a = weld_mesh(subject)
+    let b = weld_mesh(other)
+    if a.triangle_count() == 0 || b.triangle_count() == 0 {
+        if operation == .Intersection { return sculta_core.mesh.Mesh.empty() }
+        if a.triangle_count() == 0 {
+            if b.triangle_count() > 0 && (!is_closed_oriented(b) || signed_solid_volume(b) <= 0.0 || has_self_intersections(b)) { fail std.Malformed { at: 0 } }
+            return b
+        }
+        if !is_closed_oriented(a) || signed_solid_volume(a) <= 0.0 || has_self_intersections(a) { fail std.Malformed { at: 0 } }
+        return a
+    }
+    if !is_closed_oriented(a) || !is_closed_oriented(b) { fail std.Malformed { at: 0 } }
+    if signed_solid_volume(a) <= 0.0 || signed_solid_volume(b) <= 0.0 { fail std.Malformed { at: 0 } }
+    if has_self_intersections(a) || has_self_intersections(b) { fail std.Malformed { at: 0 } }
+    if bounds_disjoint(a, b) {
+        if operation == .Intersection { return sculta_core.mesh.Mesh.empty() }
+        return a.merge(move b)
+    }
+    let outer = collect_boundary(a, b, mesh_planes(b), false, operation)?
+    let inner = collect_boundary(b, a, mesh_planes(a), true, operation)?
+    let result = conform_edges(weld_mesh(outer.merge(move inner)))
+    if result.triangle_count() > 0 && (!is_closed_oriented(result) || signed_solid_volume(result) <= 0.0) { fail std.Malformed { at: 0 } }
+    result
+}
+
+pub fn union_solid(a: sculta_core.mesh.Mesh, b: sculta_core.mesh.Mesh) -> sculta_core.mesh.Mesh fails { std.Malformed } {
+    combine_solid(a, b, .Union)?
+}
+
+pub fn intersection_solid(a: sculta_core.mesh.Mesh, b: sculta_core.mesh.Mesh) -> sculta_core.mesh.Mesh fails { std.Malformed } {
+    combine_solid(a, b, .Intersection)?
+}
+
+test "solid union overlapping boxes" {
+    let a = sculta_core.geom.box_mesh(2.0, 2.0, 2.0)
+    let b = sculta_core.geom.box_mesh(2.0, 2.0, 2.0).translate(sculta_core.math.Vec3.new(1.0, 0.0, 0.0))
+    let result = union_solid(a, b) catch { std.Malformed { .. } => sculta_core.mesh.Mesh.empty() }
+    assert sculta_core.math.abs_f64(result.volume() - 12.0) < 0.001
+    assert is_closed_oriented(result)
+}
+
+test "solid intersection overlapping boxes" {
+    let a = sculta_core.geom.box_mesh(2.0, 2.0, 2.0)
+    let b = sculta_core.geom.box_mesh(2.0, 2.0, 2.0).translate(sculta_core.math.Vec3.new(1.0, 0.0, 0.0))
+    let result = intersection_solid(a, b) catch { std.Malformed { .. } => sculta_core.mesh.Mesh.empty() }
+    assert sculta_core.math.abs_f64(result.volume() - 4.0) < 0.001
+    assert is_closed_oriented(result)
+}
+
+test "solid identical operands" {
+    let a = sculta_core.geom.box_mesh(2.0, 2.0, 2.0)
+    let b = sculta_core.geom.box_mesh(2.0, 2.0, 2.0)
+    let u = union_solid(a, b) catch { std.Malformed { .. } => sculta_core.mesh.Mesh.empty() }
+    let i = intersection_solid(a, b) catch { std.Malformed { .. } => sculta_core.mesh.Mesh.empty() }
+    let d = difference_solid(a, b) catch { std.Malformed { .. } => sculta_core.mesh.Mesh.empty() }
+    assert sculta_core.math.abs_f64(u.volume() - 8.0) < 0.001
+    assert sculta_core.math.abs_f64(i.volume() - 8.0) < 0.001
+    assert d.triangle_count() == 0
+}
+
+test "solid adjacent operands" {
+    let a = sculta_core.geom.box_mesh(2.0, 2.0, 2.0)
+    let b = sculta_core.geom.box_mesh(2.0, 2.0, 2.0).translate(sculta_core.math.Vec3.new(2.0, 0.0, 0.0))
+    let u = union_solid(a, b) catch { std.Malformed { .. } => sculta_core.mesh.Mesh.empty() }
+    let i = intersection_solid(a, b) catch { std.Malformed { .. } => sculta_core.mesh.Mesh.empty() }
+    assert sculta_core.math.abs_f64(u.volume() - 16.0) < 0.001
+    assert i.triangle_count() == 0
+}
+
+test "solid empty operands" {
+    let box = sculta_core.geom.box_mesh(2.0, 2.0, 2.0)
+    let empty = sculta_core.mesh.Mesh.empty()
+    let u = union_solid(box, empty) catch { std.Malformed { .. } => sculta_core.mesh.Mesh.empty() }
+    let i = intersection_solid(box, empty) catch { std.Malformed { .. } => sculta_core.mesh.Mesh.empty() }
+    let d = difference_solid(box, empty) catch { std.Malformed { .. } => sculta_core.mesh.Mesh.empty() }
+    assert sculta_core.math.abs_f64(u.volume() - 8.0) < 0.001
+    assert i.triangle_count() == 0
+    assert sculta_core.math.abs_f64(d.volume() - 8.0) < 0.001
+}
+
+// Each vertex must have one connected cycle of incident faces.
+fn vertex_link(m: sculta_core.mesh.Mesh, vertex: u64, neighbor: u64) -> u64 {
+    loop (t: u64 = 0) {
+        if t >= m.triangle_count() { break m.positions.len() }
+        let a = m.indices.get(t * 3) catch { NotFound {} => 0 }
+        let b = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
+        let c = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+        if a == vertex && b == neighbor { break c }
+        if b == vertex && c == neighbor { break a }
+        if c == vertex && a == neighbor { break b }
+        continue(t + 1)
+    }
+}
+
+pub fn is_closed_oriented(m: sculta_core.mesh.Mesh) -> bool {
+    if m.indices.len() % 3 != 0 { return false }
+    loop (i: u64 = 0) {
+        if i >= m.indices.len() { break }
+        let index = m.indices.get(i) catch { NotFound {} => m.positions.len() }
+        if index >= m.positions.len() { return false }
+        continue(i + 1)
+    }
+    if !is_edge_closed_oriented(m) { return false }
+    loop (vertex: u64 = 0) {
+        if vertex >= m.positions.len() { break true }
+        let incident = loop (t: u64 = 0, count: u64 = 0, first: u64 = 0) {
+            if t >= m.triangle_count() { break (count, first) }
+            let a = m.indices.get(t * 3) catch { NotFound {} => 0 }
+            let b = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
+            let c = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+            if a == vertex { continue(t + 1, count + 1, b) }
+            if b == vertex { continue(t + 1, count + 1, c) }
+            if c == vertex { continue(t + 1, count + 1, a) }
+            continue(t + 1, count, first)
+        }
+        if incident.0 > 0 {
+            if incident.0 < 3 { return false }
+            let cycle = loop (step: u64 = 0, next: u64 = incident.1) {
+                if step == incident.0 { break next == incident.1 }
+                if step > 0 && next == incident.1 { break false }
+                let after = vertex_link(m, vertex, next)
+                if after >= m.positions.len() { break false }
+                continue(step + 1, after)
+            }
+            if !cycle { return false }
+        }
+        continue(vertex + 1)
+    }
+}
+
+test "vertex pinch is not manifold" {
+    let a = sculta_core.geom.box_mesh(2.0, 2.0, 2.0)
+    let b = sculta_core.geom.box_mesh(2.0, 2.0, 2.0).translate(sculta_core.math.Vec3.new(2.0, 2.0, 2.0))
+    let joined = weld_mesh(a.merge(move b))
+    assert !is_closed_oriented(joined)
+}
+
+// Error-free transforms for finite doubles in the normal exponent range.
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let x = a + b
+    let bv = x - a
+    let av = x - bv
+    (x, (a - av) + (b - bv))
+}
+
+fn two_product(a: f64, b: f64) -> (f64, f64) {
+    let x = a * b
+    let ca = 134217729.0 * a
+    let ah = ca - (ca - a)
+    let al = a - ah
+    let cb = 134217729.0 * b
+    let bh = cb - (cb - b)
+    let bl = b - bh
+    (x, ((ah * bh - x) + ah * bl + al * bh) + al * bl)
+}
+
+fn expansion_add_scalar(exp: Vec<f64>, value: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let result = loop (i: u64 = 0, carry: f64 = value) {
+        if i >= exp.len() { break carry }
+        let term = exp.get(i) catch { NotFound {} => 0.0 }
+        let pair = two_sum(carry, term)
+        if pair.1 != 0.0 { out.push(pair.1) }
+        continue(i + 1, pair.0)
+    }
+    if result != 0.0 || out.len() == 0 { out.push(result) }
+    out
+}
+
+fn expansion_sum(a: Vec<f64>, b: Vec<f64>, sign: f64) -> Vec<f64> {
+    let initial = a.clone()
+    loop (i: u64 = 0, acc: Vec<f64> = initial) {
+        if i >= b.len() { break acc }
+        let term = b.get(i) catch { NotFound {} => 0.0 }
+        continue(i + 1, expansion_add_scalar(acc, term * sign))
+    }
+}
+
+fn expansion_product(a: Vec<f64>, b: Vec<f64>) -> Vec<f64> {
+    let initial: Vec<f64> = []
+    loop (i: u64 = 0, acc: Vec<f64> = initial) {
+        if i >= a.len() { break acc }
+        let x = a.get(i) catch { NotFound {} => 0.0 }
+        let updated = loop (j: u64 = 0, part: Vec<f64> = acc) {
+            if j >= b.len() { break part }
+            let y = b.get(j) catch { NotFound {} => 0.0 }
+            let p = two_product(x, y)
+            let low = expansion_add_scalar(part, p.1)
+            continue(j + 1, expansion_add_scalar(low, p.0))
+        }
+        continue(i + 1, updated)
+    }
+}
+
+fn exact_difference(a: f64, b: f64) -> Vec<f64> {
+    let pair = two_sum(a, 0.0 - b)
+    let out: Vec<f64> = []
+    if pair.1 != 0.0 { out.push(pair.1) }
+    out.push(pair.0)
+    out
+}
+
+// Sign of ((b-a) cross (c-a)) dot (d-a).
+// The expansion fallback resolves cancellation for ordinary finite coordinates.
+pub fn orient3d_sign(a: sculta_core.math.Vec3, b: sculta_core.math.Vec3, c: sculta_core.math.Vec3, d: sculta_core.math.Vec3) -> i64 {
+    let u = b.sub(a)
+    let v = c.sub(a)
+    let w = d.sub(a)
+    let det = u.cross(v).dot(w)
+    let permanent = (sculta_core.math.abs_f64(u.y * v.z) + sculta_core.math.abs_f64(u.z * v.y)) * sculta_core.math.abs_f64(w.x)
+        + (sculta_core.math.abs_f64(u.z * v.x) + sculta_core.math.abs_f64(u.x * v.z)) * sculta_core.math.abs_f64(w.y)
+        + (sculta_core.math.abs_f64(u.x * v.y) + sculta_core.math.abs_f64(u.y * v.x)) * sculta_core.math.abs_f64(w.z)
+    if sculta_core.math.abs_f64(det) > permanent * 0.00000000000001 {
+        if det > 0.0 { return 1 } else { return -1 }
+    }
+    let ux = exact_difference(b.x, a.x)
+    let uy = exact_difference(b.y, a.y)
+    let uz = exact_difference(b.z, a.z)
+    let vx = exact_difference(c.x, a.x)
+    let vy = exact_difference(c.y, a.y)
+    let vz = exact_difference(c.z, a.z)
+    let wx = exact_difference(d.x, a.x)
+    let wy = exact_difference(d.y, a.y)
+    let wz = exact_difference(d.z, a.z)
+    let cx = expansion_sum(expansion_product(uy, vz), expansion_product(uz, vy), -1.0)
+    let cy = expansion_sum(expansion_product(uz, vx), expansion_product(ux, vz), -1.0)
+    let cz = expansion_sum(expansion_product(ux, vy), expansion_product(uy, vx), -1.0)
+    let xy = expansion_sum(expansion_product(cx, wx), expansion_product(cy, wy), 1.0)
+    let total = expansion_sum(xy, expansion_product(cz, wz), 1.0)
+    let top = total.get(total.len() - 1) catch { NotFound {} => 0.0 }
+    if top > 0.0 { 1 } else if top < 0.0 { -1 } else { 0 }
+}
+
+test "orientation signs and coplanarity" {
+    let a = sculta_core.math.Vec3.zero()
+    let b = sculta_core.math.Vec3.new(1.0, 1.0, 1.0)
+    let c = sculta_core.math.Vec3.new(2.0, 2.0, 2.0)
+    let d = sculta_core.math.Vec3.new(1.0, 0.0, 0.0)
+    assert orient3d_sign(a, b, c, d) == 0
+    let x = sculta_core.math.Vec3.new(1.0, 0.0, 0.0)
+    let y = sculta_core.math.Vec3.new(0.0, 1.0, 0.0)
+    let z = sculta_core.math.Vec3.new(0.0, 0.0, 1.0)
+    assert orient3d_sign(a, x, y, z) == 1
+    assert orient3d_sign(a, y, x, z) == -1
+}
+
+test "orientation resolves cancellation" {
+    let epsilon = 0.0000000000000002220446049250313
+    let a = sculta_core.math.Vec3.zero()
+    let b = sculta_core.math.Vec3.new(1.0 + epsilon, 1.0, 0.0)
+    let c = sculta_core.math.Vec3.new(1.0, 1.0 - epsilon, 0.0)
+    let d = sculta_core.math.Vec3.new(0.0, 0.0, 1.0)
+    assert orient3d_sign(a, b, c, d) == -1
+}
+
+test "signed volume detects reversed winding" {
+    let box = sculta_core.geom.box_mesh(2.0, 2.0, 2.0)
+    let reversed = sculta_core.mesh.Mesh { positions: box.positions.clone(), indices: reverse_indices_for_test(box.indices) }
+    assert sculta_core.math.abs_f64(signed_solid_volume(box) - 8.0) < 0.001
+    assert sculta_core.math.abs_f64(signed_solid_volume(reversed) + 8.0) < 0.001
+}
+
+fn reverse_indices_for_test(indices: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    loop (i: u64 = 0) {
+        if i + 2 >= indices.len() { break }
+        out.push(indices.get(i + 2) catch { NotFound {} => 0 })
+        out.push(indices.get(i + 1) catch { NotFound {} => 0 })
+        out.push(indices.get(i) catch { NotFound {} => 0 })
+        continue(i + 3)
+    }
+    out
+}
+
+fn contains_index(indices: Vec<u64>, value: u64) -> bool {
+    loop (i: u64 = 0) {
+        if i >= indices.len() { break false }
+        if (indices.get(i) catch { NotFound {} => 0 }) == value { break true }
+        continue(i + 1)
+    }
+}
+
+// A single connected shell is required by the faceted STEP writer.
+pub fn is_single_shell(m: sculta_core.mesh.Mesh) -> bool {
+    if !is_closed_oriented(m) { return false }
+    let visited: Vec<u64> = []
+    visited.push(m.indices.get(0) catch { NotFound {} => 0 })
+    loop (head: u64 = 0) {
+        if head >= visited.len() { break }
+        let v = visited.get(head) catch { NotFound {} => 0 }
+        loop (t: u64 = 0) {
+            if t >= m.triangle_count() { break }
+            let a = m.indices.get(t * 3) catch { NotFound {} => 0 }
+            let b = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
+            let c = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+            if a == v || b == v || c == v {
+                if !contains_index(visited, a) { visited.push(a) }
+                if !contains_index(visited, b) { visited.push(b) }
+                if !contains_index(visited, c) { visited.push(c) }
+            }
+            continue(t + 1)
+        }
+        continue(head + 1)
+    }
+    loop (i: u64 = 0) {
+        if i >= m.indices.len() { break true }
+        let v = m.indices.get(i) catch { NotFound {} => 0 }
+        if !contains_index(visited, v) { break false }
+        continue(i + 1)
+    }
+}
+
+test "single shell distinguishes separate solids" {
+    let a = sculta_core.geom.box_mesh(2.0, 2.0, 2.0)
+    let b = sculta_core.geom.box_mesh(1.0, 1.0, 1.0).translate(sculta_core.math.Vec3.new(5.0, 0.0, 0.0))
+    let both = a.clone().merge(move b)
+    assert is_single_shell(a)
+    assert !is_single_shell(both)
+}
+
+fn segment_hits_triangle(a: sculta_core.math.Vec3, b: sculta_core.math.Vec3, p: sculta_core.math.Vec3, q: sculta_core.math.Vec3, r: sculta_core.math.Vec3) -> bool {
+    let direction = b.sub(a)
+    let e1 = q.sub(p)
+    let e2 = r.sub(p)
+    let h = direction.cross(e2)
+    let determinant = e1.dot(h)
+    if sculta_core.math.abs_f64(determinant) < 0.000000000001 { return false }
+    let inv = 1.0 / determinant
+    let s = a.sub(p)
+    let u = inv * s.dot(h)
+    let v = inv * direction.dot(s.cross(e1))
+    let t = inv * e2.dot(s.cross(e1))
+    u >= -0.00000001 && v >= -0.00000001 && u + v <= 1.00000001 && t > 0.00000001 && t < 0.99999999
+}
+
+fn project_point(p: sculta_core.math.Vec3, axis: u64) -> (f64, f64) {
+    if axis == 0 { (p.y, p.z) } else if axis == 1 { (p.x, p.z) } else { (p.x, p.y) }
+}
+
+fn orient2(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> f64 {
+    (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
+}
+
+fn inside_triangle_2d(p: (f64, f64), a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> bool {
+    let x = orient2(a, b, p)
+    let y = orient2(b, c, p)
+    let z = orient2(c, a, p)
+    (x > 0.000000000001 && y > 0.000000000001 && z > 0.000000000001) ||
+        (x < -0.000000000001 && y < -0.000000000001 && z < -0.000000000001)
+}
+
+fn proper_cross_2d(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> bool {
+    let x = orient2(a, b, c)
+    let y = orient2(a, b, d)
+    let z = orient2(c, d, a)
+    let w = orient2(c, d, b)
+    x * y < -0.000000000000000000000001 && z * w < -0.000000000000000000000001
+}
+
+fn intervals_disjoint(a: f64, b: f64, c: f64, p: f64, q: f64, r: f64) -> bool {
+    let lo = sculta_core.math.min_f64(a, sculta_core.math.min_f64(b, c))
+    let hi = sculta_core.math.max_f64(a, sculta_core.math.max_f64(b, c))
+    let other_lo = sculta_core.math.min_f64(p, sculta_core.math.min_f64(q, r))
+    let other_hi = sculta_core.math.max_f64(p, sculta_core.math.max_f64(q, r))
+    hi < other_lo - 0.00000001 || other_hi < lo - 0.00000001
+}
+
+fn triangles_cross(a: sculta_core.math.Vec3, b: sculta_core.math.Vec3, c: sculta_core.math.Vec3, p: sculta_core.math.Vec3, q: sculta_core.math.Vec3, r: sculta_core.math.Vec3) -> bool {
+    if intervals_disjoint(a.x, b.x, c.x, p.x, q.x, r.x) || intervals_disjoint(a.y, b.y, c.y, p.y, q.y, r.y) || intervals_disjoint(a.z, b.z, c.z, p.z, q.z, r.z) { return false }
+    if segment_hits_triangle(a, b, p, q, r) || segment_hits_triangle(b, c, p, q, r) || segment_hits_triangle(c, a, p, q, r) ||
+        segment_hits_triangle(p, q, a, b, c) || segment_hits_triangle(q, r, a, b, c) || segment_hits_triangle(r, p, a, b, c) { return true }
+    let n = b.sub(a).cross(c.sub(a)).norm()
+    if sculta_core.math.abs_f64(n.dot(p.sub(a))) > 0.00000001 ||
+        sculta_core.math.abs_f64(n.dot(q.sub(a))) > 0.00000001 ||
+        sculta_core.math.abs_f64(n.dot(r.sub(a))) > 0.00000001 { return false }
+    let ax = sculta_core.math.abs_f64(n.x)
+    let ay = sculta_core.math.abs_f64(n.y)
+    let az = sculta_core.math.abs_f64(n.z)
+    let axis = if ax >= ay && ax >= az { 0u64 } else if ay >= az { 1u64 } else { 2u64 }
+    let aa = project_point(a, axis)
+    let bb = project_point(b, axis)
+    let cc = project_point(c, axis)
+    let pp = project_point(p, axis)
+    let qq = project_point(q, axis)
+    let rr = project_point(r, axis)
+    if inside_triangle_2d(aa, pp, qq, rr) || inside_triangle_2d(bb, pp, qq, rr) || inside_triangle_2d(cc, pp, qq, rr) ||
+        inside_triangle_2d(pp, aa, bb, cc) || inside_triangle_2d(qq, aa, bb, cc) || inside_triangle_2d(rr, aa, bb, cc) { return true }
+    proper_cross_2d(aa, bb, pp, qq) || proper_cross_2d(aa, bb, qq, rr) || proper_cross_2d(aa, bb, rr, pp) ||
+        proper_cross_2d(bb, cc, pp, qq) || proper_cross_2d(bb, cc, qq, rr) || proper_cross_2d(bb, cc, rr, pp) ||
+        proper_cross_2d(cc, aa, pp, qq) || proper_cross_2d(cc, aa, qq, rr) || proper_cross_2d(cc, aa, rr, pp)
+}
+
+// Tests non-adjacent faces after welding. Shared-vertex pairs are handled by
+// the manifold checks and are excluded from this geometric test.
+pub fn has_self_intersections(m: sculta_core.mesh.Mesh) -> bool {
+    loop (i: u64 = 0) {
+        if i >= m.triangle_count() { break false }
+        let a = m.indices.get(i * 3) catch { NotFound {} => 0 }
+        let b = m.indices.get(i * 3 + 1) catch { NotFound {} => 0 }
+        let c = m.indices.get(i * 3 + 2) catch { NotFound {} => 0 }
+        let p = m.positions.get(a) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let q = m.positions.get(b) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let r = m.positions.get(c) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        loop (j: u64 = i + 1) {
+            if j >= m.triangle_count() { break }
+            let x = m.indices.get(j * 3) catch { NotFound {} => 0 }
+            let y = m.indices.get(j * 3 + 1) catch { NotFound {} => 0 }
+            let z = m.indices.get(j * 3 + 2) catch { NotFound {} => 0 }
+            if a != x && a != y && a != z && b != x && b != y && b != z && c != x && c != y && c != z {
+                let u = m.positions.get(x) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+                let v = m.positions.get(y) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+                let w = m.positions.get(z) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+                if triangles_cross(p, q, r, u, v, w) { return true }
+            }
+            continue(j + 1)
+        }
+        continue(i + 1)
+    }
+}
+
+test "crossing shells are rejected as solid exports" {
+    let a = sculta_core.geom.box_mesh(2.0, 2.0, 2.0)
+    let b = sculta_core.geom.box_mesh(2.0, 2.0, 2.0).translate(sculta_core.math.Vec3.new(0.7, 0.4, 0.3))
+    let overlap = weld_mesh(a.clone().merge(move b))
+    assert has_self_intersections(overlap)
+    assert !has_self_intersections(a)
+}

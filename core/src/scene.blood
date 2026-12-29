@@ -1,0 +1,107 @@
+namespace sculta_core.scene
+
+pub struct Item {
+    name: str
+    mesh: sculta_core.mesh.Mesh
+    r: u8
+    g: u8
+    b: u8
+    roughness: f64
+    metallic: f64
+    texture_scale: f64
+}
+
+pub struct Scene {
+    items: Vec<Item>
+}
+
+pub fn Scene.empty() -> Scene {
+    Scene { items: [] }
+}
+
+pub fn Scene.add(move s: Scene, move name: str, move mesh: sculta_core.mesh.Mesh) -> Scene {
+    let items = s.items
+    let it = items
+    it.push(Item { name, mesh, r: 235u8, g: 235u8, b: 230u8, roughness: 0.42, metallic: 0.15, texture_scale: 0.0 })
+    Scene { items: it }
+}
+
+pub fn Scene.add_colored(move s: Scene, move name: str, move mesh: sculta_core.mesh.Mesh, r: u8, g: u8, b: u8) -> Scene {
+    let items = s.items
+    let it = items
+    it.push(Item { name, mesh, r, g, b, roughness: 0.42, metallic: 0.15, texture_scale: 0.0 })
+    Scene { items: it }
+}
+
+pub fn Scene.count(s: Scene) -> u64 {
+    s.items.len()
+}
+
+pub fn Scene.merged(s: Scene) -> sculta_core.mesh.Mesh {
+    let n = s.items.len()
+    loop (i: u64 = 0, cur: sculta_core.mesh.Mesh = sculta_core.mesh.Mesh.empty()) {
+        if i >= n { break cur }
+        let item = s.items.get_cloned(i)
+        let next = match item {
+            .Some(it) => cur.merge(move it.mesh)
+            .None => cur
+        }
+        continue(i + 1, next)
+    }
+}
+
+pub fn Scene.summary(s: Scene) -> str {
+    let out = ""
+    out.push("scene items: ")
+    std.text.push_u64(mut out, s.count())
+    out.push("\n")
+    let n = s.items.len()
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let item = s.items.get_view(i)
+        match item {
+            .Some(it) => {
+                out.push("- ")
+                out.push(it.name)
+                out.push(" (v=")
+                std.text.push_u64(mut out, it.mesh.vertex_count())
+                out.push(", t=")
+                std.text.push_u64(mut out, it.mesh.triangle_count())
+                out.push(")\n")
+            }
+            .None => {}
+        }
+        continue(i + 1)
+    }
+    out
+}
+
+test "scene merge" {
+    let s = Scene.empty()
+    let s2 = s.add("a", sculta_core.geom.box_mesh(1.0, 1.0, 1.0))
+    let s3 = s2.add("b", sculta_core.geom.box_mesh(1.0, 1.0, 1.0))
+    assert s3.count() == 2
+    let m = s3.merged()
+    assert m.vertex_count() == 16
+}
+
+pub fn Scene.add_material(move s: Scene, move name: str, move mesh: sculta_core.mesh.Mesh, r: u8, g: u8, b: u8, roughness: f64, metallic: f64) -> Scene {
+    let items = s.items
+    items.push(Item { name, mesh, r, g, b, roughness: sculta_core.math.clamp_f64(roughness, 0.08, 1.0), metallic: sculta_core.math.clamp_f64(metallic, 0.0, 1.0), texture_scale: 0.0 })
+    Scene { items }
+}
+
+test "scene material bounds" {
+    let s = Scene.empty().add_material("metal", sculta_core.geom.box_mesh(1.0, 1.0, 1.0), 255u8, 128u8, 0u8, 2.0, 1.5)
+    let item = s.items.get_cloned(0)
+    match item {
+        .Some(it) => { assert it.roughness == 1.0; assert it.metallic == 1.0 }
+        .None => { assert false }
+    }
+}
+
+pub fn Scene.add_checker(move s: Scene, move name: str, move mesh: sculta_core.mesh.Mesh, r: u8, g: u8, b: u8, roughness: f64, metallic: f64, texture_scale: f64) -> Scene {
+    let items = s.items
+    items.push(Item { name, mesh, r, g, b, roughness: sculta_core.math.clamp_f64(roughness, 0.08, 1.0), metallic: sculta_core.math.clamp_f64(metallic, 0.0, 1.0), texture_scale: sculta_core.math.max_f64(texture_scale, 0.0) })
+    Scene { items }
+}

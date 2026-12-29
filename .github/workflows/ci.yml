@@ -18,7 +18,7 @@ jobs:
       - name: Install SDL3
         run: brew install sdl3
       - name: Fetch wgpu-native
-        run: ./realtime/scripts/fetch_wgpu.sh && mkdir -p vendor && cp -R realtime/vendor/wgpu-linux-x86_64 vendor/ && mkdir -p vendor && cp -R realtime/vendor/wgpu-macos-aarch64 vendor/
+        run: ./realtime/scripts/fetch_wgpu.sh && mkdir -p desktop/vendor && cp -R realtime/vendor/wgpu-macos-aarch64 desktop/vendor/
       - name: Check / Lint / Test / Build
         run: |
           /tmp/blood/blood --version
@@ -26,6 +26,8 @@ jobs:
           /tmp/blood/blood lint
           /tmp/blood/blood test
           /tmp/blood/blood build --release
+      - name: Test exported files
+        run: python3 scripts/test_exports.py ./sculta_blood
       - name: Upload binary
         uses: actions/upload-artifact@v4
         with:
@@ -55,18 +57,22 @@ jobs:
       - name: Fetch wgpu-native
         run: |
           ./realtime/scripts/fetch_wgpu.sh
-          mkdir -p vendor && cp -R realtime/vendor/wgpu-linux-x86_64 vendor/
+          mkdir -p desktop/vendor && cp -R realtime/vendor/wgpu-linux-x86_64 desktop/vendor/
           sudo cp realtime/vendor/wgpu-linux-x86_64/lib/libwgpu_native.so /usr/local/lib/ || true
           sudo ldconfig || true
           echo "LD libs:" && ls -la realtime/vendor/wgpu-linux-x86_64/lib/ || true
       - name: Check / Test / Build
         env:
-          LD_LIBRARY_PATH: /usr/local/lib:${{ github.workspace }}/realtime/vendor/wgpu-linux-x86_64/lib:${{ github.workspace }}/vendor/wgpu-linux-x86_64/lib
+          LD_LIBRARY_PATH: /usr/local/lib:${{ github.workspace }}/realtime/vendor/wgpu-linux-x86_64/lib:${{ github.workspace }}/desktop/vendor/wgpu-linux-x86_64/lib
         run: |
           /tmp/blood/blood --version
           /tmp/blood/blood check
           /tmp/blood/blood test
           /tmp/blood/blood build --release
+      - name: Test exported files
+        env:
+          LD_LIBRARY_PATH: /usr/local/lib:${{ github.workspace }}/realtime/vendor/wgpu-linux-x86_64/lib:${{ github.workspace }}/desktop/vendor/wgpu-linux-x86_64/lib
+        run: python3 scripts/test_exports.py ./sculta_blood
       - name: Upload binary
         uses: actions/upload-artifact@v4
         with:
@@ -100,7 +106,10 @@ jobs:
           Expand-Archive -Path "$env:TEMP\blood.zip" -DestinationPath "$env:TEMP\blood"
       - name: Fetch wgpu-native
         shell: bash
-        run: ./realtime/scripts/fetch_wgpu.sh
+        run: |
+          ./realtime/scripts/fetch_wgpu.sh
+          mkdir -p desktop/vendor
+          cp -R realtime/vendor/wgpu-windows-x86_64-msvc desktop/vendor/
       - name: Build (best effort)
         shell: pwsh
         continue-on-error: true

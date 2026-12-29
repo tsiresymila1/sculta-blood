@@ -1,0 +1,252 @@
+namespace sculta_core.export
+
+pub fn fmt_i64(n: i64) -> str {
+    let s = ""
+    std.text.push_i64(mut s, n)
+    s
+}
+
+pub fn fmt_u64(n: u64) -> str {
+    let s = ""
+    std.text.push_u64(mut s, n)
+    s
+}
+
+pub fn fmt_f64(x: f64) -> str {
+    let neg = x < 0.0
+    let v = if neg { 0.0 - x } else { x }
+    let whole = v.to_i64()
+    let fraction = ((v - whole.to_f64()) * 1000000000.0 + 0.5).to_i64()
+    let carry: i64 = if fraction >= 1000000000 { 1 } else { 0 }
+    let digits: i64 = if carry == 1 { 0 } else { fraction }
+    let out = ""
+    if neg && (whole != 0 || digits != 0) { out.push("-") }
+    std.text.push_i64(mut out, whole + carry)
+    out.push(".")
+    loop (divisor: i64 = 100000000, remainder: i64 = digits) {
+        if divisor == 0 { break }
+        let digit = remainder / divisor
+        std.text.push_i64(mut out, digit)
+        continue(divisor / 10, remainder % divisor)
+    }
+    out
+}
+
+pub fn mesh_to_obj(m: sculta_core.mesh.Mesh) -> str {
+    let out = ""
+    out.push("# sculta-blood OBJ export\n")
+    let n = m.positions.len()
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let p = m.positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        out.push("v ")
+        out.push(fmt_f64(p.x))
+        out.push(" ")
+        out.push(fmt_f64(p.y))
+        out.push(" ")
+        out.push(fmt_f64(p.z))
+        out.push("\n")
+        continue(i + 1)
+    }
+    let tn = m.triangle_count()
+    loop (t: u64 = 0) {
+        if t >= tn { break }
+        let i0 = m.indices.get(t * 3) catch { NotFound {} => 0 }
+        let i1 = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
+        let i2 = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+        out.push("f ")
+        out.push(fmt_u64(i0 + 1))
+        out.push(" ")
+        out.push(fmt_u64(i1 + 1))
+        out.push(" ")
+        out.push(fmt_u64(i2 + 1))
+        out.push("\n")
+        continue(t + 1)
+    }
+    out
+}
+
+pub fn mesh_to_stl_ascii(name: str, m: sculta_core.mesh.Mesh) -> str {
+    let out = ""
+    out.push("solid ")
+    out.push(name)
+    out.push("\n")
+    let tn = m.triangle_count()
+    loop (t: u64 = 0) {
+        if t >= tn { break }
+        let i0 = m.indices.get(t * 3) catch { NotFound {} => 0 }
+        let i1 = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
+        let i2 = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+        let p0 = m.positions.get(i0) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let p1 = m.positions.get(i1) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let p2 = m.positions.get(i2) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let e1 = p1.sub(p0)
+        let e2 = p2.sub(p0)
+        let n = e1.cross(e2).norm()
+        out.push("  facet normal ")
+        out.push(fmt_f64(n.x))
+        out.push(" ")
+        out.push(fmt_f64(n.y))
+        out.push(" ")
+        out.push(fmt_f64(n.z))
+        out.push("\n")
+        out.push("    outer loop\n")
+        out.push("      vertex ")
+        out.push(fmt_f64(p0.x)); out.push(" "); out.push(fmt_f64(p0.y)); out.push(" "); out.push(fmt_f64(p0.z)); out.push("\n")
+        out.push("      vertex ")
+        out.push(fmt_f64(p1.x)); out.push(" "); out.push(fmt_f64(p1.y)); out.push(" "); out.push(fmt_f64(p1.z)); out.push("\n")
+        out.push("      vertex ")
+        out.push(fmt_f64(p2.x)); out.push(" "); out.push(fmt_f64(p2.y)); out.push(" "); out.push(fmt_f64(p2.z)); out.push("\n")
+        out.push("    endloop\n")
+        out.push("  endfacet\n")
+        continue(t + 1)
+    }
+    out.push("endsolid ")
+    out.push(name)
+    out.push("\n")
+    out
+}
+
+test "fmt f64" {
+    let s = fmt_f64(1.5)
+    assert s.starts_with("1.5")
+}
+
+test "obj export contains faces" {
+    let m = sculta_core.geom.box_mesh(1.0, 1.0, 1.0)
+    let obj = mesh_to_obj(m)
+    assert obj.contains("v ")
+    assert obj.contains("f 1 3 2")
+}
+
+test "stl export contains solid" {
+    let m = sculta_core.geom.box_mesh(1.0, 1.0, 1.0)
+    let stl = mesh_to_stl_ascii("box", m)
+    assert stl.contains("solid box")
+    assert stl.contains("facet normal")
+    assert stl.contains("endsolid box")
+}
+
+pub fn prepare_surface(m: sculta_core.mesh.Mesh) -> sculta_core.mesh.Mesh fails { std.Malformed } {
+    if !sculta_core.bsp.valid_coordinates(m) { fail std.Malformed { at: 0 } }
+    let surface = sculta_core.bsp.weld_mesh(m)
+    if surface.triangle_count() == 0 { fail std.Malformed { at: 0 } }
+    surface
+}
+
+pub fn prepare_solid(m: sculta_core.mesh.Mesh) -> sculta_core.mesh.Mesh fails { std.Malformed } {
+    if !sculta_core.bsp.valid_coordinates(m) { fail std.Malformed { at: 0 } }
+    let solid = sculta_core.bsp.weld_mesh(m)
+    if !sculta_core.bsp.is_closed_oriented(solid) || sculta_core.bsp.signed_solid_volume(solid) <= 0.0 || sculta_core.bsp.has_self_intersections(solid) { fail std.Malformed { at: 0 } }
+    solid
+}
+
+fn step_string(s: str) -> str {
+    let out = "'"
+    loop (i: u64 = 0) {
+        if i >= s.len() { break }
+        let ch = s[i..i+1]
+        if ch == "'" { out.push("''") }
+        else if ch == "\\" { out.push("\\\\") }
+        else { out.push(ch) }
+        continue(i + 1)
+    }
+    out.push("'")
+    out
+}
+
+fn step_id(mut out: str, id: u64) {
+    out.push("#")
+    std.text.push_u64(mut out, id)
+}
+
+fn step_vec(mut out: str, v: sculta_core.math.Vec3) {
+    out.push("(")
+    out.push(fmt_f64(v.x)); out.push(","); out.push(fmt_f64(v.y)); out.push(","); out.push(fmt_f64(v.z))
+    out.push(")")
+}
+
+// Faceted B-rep for one connected, closed shell. Cavities require a separate
+// BREP_WITH_VOIDS representation and are rejected until that is supported.
+pub fn mesh_to_step(name: str, input: sculta_core.mesh.Mesh) -> str fails { std.Malformed } {
+    let m = prepare_solid(input)?
+    if !sculta_core.bsp.is_single_shell(m) { fail std.Malformed { at: 0 } }
+    let out = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('Faceted solid'),'2;1');\n"
+    out.push("FILE_NAME('model.step','',(''),(''),'sculta-blood','sculta-blood','');\n")
+    out.push("FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n")
+    out.push("#1=APPLICATION_CONTEXT('automotive_design');\n")
+    out.push("#2=APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#1);\n")
+    out.push("#3=PRODUCT_CONTEXT('',#1,'mechanical');\n#4=PRODUCT(")
+    out.push(step_string(name)); out.push(","); out.push(step_string(name))
+    out.push(",'',(#3));\n#5=PRODUCT_DEFINITION_FORMATION('','',#4);\n")
+    out.push("#6=PRODUCT_DEFINITION_CONTEXT('part definition',#1,'design');\n")
+    out.push("#7=PRODUCT_DEFINITION('design','',#5,#6);\n")
+    out.push("#8=PRODUCT_DEFINITION_SHAPE('','',#7);\n")
+    out.push("#9=SHAPE_DEFINITION_REPRESENTATION(#8,#22);\n")
+    out.push("#21=FACETED_BREP('solid',#20);\n#22=FACETED_BREP_SHAPE_REPRESENTATION('',(#31,#21),#30);\n")
+    out.push("#30=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#38)) GLOBAL_UNIT_ASSIGNED_CONTEXT((#35,#36,#37)) REPRESENTATION_CONTEXT('',''));\n")
+    out.push("#31=AXIS2_PLACEMENT_3D('',#32,#33,#34);\n#32=CARTESIAN_POINT('',(0.,0.,0.));\n")
+    out.push("#33=DIRECTION('',(0.,0.,1.));\n#34=DIRECTION('',(1.,0.,0.));\n")
+    out.push("#35=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT($,.METRE.));\n")
+    out.push("#36=(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.));\n")
+    out.push("#37=(NAMED_UNIT(*) SOLID_ANGLE_UNIT() SI_UNIT($,.STERADIAN.));\n")
+    out.push("#38=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.000001),#35,'distance_accuracy_value','');\n")
+    let n = m.positions.len()
+    let tn = m.triangle_count()
+    out.push("#20=CLOSED_SHELL('',(")
+    loop (t: u64 = 0) {
+        if t >= tn { break }
+        if t > 0 { out.push(",") }
+        step_id(mut out, 100 + n + t * 7 + 6)
+        continue(t + 1)
+    }
+    out.push("));\n")
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let p = m.positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        step_id(mut out, 100 + i); out.push("=CARTESIAN_POINT('',"); step_vec(mut out, p); out.push(");\n")
+        continue(i + 1)
+    }
+    loop (t: u64 = 0) {
+        if t >= tn { break }
+        let a = m.indices.get(t * 3) catch { NotFound {} => 0 }
+        let b = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
+        let c = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+        let p = m.positions.get(a) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let q = m.positions.get(b) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let r = m.positions.get(c) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let normal = q.sub(p).cross(r.sub(p)).norm()
+        let tangent = q.sub(p).norm()
+        let id = 100 + n + t * 7
+        step_id(mut out, id); out.push("=POLY_LOOP('',(")
+        step_id(mut out, 100 + a); out.push(","); step_id(mut out, 100 + b); out.push(","); step_id(mut out, 100 + c); out.push("));\n")
+        step_id(mut out, id + 1); out.push("=FACE_OUTER_BOUND('',"); step_id(mut out, id); out.push(",.T.);\n")
+        step_id(mut out, id + 2); out.push("=DIRECTION('',"); step_vec(mut out, normal); out.push(");\n")
+        step_id(mut out, id + 3); out.push("=DIRECTION('',"); step_vec(mut out, tangent); out.push(");\n")
+        step_id(mut out, id + 4); out.push("=AXIS2_PLACEMENT_3D('',"); step_id(mut out, 100 + a); out.push(",")
+        step_id(mut out, id + 2); out.push(","); step_id(mut out, id + 3); out.push(");\n")
+        step_id(mut out, id + 5); out.push("=PLANE('',"); step_id(mut out, id + 4); out.push(");\n")
+        step_id(mut out, id + 6); out.push("=FACE_SURFACE('',("); step_id(mut out, id + 1); out.push("),")
+        step_id(mut out, id + 5); out.push(",.T.);\n")
+        continue(t + 1)
+    }
+    out.push("ENDSEC;\nEND-ISO-10303-21;\n")
+    out
+}
+
+test "step uses faceted shell and unique point references" {
+    let box = sculta_core.geom.box_mesh(2.0, 2.0, 2.0)
+    let step = mesh_to_step("test's box", box)?
+    assert step.contains("FACETED_BREP(")
+    assert step.contains("FACE_SURFACE(")
+    assert step.contains("POLY_LOOP(")
+    assert step.contains("test''s box")
+    assert step.contains("END-ISO-10303-21;")
+}
+
+test "surface export rejects invalid indices" {
+    let box = sculta_core.geom.box_mesh(1.0, 1.0, 1.0)
+    let invalid = box.add_triangle(0, 1, 9999)
+    let rejected = try { let _ = prepare_surface(invalid)?; false } catch { std.Malformed { .. } => true }
+    assert rejected
+}

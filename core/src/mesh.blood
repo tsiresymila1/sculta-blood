@@ -1,7 +1,7 @@
-namespace sculta_blood.mesh
+namespace sculta_core.mesh
 
 pub struct Mesh {
-    positions: Vec<sculta_blood.math.Vec3>
+    positions: Vec<sculta_core.math.Vec3>
     indices: Vec<u64>
 }
 
@@ -9,7 +9,7 @@ pub fn Mesh.empty() -> Mesh {
     Mesh { positions: [], indices: [] }
 }
 
-pub fn Mesh.add_vertex(move m: Mesh, v: sculta_blood.math.Vec3) -> Mesh {
+pub fn Mesh.add_vertex(move m: Mesh, v: sculta_core.math.Vec3) -> Mesh {
     let positions = m.positions
     let indices = m.indices
     let p = positions
@@ -35,28 +35,28 @@ pub fn Mesh.triangle_count(m: Mesh) -> u64 {
     m.indices.len() / 3
 }
 
-pub fn Mesh.bounds(m: Mesh) -> sculta_blood.math.Aabb {
-    let b = sculta_blood.math.Aabb.empty()
+pub fn Mesh.bounds(m: Mesh) -> sculta_core.math.Aabb {
+    let b = sculta_core.math.Aabb.empty()
     let n = m.positions.len()
-    loop (i: u64 = 0, bb: sculta_blood.math.Aabb = b) {
+    loop (i: u64 = 0, bb: sculta_core.math.Aabb = b) {
         if i >= n {
             break bb
         }
-        let p = m.positions.get(i) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let p = m.positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
         continue(i + 1, bb.include_point(p))
     }
 }
 
-pub fn Mesh.translate(move m: Mesh, delta: sculta_blood.math.Vec3) -> Mesh {
+pub fn Mesh.translate(move m: Mesh, delta: sculta_core.math.Vec3) -> Mesh {
     let positions = m.positions
     let indices = m.indices
     let n = positions.len()
-    let out: Vec<sculta_blood.math.Vec3> = []
+    let out: Vec<sculta_core.math.Vec3> = []
     loop (i: u64 = 0) {
         if i >= n {
             break
         }
-        let p = positions.get(i) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let p = positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
         out.push(p.add(delta))
         continue(i + 1)
     }
@@ -67,12 +67,12 @@ pub fn Mesh.scale(move m: Mesh, s: f64) -> Mesh {
     let positions = m.positions
     let indices = m.indices
     let n = positions.len()
-    let out: Vec<sculta_blood.math.Vec3> = []
+    let out: Vec<sculta_core.math.Vec3> = []
     loop (i: u64 = 0) {
         if i >= n {
             break
         }
-        let p = positions.get(i) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let p = positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
         out.push(p.scale(s))
         continue(i + 1)
     }
@@ -88,7 +88,7 @@ pub fn Mesh.merge(move a: Mesh, move b: Mesh) -> Mesh {
         if i >= bn {
             break
         }
-        let p = b.positions.get(i) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let p = b.positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
         positions.push(p)
         continue(i + 1)
     }
@@ -112,9 +112,9 @@ test "mesh empty" {
 
 test "mesh add triangle" {
     let m = Mesh.empty()
-    let m2 = m.add_vertex(sculta_blood.math.Vec3.new(0.0, 0.0, 0.0))
-    let m3 = m2.add_vertex(sculta_blood.math.Vec3.new(1.0, 0.0, 0.0))
-    let m4 = m3.add_vertex(sculta_blood.math.Vec3.new(0.0, 1.0, 0.0))
+    let m2 = m.add_vertex(sculta_core.math.Vec3.new(0.0, 0.0, 0.0))
+    let m3 = m2.add_vertex(sculta_core.math.Vec3.new(1.0, 0.0, 0.0))
+    let m4 = m3.add_vertex(sculta_core.math.Vec3.new(0.0, 1.0, 0.0))
     let m5 = m4.add_triangle(0, 1, 2)
     assert m5.vertex_count() == 3
     assert m5.triangle_count() == 1
@@ -122,14 +122,14 @@ test "mesh add triangle" {
 
 test "mesh merge" {
     let a = Mesh.empty()
-    let a2 = a.add_vertex(sculta_blood.math.Vec3.new(0.0, 0.0, 0.0))
-    let a3 = a2.add_vertex(sculta_blood.math.Vec3.new(1.0, 0.0, 0.0))
-    let a4 = a3.add_vertex(sculta_blood.math.Vec3.new(0.0, 1.0, 0.0))
+    let a2 = a.add_vertex(sculta_core.math.Vec3.new(0.0, 0.0, 0.0))
+    let a3 = a2.add_vertex(sculta_core.math.Vec3.new(1.0, 0.0, 0.0))
+    let a4 = a3.add_vertex(sculta_core.math.Vec3.new(0.0, 1.0, 0.0))
     let a5 = a4.add_triangle(0, 1, 2)
     let b = Mesh.empty()
-    let b2 = b.add_vertex(sculta_blood.math.Vec3.new(0.0, 0.0, 1.0))
-    let b3 = b2.add_vertex(sculta_blood.math.Vec3.new(1.0, 0.0, 1.0))
-    let b4 = b3.add_vertex(sculta_blood.math.Vec3.new(0.0, 1.0, 1.0))
+    let b2 = b.add_vertex(sculta_core.math.Vec3.new(0.0, 0.0, 1.0))
+    let b3 = b2.add_vertex(sculta_core.math.Vec3.new(1.0, 0.0, 1.0))
+    let b4 = b3.add_vertex(sculta_core.math.Vec3.new(0.0, 1.0, 1.0))
     let b5 = b4.add_triangle(0, 1, 2)
     let m = a5.merge(move b5)
     assert m.vertex_count() == 6
@@ -138,9 +138,9 @@ test "mesh merge" {
 
 test "mesh bounds and translate" {
     let m = Mesh.empty()
-    let m2 = m.add_vertex(sculta_blood.math.Vec3.new(-1.0, 0.0, 0.0))
-    let m3 = m2.add_vertex(sculta_blood.math.Vec3.new(2.0, 3.0, 1.0))
-    let m4 = m3.translate(sculta_blood.math.Vec3.new(1.0, 0.0, 0.0))
+    let m2 = m.add_vertex(sculta_core.math.Vec3.new(-1.0, 0.0, 0.0))
+    let m3 = m2.add_vertex(sculta_core.math.Vec3.new(2.0, 3.0, 1.0))
+    let m4 = m3.translate(sculta_core.math.Vec3.new(1.0, 0.0, 0.0))
     let b = m4.bounds()
     assert b.min.x == 0.0
     assert b.max.x == 3.0
@@ -150,11 +150,11 @@ pub fn Mesh.rotate_x(move m: Mesh, angle_deg: f64) -> Mesh {
     let positions = m.positions
     let indices = m.indices
     let n = positions.len()
-    let a = sculta_blood.math.deg_to_rad(angle_deg)
-    let out: Vec<sculta_blood.math.Vec3> = []
+    let a = sculta_core.math.deg_to_rad(angle_deg)
+    let out: Vec<sculta_core.math.Vec3> = []
     loop (i: u64 = 0) {
         if i >= n { break }
-        let p = positions.get(i) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let p = positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
         out.push(p.rotate_x(a))
         continue(i + 1)
     }
@@ -165,11 +165,11 @@ pub fn Mesh.rotate_y(move m: Mesh, angle_deg: f64) -> Mesh {
     let positions = m.positions
     let indices = m.indices
     let n = positions.len()
-    let a = sculta_blood.math.deg_to_rad(angle_deg)
-    let out: Vec<sculta_blood.math.Vec3> = []
+    let a = sculta_core.math.deg_to_rad(angle_deg)
+    let out: Vec<sculta_core.math.Vec3> = []
     loop (i: u64 = 0) {
         if i >= n { break }
-        let p = positions.get(i) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let p = positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
         out.push(p.rotate_y(a))
         continue(i + 1)
     }
@@ -180,11 +180,11 @@ pub fn Mesh.rotate_z(move m: Mesh, angle_deg: f64) -> Mesh {
     let positions = m.positions
     let indices = m.indices
     let n = positions.len()
-    let a = sculta_blood.math.deg_to_rad(angle_deg)
-    let out: Vec<sculta_blood.math.Vec3> = []
+    let a = sculta_core.math.deg_to_rad(angle_deg)
+    let out: Vec<sculta_core.math.Vec3> = []
     loop (i: u64 = 0) {
         if i >= n { break }
-        let p = positions.get(i) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let p = positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
         out.push(p.rotate_z(a))
         continue(i + 1)
     }
@@ -193,11 +193,11 @@ pub fn Mesh.rotate_z(move m: Mesh, angle_deg: f64) -> Mesh {
 
 test "mesh rotate" {
     let m = Mesh.empty()
-    let m2 = m.add_vertex(sculta_blood.math.Vec3.new(1.0, 0.0, 0.0))
+    let m2 = m.add_vertex(sculta_core.math.Vec3.new(1.0, 0.0, 0.0))
     let m3 = m2.rotate_z(90.0)
-    let p = m3.positions.get(0) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
-    assert sculta_blood.math.abs_f64(p.x) < 0.01
-    assert sculta_blood.math.abs_f64(p.y - 1.0) < 0.01
+    let p = m3.positions.get(0) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+    assert sculta_core.math.abs_f64(p.x) < 0.01
+    assert sculta_core.math.abs_f64(p.y - 1.0) < 0.01
 }
 
 pub fn Mesh.volume(m: Mesh) -> f64 {
@@ -207,13 +207,13 @@ pub fn Mesh.volume(m: Mesh) -> f64 {
         let i0 = m.indices.get(t * 3) catch { NotFound {} => 0 }
         let i1 = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
         let i2 = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
-        let p0 = m.positions.get(i0) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
-        let p1 = m.positions.get(i1) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
-        let p2 = m.positions.get(i2) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let p0 = m.positions.get(i0) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let p1 = m.positions.get(i1) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let p2 = m.positions.get(i2) catch { NotFound {} => sculta_core.math.Vec3.zero() }
         let sv = p0.dot(p1.cross(p2)) / 6.0
         continue(t + 1, acc + sv)
     }
-    sculta_blood.math.abs_f64(v)
+    sculta_core.math.abs_f64(v)
 }
 
 pub fn Mesh.surface_area(m: Mesh) -> f64 {
@@ -223,10 +223,14 @@ pub fn Mesh.surface_area(m: Mesh) -> f64 {
         let i0 = m.indices.get(t * 3) catch { NotFound {} => 0 }
         let i1 = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
         let i2 = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
-        let p0 = m.positions.get(i0) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
-        let p1 = m.positions.get(i1) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
-        let p2 = m.positions.get(i2) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let p0 = m.positions.get(i0) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let p1 = m.positions.get(i1) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+        let p2 = m.positions.get(i2) catch { NotFound {} => sculta_core.math.Vec3.zero() }
         let a = p1.sub(p0).cross(p2.sub(p0)).len() * 0.5
         continue(t + 1, acc + a)
     }
+}
+
+pub fn point_plane_side(p: sculta_core.math.Vec3, plane_p: sculta_core.math.Vec3, plane_n: sculta_core.math.Vec3) -> f64 {
+    p.sub(plane_p).dot(plane_n)
 }

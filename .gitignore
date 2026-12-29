@@ -19,3 +19,5 @@ wgpu-*.zip
 
 .tmp/
 dist/
+
+.DS_Store

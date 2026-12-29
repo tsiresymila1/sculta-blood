@@ -1,8 +1,11 @@
 namespace sculta_wasm
 
+// Portable entry point. The geometry and OBJ exporter are shared with desktop.
 pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
     provide { std.sys.Host } {
-        std.sys.Stdio.write_out("sculta-blood wasm core\n")?
+        let mesh = sculta_core.pipe.eval("box(2,1,1)")?
+        let obj = sculta_core.export.mesh_to_obj(mesh)
+        std.sys.Stdio.write_out(obj)?
         0
     }
 }

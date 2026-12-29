@@ -1,4 +1,4 @@
-namespace sculta_blood.renderer
+namespace sculta_core.renderer
 
 @derive(Copy, Eq)
 pub enum RenderMode {
@@ -34,7 +34,7 @@ pub struct FrameStats {
     height: u64
 }
 
-pub fn FrameStats.from_mesh(m: sculta_blood.mesh.Mesh, width: u64, height: u64) -> FrameStats {
+pub fn FrameStats.from_mesh(m: sculta_core.mesh.Mesh, width: u64, height: u64) -> FrameStats {
     FrameStats {
         triangles: m.triangle_count()
         vertices: m.vertex_count()

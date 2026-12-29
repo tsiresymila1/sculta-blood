@@ -1,4 +1,4 @@
-namespace sculta_blood.platform
+namespace sculta_core.platform
 
 @derive(Copy, Eq)
 pub enum Backend {

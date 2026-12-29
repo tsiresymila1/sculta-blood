@@ -1,0 +1,137 @@
+namespace sculta_core.geom
+
+pub fn box_mesh(w: f64, h: f64, d: f64) -> sculta_core.mesh.Mesh {
+    let hx = w / 2.0
+    let hy = h / 2.0
+    let hz = d / 2.0
+    let m = sculta_core.mesh.Mesh.empty()
+    // 8 vertices of a box
+    let m2 = m.add_vertex(sculta_core.math.Vec3.new(0.0 - hx, 0.0 - hy, 0.0 - hz))
+    let m3 = m2.add_vertex(sculta_core.math.Vec3.new(hx, 0.0 - hy, 0.0 - hz))
+    let m4 = m3.add_vertex(sculta_core.math.Vec3.new(hx, hy, 0.0 - hz))
+    let m5 = m4.add_vertex(sculta_core.math.Vec3.new(0.0 - hx, hy, 0.0 - hz))
+    let m6 = m5.add_vertex(sculta_core.math.Vec3.new(0.0 - hx, 0.0 - hy, hz))
+    let m7 = m6.add_vertex(sculta_core.math.Vec3.new(hx, 0.0 - hy, hz))
+    let m8 = m7.add_vertex(sculta_core.math.Vec3.new(hx, hy, hz))
+    let m9 = m8.add_vertex(sculta_core.math.Vec3.new(0.0 - hx, hy, hz))
+    // faces (two triangles each)
+    let m10 = m9.add_triangle(0, 2, 1)
+    let m11 = m10.add_triangle(0, 3, 2)
+    let m12 = m11.add_triangle(4, 5, 6)
+    let m13 = m12.add_triangle(4, 6, 7)
+    let m14 = m13.add_triangle(0, 5, 4)
+    let m15 = m14.add_triangle(0, 1, 5)
+    let m16 = m15.add_triangle(2, 7, 6)
+    let m17 = m16.add_triangle(2, 3, 7)
+    let m18 = m17.add_triangle(0, 7, 3)
+    let m19 = m18.add_triangle(0, 4, 7)
+    let m20 = m19.add_triangle(1, 6, 5)
+    m20.add_triangle(1, 2, 6)
+}
+
+pub fn cyl_mesh(radius: f64, height: f64, segments: u64) -> sculta_core.mesh.Mesh {
+    let hz = height / 2.0
+    let m = sculta_core.mesh.Mesh.empty()
+    let two_pi = 2.0 * sculta_core.math.pi()
+    let segs = if segments < 3 { 3 } else { segments }
+    // bottom center = 0, top center = 1, then side ring vertices
+    let m2 = m.add_vertex(sculta_core.math.Vec3.new(0.0, 0.0, 0.0 - hz))
+    let m3 = m2.add_vertex(sculta_core.math.Vec3.new(0.0, 0.0, hz))
+    // build rings
+    let m4 = loop (i: u64 = 0, cur: sculta_core.mesh.Mesh = m3) {
+        if i >= segs {
+            break cur
+        }
+        let t = (i.to_f64() / segs.to_f64()) * two_pi
+        let x = radius * sculta_core.math.cos_f64(t)
+        let y = radius * sculta_core.math.sin_f64(t)
+        let cur2 = cur.add_vertex(sculta_core.math.Vec3.new(x, y, 0.0 - hz))
+        let cur3 = cur2.add_vertex(sculta_core.math.Vec3.new(x, y, hz))
+        continue(i + 1, cur3)
+    }
+    // side + caps
+    loop (i: u64 = 0, cur: sculta_core.mesh.Mesh = m4) {
+        if i >= segs {
+            break cur
+        }
+        let next = (i + 1) % segs
+        let b0 = 2 + i * 2
+        let t0 = b0 + 1
+        let b1 = 2 + next * 2
+        let t1 = b1 + 1
+        // side quad
+        let c1 = cur.add_triangle(b0, b1, t1)
+        let c2 = c1.add_triangle(b0, t1, t0)
+        // bottom cap (center 0)
+        let c3 = c2.add_triangle(0, b1, b0)
+        // top cap (center 1)
+        let c4 = c3.add_triangle(1, t0, t1)
+        continue(i + 1, c4)
+    }
+}
+
+pub fn sphere_mesh(radius: f64, segments: u64, rings: u64) -> sculta_core.mesh.Mesh {
+    let segs = if segments < 3 { 3 } else { segments }
+    let rgs = if rings < 2 { 2 } else { rings }
+    let pi = sculta_core.math.pi()
+    let m = sculta_core.mesh.Mesh.empty()
+    // generate vertices
+    let m2 = loop (r: u64 = 0, cur: sculta_core.mesh.Mesh = m) {
+        if r > rgs {
+            break cur
+        }
+        let phi = pi * (r.to_f64() / rgs.to_f64())
+        let y = radius * sculta_core.math.cos_f64(phi)
+        let rr = radius * sculta_core.math.sin_f64(phi)
+        let cur2 = loop (s: u64 = 0, cur3: sculta_core.mesh.Mesh = cur) {
+            if s >= segs {
+                break cur3
+            }
+            let theta = 2.0 * pi * (s.to_f64() / segs.to_f64())
+            let x = rr * sculta_core.math.cos_f64(theta)
+            let z = rr * sculta_core.math.sin_f64(theta)
+            let cur4 = cur3.add_vertex(sculta_core.math.Vec3.new(x, y, z))
+            continue(s + 1, cur4)
+        }
+        continue(r + 1, cur2)
+    }
+    // indices
+    loop (r: u64 = 0, cur: sculta_core.mesh.Mesh = m2) {
+        if r >= rgs {
+            break cur
+        }
+        let cur2 = loop (s: u64 = 0, cur3: sculta_core.mesh.Mesh = cur) {
+            if s >= segs {
+                break cur3
+            }
+            let next = (s + 1) % segs
+            let a = r * segs + s
+            let b = r * segs + next
+            let c = (r + 1) * segs + s
+            let d = (r + 1) * segs + next
+            let c4 = if r > 0 { cur3.add_triangle(a, b, c) } else { cur3 }
+            let c5 = if r + 1 < rgs { c4.add_triangle(b, d, c) } else { c4 }
+            continue(s + 1, c5)
+        }
+        continue(r + 1, cur2)
+    }
+}
+
+test "box mesh counts" {
+    let m = box_mesh(4.0, 2.0, 0.4)
+    assert m.vertex_count() == 8
+    assert m.triangle_count() == 12
+}
+
+test "cyl mesh has triangles" {
+    let m = cyl_mesh(0.5, 1.0, 16)
+    assert m.vertex_count() == 34
+    assert m.triangle_count() == 64
+}
+
+test "sphere mesh bounds" {
+    let m = sphere_mesh(1.0, 12, 8)
+    let b = m.bounds()
+    assert b.max.y > 0.9
+    assert b.min.y < (0.0 - 0.9)
+}

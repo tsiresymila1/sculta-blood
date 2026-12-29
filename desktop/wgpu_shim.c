@@ -11,8 +11,8 @@
 #include <QuartzCore/CAMetalLayer.h>
 #endif
 
-typedef struct { float px,py,pz,nx,ny,nz,r,g,b; } Vertex;
-typedef struct { float m[16]; float light[4]; } Uniforms;
+typedef struct { float px,py,pz,nx,ny,nz,r,g,b,roughness,metallic,texture_scale; } Vertex;
+typedef struct { float m[16]; float model[16]; float light[4]; float light_mvp[16]; } Uniforms;
 
 typedef struct {
     WGPUInstance instance;
@@ -22,6 +22,15 @@ typedef struct {
     WGPUQueue queue;
     WGPUTextureFormat format;
     WGPURenderPipeline pipeline;
+    WGPURenderPipeline shadow_pipeline;
+    WGPUBindGroup shadow_group;
+    WGPUTexture shadow_texture;
+    WGPUTextureView shadow_view;
+    WGPUSampler shadow_sampler;
+    WGPUTexture color_texture;
+    WGPUTextureView color_view;
+    WGPUSampler color_sampler;
+    float radius;
     WGPUBuffer vertex_buf;
     WGPUBuffer uniform_buf;
     WGPUBindGroup bind_group;
@@ -34,12 +43,109 @@ typedef struct {
 } WgpuCtx;
 
 static const char *WGSL =
-"struct U { mvp: mat4x4f, light: vec4f };\n"
+"struct U { mvp: mat4x4f, model: mat4x4f, light: vec4f, light_mvp: mat4x4f };\n"
 "@group(0) @binding(0) var<uniform> u: U;\n"
-"struct VSIn { @location(0) pos: vec3f, @location(1) nor: vec3f, @location(2) col: vec3f };\n"
-"struct VSOut { @builtin(position) p: vec4f, @location(0) n: vec3f, @location(1) col: vec3f };\n"
-"@vertex fn vs_main(in: VSIn) -> VSOut { var o: VSOut; o.p = u.mvp * vec4f(in.pos, 1.0); o.n = in.nor; o.col = in.col; return o; }\n"
-"@fragment fn fs_main(in: VSOut) -> @location(0) vec4f { let l = normalize(u.light.xyz); let nn = normalize(in.n); let nd = max(dot(nn,l), -dot(nn,l)*0.4); let shade = 0.18 + 0.82*nd; return vec4f(in.col * shade, 1.0); }\n";
+"@group(0) @binding(1) var shadow_tex: texture_depth_2d;\n"
+"@group(0) @binding(2) var shadow_sampler: sampler_comparison;\n"
+"@group(0) @binding(3) var color_tex: texture_2d<f32>;\n"
+"@group(0) @binding(4) var color_sampler: sampler;\n"
+"struct VSIn { @location(0) pos: vec3f, @location(1) nor: vec3f, @location(2) col: vec3f, @location(3) material: vec2f, @location(4) tex_scale: f32 };\n"
+"struct VSOut { @builtin(position) p: vec4f, @location(0) n: vec3f, @location(1) col: vec3f, @location(2) world: vec3f, @location(3) material: vec2f, @location(4) shadow: vec4f, @location(5) tex_scale: f32 };\n"
+"@vertex fn vs_main(vin: VSIn) -> VSOut { var o: VSOut; o.p = u.mvp * vec4f(vin.pos, 1.0); o.world = (u.model * vec4f(vin.pos, 1.0)).xyz; o.n = (u.model * vec4f(vin.nor, 0.0)).xyz; o.col = vin.col; o.material = vin.material; o.tex_scale = vin.tex_scale; o.shadow = u.light_mvp * vec4f(vin.pos, 1.0); return o; }\n"
+"@vertex fn vs_shadow(vin: VSIn) -> @builtin(position) vec4f { return u.light_mvp * vec4f(vin.pos, 1.0); }\n"
+"fn visibility(pos: vec4f) -> f32 { let q = pos.xyz / pos.w; let uv = q.xy * vec2f(0.5, -0.5) + vec2f(0.5);\n"
+" if any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) || q.z < 0.0 || q.z > 1.0 { return 1.0; }\n"
+" var sum = 0.0; for (var y: i32 = -1; y <= 1; y++) { for (var x: i32 = -1; x <= 1; x++) {\n"
+" sum += textureSampleCompareLevel(shadow_tex, shadow_sampler, uv + vec2f(f32(x), f32(y))/1024.0, q.z - 0.0015); }} return sum / 9.0; }\n"
+"@fragment fn fs_main(frag: VSOut) -> @location(0) vec4f {\n"
+" let n = normalize(frag.n); let l = normalize(u.light.xyz); let v = normalize(vec3f(0.0, -4.0, 2.5) - frag.world);\n"
+" let h = normalize(v + l); let nl = max(dot(n,l), 0.0); let nv = max(dot(n,v), 0.001);\n"
+" let nh = max(dot(n,h), 0.0); let vh = max(dot(v,h), 0.0);\n"
+" let rough = clamp(frag.material.x, 0.08, 1.0); let a2 = pow(rough, 4.0);\n"
+" let d0 = nh*nh*(a2-1.0)+1.0; let d = a2 / max(3.14159265*d0*d0, 0.00001);\n"
+" let k = (rough+1.0)*(rough+1.0)/8.0; let g = (nv/(nv*(1.0-k)+k)) * (nl/(nl*(1.0-k)+k));\n"
+" let phase = frag.world * frag.tex_scale * 3.14159265; let waves = sin(phase);\n"
+" let w = abs(frag.n); let weights = w / max(w.x+w.y+w.z, 0.001);\n"
+" let xy = waves.x*waves.y; let yz = waves.y*waves.z; let zx = waves.z*waves.x;\n"
+" let cxy = smoothstep(-max(fwidth(xy),0.001), max(fwidth(xy),0.001), xy);\n"
+" let cyz = smoothstep(-max(fwidth(yz),0.001), max(fwidth(yz),0.001), yz);\n"
+" let czx = smoothstep(-max(fwidth(zx),0.001), max(fwidth(zx),0.001), zx);\n"
+" let checker = dot(weights, vec3f(cyz, czx, cxy));\n"
+" let pattern = select(1.0, mix(0.65, 1.0, checker), frag.tex_scale > 0.0);\n"
+" let uvw = frag.world * select(1.0, frag.tex_scale, frag.tex_scale > 0.0);\n"
+" let tex = textureSample(color_tex, color_sampler, uvw.yz).rgb*weights.x + textureSample(color_tex, color_sampler, uvw.zx).rgb*weights.y + textureSample(color_tex, color_sampler, uvw.xy).rgb*weights.z;\n"
+" let base = pow(max(frag.col, vec3f(0.0)), vec3f(2.2)) * pattern * tex; let metal = clamp(frag.material.y, 0.0, 1.0);\n"
+" let f0 = mix(vec3f(0.04), base, metal); let f = f0 + (vec3f(1.0)-f0)*pow(1.0-vh, 5.0);\n"
+" let spec = d*g*f / max(4.0*nv*nl, 0.001); let diffuse = (vec3f(1.0)-f)*(1.0-metal)*base/3.14159265;\n"
+" let sky = vec3f(0.42, 0.55, 0.75); let ground = vec3f(0.24, 0.19, 0.15);\n"
+" let irradiance = mix(ground, sky, n.z*0.5+0.5); let reflected = reflect(-v, n);\n"
+" let env = mix(ground, sky, reflected.z*0.5+0.5);\n"
+" let ambient = (1.0-metal)*base*irradiance*0.45 + f*env*(1.0-rough*0.65)*0.3;\n"
+" let radiance = (diffuse+spec)*nl*3.0*visibility(frag.shadow) + ambient; let mapped = radiance/(radiance+vec3f(1.0));\n"
+" return vec4f(pow(mapped, vec3f(1.0/2.2)), 1.0);\n"
+"}\n";
+
+static int set_color_pixels(WgpuCtx *ctx, const void *pixels, uint32_t width, uint32_t height, uint32_t pitch) {
+    if (!pixels || !width || !height || width > 8192 || height > 8192 || pitch < width * 4) return 0;
+    uint32_t levels = 1;
+    for (uint32_t w = width, h = height; w > 1 || h > 1; ) {
+        w = w > 1 ? w / 2 : 1; h = h > 1 ? h / 2 : 1; levels++;
+    }
+    WGPUTextureDescriptor desc = {0};
+    desc.size = (WGPUExtent3D){width, height, 1};
+    desc.format = WGPUTextureFormat_RGBA8UnormSrgb;
+    desc.dimension = WGPUTextureDimension_2D;
+    desc.mipLevelCount = levels; desc.sampleCount = 1;
+    desc.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
+    WGPUTexture texture = wgpuDeviceCreateTexture(ctx->device, &desc);
+    if (!texture) return 0;
+    const uint8_t *src = (const uint8_t*)pixels;
+    uint8_t *owned = NULL;
+    uint32_t w = width, h = height, row = pitch;
+    for (uint32_t level = 0; level < levels; level++) {
+        WGPUTexelCopyTextureInfo dst = {0}; dst.texture = texture; dst.mipLevel = level;
+        WGPUTexelCopyBufferLayout layout = {0}; layout.bytesPerRow = row; layout.rowsPerImage = h;
+        WGPUExtent3D size = {w, h, 1};
+        wgpuQueueWriteTexture(ctx->queue, &dst, src, (size_t)row * h, &layout, &size);
+        if (level + 1 == levels) break;
+        uint32_t nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1;
+        uint8_t *next = (uint8_t*)malloc((size_t)nw * nh * 4);
+        if (!next) { free(owned); wgpuTextureRelease(texture); return 0; }
+        for (uint32_t y = 0; y < nh; y++) for (uint32_t x = 0; x < nw; x++) {
+            for (uint32_t c = 0; c < 4; c++) {
+                uint32_t sum = 0, count = 0;
+                for (uint32_t dy = 0; dy < 2; dy++) for (uint32_t dx = 0; dx < 2; dx++) {
+                    uint32_t sx = x * 2 + dx, sy = y * 2 + dy;
+                    if (sx < w && sy < h) { sum += src[(size_t)sy * row + sx * 4 + c]; count++; }
+                }
+                next[((size_t)y * nw + x) * 4 + c] = (uint8_t)(sum / count);
+            }
+        }
+        free(owned); owned = next; src = owned; w = nw; h = nh; row = nw * 4;
+    }
+    free(owned);
+    WGPUTextureView view = wgpuTextureCreateView(texture, NULL);
+    if (!view) { wgpuTextureRelease(texture); return 0; }
+    if (ctx->color_view) wgpuTextureViewRelease(ctx->color_view);
+    if (ctx->color_texture) wgpuTextureRelease(ctx->color_texture);
+    ctx->color_texture = texture; ctx->color_view = view;
+    return 1;
+}
+
+static void bind_scene_resources(WgpuCtx *ctx) {
+    WGPUBindGroupLayout bgl = wgpuRenderPipelineGetBindGroupLayout(ctx->pipeline, 0);
+    WGPUBindGroupEntry entries[5] = {0};
+    entries[0].binding = 0; entries[0].buffer = ctx->uniform_buf; entries[0].size = sizeof(Uniforms);
+    entries[1].binding = 1; entries[1].textureView = ctx->shadow_view;
+    entries[2].binding = 2; entries[2].sampler = ctx->shadow_sampler;
+    entries[3].binding = 3; entries[3].textureView = ctx->color_view;
+    entries[4].binding = 4; entries[4].sampler = ctx->color_sampler;
+    WGPUBindGroupDescriptor desc = {0};
+    desc.layout = bgl; desc.entryCount = 5; desc.entries = entries;
+    if (ctx->bind_group) wgpuBindGroupRelease(ctx->bind_group);
+    ctx->bind_group = wgpuDeviceCreateBindGroup(ctx->device, &desc);
+    wgpuBindGroupLayoutRelease(bgl);
+}
 
 static void on_adapter(WGPURequestAdapterStatus status, WGPUAdapter adapter, WGPUStringView message, void* userdata1, void* userdata2) {
     (void)message; (void)userdata2;
@@ -61,7 +167,7 @@ static void mat_mul(float *out, const float *a, const float *b) {
 static void mat_perspective(float *m, float fovy, float aspect, float znear, float zfar) {
     memset(m,0,16*sizeof(float));
     float f = 1.0f / tanf(fovy*0.5f);
-    m[0]=f/aspect; m[5]=f; m[10]=(zfar+znear)/(znear-zfar); m[11]=-1.0f; m[14]=(2.0f*zfar*znear)/(znear-zfar);
+    m[0]=f/aspect; m[5]=f; m[10]=zfar/(znear-zfar); m[11]=-1.0f; m[14]=(zfar*znear)/(znear-zfar);
 }
 static void mat_lookat(float *m, float ex,float ey,float ez, float tx,float ty,float tz, float ux,float uy,float uz) {
     float fx=tx-ex, fy=ty-ey, fz=tz-ez; float fl=sqrtf(fx*fx+fy*fy+fz*fz); fx/=fl; fy/=fl; fz/=fl;
@@ -82,9 +188,9 @@ static void push_tri(Vertex *v, int *n, float ax,float ay,float az,float bx,floa
     float ux=bx-ax, uy=by-ay, uz=bz-az, wx=cx-ax, wy=cy-ay, wz=cz-az;
     float nx=uy*wz-uz*wy, ny=uz*wx-ux*wz, nz=ux*wy-uy*wx;
     float l=sqrtf(nx*nx+ny*ny+nz*nz); if(l>0){nx/=l;ny/=l;nz/=l;}
-    v[*n]=(Vertex){ax,ay,az,nx,ny,nz,0.88f,0.43f,0.27f}; (*n)++;
-    v[*n]=(Vertex){bx,by,bz,nx,ny,nz,0.88f,0.43f,0.27f}; (*n)++;
-    v[*n]=(Vertex){cx,cy,cz,nx,ny,nz,0.88f,0.43f,0.27f}; (*n)++;
+    v[*n]=(Vertex){ax,ay,az,nx,ny,nz,0.88f,0.43f,0.27f,0.42f,0.15f,0.0f}; (*n)++;
+    v[*n]=(Vertex){bx,by,bz,nx,ny,nz,0.88f,0.43f,0.27f,0.42f,0.15f,0.0f}; (*n)++;
+    v[*n]=(Vertex){cx,cy,cz,nx,ny,nz,0.88f,0.43f,0.27f,0.42f,0.15f,0.0f}; (*n)++;
 }
 
 static Vertex *make_cube_mesh(uint32_t *count) {
@@ -130,13 +236,23 @@ static Vertex *load_obj_mesh(const char *path, uint32_t *count) {
     *count = (uint32_t)nV; return vs;
 }
 
-static void build_mvp(float *out, float aspect, float angle) {
+static void build_mvp(float *out, float *model_out, float *light_out, float radius, float aspect, float angle) {
     float proj[16], view[16], ry[16], rx[16], model[16], tmp[16], tmp2[16];
     mat_perspective(proj, 0.9f, aspect, 0.1f, 100.0f);
     mat_lookat(view, 0.0f, -4.0f, 2.5f, 0.0f,0.0f,0.0f, 0.0f,0.0f,1.0f);
     mat_rot_y(ry, angle);
     mat_rot_x(rx, 0.5f);
     mat_mul(model, rx, ry);
+    memcpy(model_out, model, sizeof(model));
+    float light_view[16], light_proj[16], light_vp[16];
+    float extent = radius * 1.2f;
+    mat_lookat(light_view, 1.27f*radius, -0.95f*radius, 2.54f*radius, 0,0,0, 0,0,1);
+    mat_identity(light_proj);
+    light_proj[0] = light_proj[5] = 1.0f / extent;
+    light_proj[10] = 1.0f / (0.1f*radius - 6.0f*radius);
+    light_proj[14] = (0.1f*radius) / (0.1f*radius - 6.0f*radius);
+    mat_mul(light_vp, light_proj, light_view);
+    mat_mul(light_out, light_vp, model);
     mat_mul(tmp, view, model);
     mat_mul(out, proj, tmp);
 }
@@ -199,6 +315,11 @@ static uint64_t sculta_wgpu_init_with_verts(uint64_t window_ptr, uint32_t width,
 
     // Mesh
     ctx->vertex_count = vertex_count;
+    ctx->radius = 1.0f;
+    for (uint32_t i = 0; i < vertex_count; i++) {
+        float r = sqrtf(vertices[i].px*vertices[i].px + vertices[i].py*vertices[i].py + vertices[i].pz*vertices[i].pz);
+        if (r > ctx->radius) ctx->radius = r;
+    }
     WGPUBufferDescriptor vb = {0};
     vb.size = (uint64_t)vertex_count * sizeof(Vertex);
     vb.usage = WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst;
@@ -232,14 +353,16 @@ static uint64_t sculta_wgpu_init_with_verts(uint64_t window_ptr, uint32_t width,
     WGPUShaderModule shader = wgpuDeviceCreateShaderModule(ctx->device, &smd);
 
     // Pipeline
-    WGPUVertexAttribute attrs[3] = {0};
+    WGPUVertexAttribute attrs[5] = {0};
     attrs[0].format = WGPUVertexFormat_Float32x3; attrs[0].offset = 0; attrs[0].shaderLocation = 0;
     attrs[1].format = WGPUVertexFormat_Float32x3; attrs[1].offset = 12; attrs[1].shaderLocation = 1;
     attrs[2].format = WGPUVertexFormat_Float32x3; attrs[2].offset = 24; attrs[2].shaderLocation = 2;
+    attrs[3].format = WGPUVertexFormat_Float32x2; attrs[3].offset = 36; attrs[3].shaderLocation = 3;
+    attrs[4].format = WGPUVertexFormat_Float32; attrs[4].offset = 44; attrs[4].shaderLocation = 4;
     WGPUVertexBufferLayout vbl = {0};
     vbl.arrayStride = sizeof(Vertex);
     vbl.stepMode = WGPUVertexStepMode_Vertex;
-    vbl.attributeCount = 3;
+    vbl.attributeCount = 5;
     vbl.attributes = attrs;
 
     WGPUBlendState blend = {0};
@@ -279,22 +402,81 @@ static uint64_t sculta_wgpu_init_with_verts(uint64_t window_ptr, uint32_t width,
 
     ctx->pipeline = wgpuDeviceCreateRenderPipeline(ctx->device, &pd);
 
-    // Bind group
-    WGPUBindGroupLayout bgl = wgpuRenderPipelineGetBindGroupLayout(ctx->pipeline, 0);
-    WGPUBindGroupEntry entry = {0};
-    entry.binding = 0;
-    entry.buffer = ctx->uniform_buf;
-    entry.size = sizeof(Uniforms);
-    WGPUBindGroupDescriptor bgd = {0};
-    bgd.layout = bgl;
-    bgd.entryCount = 1;
-    bgd.entries = &entry;
-    ctx->bind_group = wgpuDeviceCreateBindGroup(ctx->device, &bgd);
-    wgpuBindGroupLayoutRelease(bgl);
+    // Directional shadow map and depth-only pipeline.
+    WGPUTextureDescriptor sd = {0};
+    sd.size = (WGPUExtent3D){1024, 1024, 1};
+    sd.format = WGPUTextureFormat_Depth32Float;
+    sd.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
+    sd.dimension = WGPUTextureDimension_2D;
+    sd.mipLevelCount = 1;
+    sd.sampleCount = 1;
+    ctx->shadow_texture = wgpuDeviceCreateTexture(ctx->device, &sd);
+    ctx->shadow_view = wgpuTextureCreateView(ctx->shadow_texture, NULL);
+    WGPUSamplerDescriptor samp = {0};
+    samp.addressModeU = samp.addressModeV = samp.addressModeW = WGPUAddressMode_ClampToEdge;
+    samp.magFilter = samp.minFilter = WGPUFilterMode_Linear;
+    samp.mipmapFilter = WGPUMipmapFilterMode_Nearest;
+    samp.compare = WGPUCompareFunction_LessEqual;
+    samp.maxAnisotropy = 1;
+    ctx->shadow_sampler = wgpuDeviceCreateSampler(ctx->device, &samp);
+    WGPUDepthStencilState shadow_ds = {0};
+    shadow_ds.format = WGPUTextureFormat_Depth32Float;
+    shadow_ds.depthWriteEnabled = WGPUOptionalBool_True;
+    shadow_ds.depthCompare = WGPUCompareFunction_Less;
+    shadow_ds.depthBias = 2;
+    shadow_ds.depthBiasSlopeScale = 2.0f;
+    WGPURenderPipelineDescriptor sp = {0};
+    sp.vertex.module = shader;
+    sp.vertex.entryPoint.data = "vs_shadow"; sp.vertex.entryPoint.length = 9;
+    sp.vertex.bufferCount = 1; sp.vertex.buffers = &vbl;
+    sp.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+    sp.primitive.frontFace = WGPUFrontFace_CCW;
+    sp.primitive.cullMode = WGPUCullMode_Back;
+    sp.depthStencil = &shadow_ds;
+    sp.multisample.count = 1; sp.multisample.mask = 0xFFFFFFFF;
+    ctx->shadow_pipeline = wgpuDeviceCreateRenderPipeline(ctx->device, &sp);
+    WGPUBindGroupLayout sbgl = wgpuRenderPipelineGetBindGroupLayout(ctx->shadow_pipeline, 0);
+    WGPUBindGroupEntry uniform_entry = {0};
+    uniform_entry.binding = 0; uniform_entry.buffer = ctx->uniform_buf; uniform_entry.size = sizeof(Uniforms);
+    WGPUBindGroupDescriptor sbgd = {0};
+    sbgd.layout = sbgl; sbgd.entryCount = 1; sbgd.entries = &uniform_entry;
+    ctx->shadow_group = wgpuDeviceCreateBindGroup(ctx->device, &sbgd);
+    wgpuBindGroupLayoutRelease(sbgl);
+
+    uint8_t white[4] = {255, 255, 255, 255};
+    set_color_pixels(ctx, white, 1, 1, 4);
+    WGPUSamplerDescriptor color_samp = {0};
+    color_samp.addressModeU = color_samp.addressModeV = WGPUAddressMode_Repeat;
+    color_samp.addressModeW = WGPUAddressMode_ClampToEdge;
+    color_samp.magFilter = color_samp.minFilter = WGPUFilterMode_Linear;
+    color_samp.mipmapFilter = WGPUMipmapFilterMode_Linear;
+    color_samp.lodMaxClamp = 32.0f;
+    color_samp.maxAnisotropy = 1;
+    ctx->color_sampler = wgpuDeviceCreateSampler(ctx->device, &color_samp);
+    bind_scene_resources(ctx);
     wgpuShaderModuleRelease(shader);
 
     ctx->ok = 1;
     return (uint64_t)(uintptr_t)ctx;
+}
+
+int32_t sculta_wgpu_set_texture(uint64_t ctx_ptr, const uint8_t *path, size_t path_len) {
+    WgpuCtx *ctx = (WgpuCtx *)(uintptr_t)ctx_ptr;
+    if (!ctx || !ctx->ok || !path || path_len == 0) return -1;
+    char *name = (char*)malloc(path_len + 1);
+    if (!name) return -1;
+    memcpy(name, path, path_len); name[path_len] = 0;
+    SDL_Surface *loaded = SDL_LoadBMP(name);
+    free(name);
+    if (!loaded) return -1;
+    SDL_Surface *rgba = SDL_ConvertSurface(loaded, SDL_PIXELFORMAT_RGBA32);
+    SDL_DestroySurface(loaded);
+    if (!rgba) return -1;
+    int ok = set_color_pixels(ctx, rgba->pixels, (uint32_t)rgba->w, (uint32_t)rgba->h, (uint32_t)rgba->pitch);
+    SDL_DestroySurface(rgba);
+    if (!ok) return -1;
+    bind_scene_resources(ctx);
+    return 0;
 }
 
 int32_t sculta_wgpu_render_frame(uint64_t ctx_ptr, float angle) {
@@ -302,8 +484,8 @@ int32_t sculta_wgpu_render_frame(uint64_t ctx_ptr, float angle) {
     if (!ctx || !ctx->ok) return -1;
 
     Uniforms u;
-    build_mvp(u.m, (float)ctx->width/(float)ctx->height, angle);
-    u.light[0]=0.4f; u.light[1]=-0.3f; u.light[2]=0.8f; u.light[3]=0.0f;
+    build_mvp(u.m, u.model, u.light_mvp, ctx->radius, (float)ctx->width/(float)ctx->height, angle);
+    u.light[0]=0.4f; u.light[1]=-0.3f; u.light[2]=0.8f; u.light[3]=0.42f;
     wgpuQueueWriteBuffer(ctx->queue, ctx->uniform_buf, 0, &u, sizeof(u));
 
     WGPUSurfaceTexture st = {0};
@@ -333,6 +515,20 @@ int32_t sculta_wgpu_render_frame(uint64_t ctx_ptr, float angle) {
     rp.depthStencilAttachment = &depthAtt;
 
     WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(ctx->device, NULL);
+    WGPURenderPassDepthStencilAttachment shadow_att = {0};
+    shadow_att.view = ctx->shadow_view;
+    shadow_att.depthLoadOp = WGPULoadOp_Clear;
+    shadow_att.depthStoreOp = WGPUStoreOp_Store;
+    shadow_att.depthClearValue = 1.0f;
+    WGPURenderPassDescriptor shadow_rp = {0};
+    shadow_rp.depthStencilAttachment = &shadow_att;
+    WGPURenderPassEncoder shadow_pass = wgpuCommandEncoderBeginRenderPass(encoder, &shadow_rp);
+    wgpuRenderPassEncoderSetPipeline(shadow_pass, ctx->shadow_pipeline);
+    wgpuRenderPassEncoderSetBindGroup(shadow_pass, 0, ctx->shadow_group, 0, NULL);
+    wgpuRenderPassEncoderSetVertexBuffer(shadow_pass, 0, ctx->vertex_buf, 0, (uint64_t)ctx->vertex_count * sizeof(Vertex));
+    wgpuRenderPassEncoderDraw(shadow_pass, ctx->vertex_count, 1, 0, 0);
+    wgpuRenderPassEncoderEnd(shadow_pass);
+    wgpuRenderPassEncoderRelease(shadow_pass);
     WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &rp);
     wgpuRenderPassEncoderSetPipeline(pass, ctx->pipeline);
     wgpuRenderPassEncoderSetBindGroup(pass, 0, ctx->bind_group, 0, NULL);
@@ -352,7 +548,7 @@ int32_t sculta_wgpu_render_frame(uint64_t ctx_ptr, float angle) {
 }
 
 uint64_t sculta_wgpu_init(uint64_t window_ptr, uint32_t width, uint32_t height, const float *vertices, size_t floats_count) {
-    uint32_t vertex_count = (uint32_t)(floats_count / 9);
+    uint32_t vertex_count = (uint32_t)(floats_count / 12);
     return sculta_wgpu_init_with_verts(window_ptr, width, height, (const Vertex*)vertices, vertex_count);
 }
 
@@ -381,6 +577,20 @@ int32_t sculta_wgpu_render_clear(uint64_t ctx_ptr, float r, float g, float b, fl
     color.clearValue = (WGPUColor){r,g,b,a};
     WGPURenderPassDescriptor rp = {0}; rp.colorAttachmentCount = 1; rp.colorAttachments = &color;
     WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(ctx->device, NULL);
+    WGPURenderPassDepthStencilAttachment shadow_att = {0};
+    shadow_att.view = ctx->shadow_view;
+    shadow_att.depthLoadOp = WGPULoadOp_Clear;
+    shadow_att.depthStoreOp = WGPUStoreOp_Store;
+    shadow_att.depthClearValue = 1.0f;
+    WGPURenderPassDescriptor shadow_rp = {0};
+    shadow_rp.depthStencilAttachment = &shadow_att;
+    WGPURenderPassEncoder shadow_pass = wgpuCommandEncoderBeginRenderPass(encoder, &shadow_rp);
+    wgpuRenderPassEncoderSetPipeline(shadow_pass, ctx->shadow_pipeline);
+    wgpuRenderPassEncoderSetBindGroup(shadow_pass, 0, ctx->shadow_group, 0, NULL);
+    wgpuRenderPassEncoderSetVertexBuffer(shadow_pass, 0, ctx->vertex_buf, 0, (uint64_t)ctx->vertex_count * sizeof(Vertex));
+    wgpuRenderPassEncoderDraw(shadow_pass, ctx->vertex_count, 1, 0, 0);
+    wgpuRenderPassEncoderEnd(shadow_pass);
+    wgpuRenderPassEncoderRelease(shadow_pass);
     WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &rp);
     wgpuRenderPassEncoderEnd(pass); wgpuRenderPassEncoderRelease(pass);
     WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(encoder, NULL);
@@ -393,6 +603,14 @@ int32_t sculta_wgpu_render_clear(uint64_t ctx_ptr, float r, float g, float b, fl
 void sculta_wgpu_shutdown(uint64_t ctx_ptr) {
     WgpuCtx *ctx = (WgpuCtx *)(uintptr_t)ctx_ptr;
     if (!ctx) return;
+    if (ctx->color_view) wgpuTextureViewRelease(ctx->color_view);
+    if (ctx->color_texture) wgpuTextureRelease(ctx->color_texture);
+    if (ctx->color_sampler) wgpuSamplerRelease(ctx->color_sampler);
+    if (ctx->shadow_group) wgpuBindGroupRelease(ctx->shadow_group);
+    if (ctx->shadow_pipeline) wgpuRenderPipelineRelease(ctx->shadow_pipeline);
+    if (ctx->shadow_view) wgpuTextureViewRelease(ctx->shadow_view);
+    if (ctx->shadow_texture) wgpuTextureRelease(ctx->shadow_texture);
+    if (ctx->shadow_sampler) wgpuSamplerRelease(ctx->shadow_sampler);
     if (ctx->bind_group) wgpuBindGroupRelease(ctx->bind_group);
     if (ctx->depth_view) wgpuTextureViewRelease(ctx->depth_view);
     if (ctx->depth_texture) wgpuTextureRelease(ctx->depth_texture);

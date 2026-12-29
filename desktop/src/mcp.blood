@@ -1,4 +1,4 @@
-namespace sculta_blood.mcp
+namespace sculta_desktop.mcp
 
 fn json_escape(s: str) -> str {
     let out = ""
@@ -68,14 +68,14 @@ fn handle(line: str) -> str {
     if line.contains("\"method\":\"tools/call\"") {
         let expr = extract_expr(line)
         let text = if line.contains("\"name\":\"inspect\"") {
-            sculta_blood.inspect_expr(expr) catch { std.Malformed { .. } => "error: malformed expression" }
+            sculta_desktop.inspect_expr(expr) catch { std.Malformed { .. } => "error: malformed expression" }
         } else if line.contains("\"name\":\"export_obj\"") {
-            sculta_blood.eval_to_obj(expr) catch { std.Malformed { .. } => "error: malformed expression" }
+            sculta_desktop.eval_to_obj(expr) catch { std.Malformed { .. } => "error: malformed expression" }
         } else if line.contains("\"name\":\"export_step\"") {
-            let m = sculta_blood.pipe.eval(expr) catch { std.Malformed { .. } => sculta_blood.mesh.Mesh.empty() }
-            sculta_blood.export.mesh_to_step("model", m)
+            let m = sculta_core.pipe.eval(expr) catch { std.Malformed { .. } => sculta_core.mesh.Mesh.empty() }
+            sculta_core.export.mesh_to_step("model", m) catch { std.Malformed { .. } => "error: STEP requires one closed shell" }
         } else {
-            sculta_blood.eval_summary(expr) catch { std.Malformed { .. } => "error: malformed expression" }
+            sculta_desktop.eval_summary(expr) catch { std.Malformed { .. } => "error: malformed expression" }
         }
         let out = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":"
         out.push(tool_result(text))

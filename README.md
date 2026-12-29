@@ -17,11 +17,11 @@ Moteur 3D paramétrique (style [Sculta](https://sculta3d.com)) écrit en [Blood]
 ## Structure
 
 ```text
-src/                # cœur pur Blood (math/mesh/geom/export/pipe/scene/render/gpu)
-main.blood          # CLI unique
-shim.c / wgpu_shim.c # FFI SDL3 + wgpu-native
-realtime/scripts/fetch_wgpu.sh
-.github/workflows/ci.yml
+core/              # bibliothèque Blood partagée
+desktop/           # CLI natif et FFI SDL3/wgpu
+wasm/              # entrée WASI
+main.blood         # entrée de compatibilité
+scripts/           # construction WASM
 ```
 
 ## Prérequis
@@ -36,7 +36,8 @@ realtime/scripts/fetch_wgpu.sh
 blood check
 blood lint
 blood test
-blood build
+blood build --release
+python3 scripts/test_exports.py ./sculta_blood
 ```
 
 ## CLI
@@ -44,6 +45,7 @@ blood build
 ```bash
 ./sculta_blood demo
 ./sculta_blood eval "box(2,2,2) | cut(box(1,1,4))"
+./sculta_blood validate "box(2,2,2) | cut(box(1,1,4))"
 ./sculta_blood obj "sphere(1, 12, 8)"
 ./sculta_blood export "box(4,2,0.4)" out.obj
 ./sculta_blood render "box(2,1,1) | rotatez(25) | rotatex(20)" out.ppm
@@ -56,13 +58,14 @@ blood build
 ```bash
 # télécharger les libs wgpu-native (mac/linux/windows)
 ./realtime/scripts/fetch_wgpu.sh
-
-cd realtime
+mkdir -p desktop/vendor
+# Exemple macOS arm64
+cp -R realtime/vendor/wgpu-macos-aarch64 desktop/vendor/
 blood build --release
-./sculta_realtime
+./sculta_blood view "box(2,1,1) | rotatez(25)"
 # ou charger un maillage exporté par le core :
 ./sculta_blood export "box(2,1,1) | rotatez(25)" /tmp/demo.obj
-cd realtime && ./sculta_realtime /tmp/demo.obj
+./sculta_blood view /tmp/demo.obj
 ```
 
 Sortie attendue :
@@ -75,17 +78,24 @@ Contrôles : flèches gauche/droite (rotation), espace (stop auto-spin), ESC/qui
 
 ## Architecture
 
-- **Cœur pur Blood** (portable natif+WASM) : math/geom/mesh/scene/pipe/export.
-- **Plateforme (FFI)** : SDL3 (fenêtre/input) + wgpu-native (Metal macOS, Vulkan Linux, DX12/Vulkan Windows).
-- **Renderer** : pipeline WGSL, vertex buffer uploadé depuis Blood, depth, present ; fallback logiciel.
+Le fichier `workspace.blood` regroupe les packages suivants.
 
-## Statut
+- `core/` contient la géométrie, les booléens, les exports et le rendu logiciel en Blood pur.
+- `desktop/` contient le CLI, SDL3 et wgpu-native. Les sources FFI sont dans `desktop/shim.c` et `desktop/wgpu_shim.c`.
+- `wasm/` fournit une entrée WASI utilisant le même cœur.
+- La racine fournit un point d’entrée compatible avec le CLI historique.
 
-- ✅ Cœur Sculta-like (géométrie/pipe/export) validé (`blood test` 35 pass).
-- ✅ Viewer offline PPM.
-- ✅ Temps réel SDL3 + wgpu-native : surface/swapchain/pipeline mesh/depth/input/present (macOS validé).
-- ✅ Depth buffer, input caméra (flèches/space), chargement OBJ arbitraire (core → realtime).
-- ✅ CI macOS/Linux/Windows (artefacts).
+Depuis la racine, `blood check`, `blood lint` et `blood test` couvrent le workspace. Construire le CLI avec `blood build --release`. Le script `scripts/build_wasm.sh` construit l’entrée WASI dans `dist/`.
+
+Pour le GPU, copier les bibliothèques téléchargées dans `desktop/vendor/`, par exemple sur macOS arm64 après `./realtime/scripts/fetch_wgpu.sh` avec `mkdir -p desktop/vendor && cp -R realtime/vendor/wgpu-macos-aarch64 desktop/vendor/`.
+
+## Géométrie et rendu
+
+Les opérations `cut`, `union` et `intersect` découpent les surfaces de solides fermés, y compris non convexes. Le résultat est soudé et ses arêtes orientées sont contrôlées. Les cas que le moteur ne peut pas fermer produisent une erreur. Le prédicat d’orientation utilise un filtre numérique et des expansions flottantes en cas de cancellation. Les intersections restent construites en `f64` avec des tolérances. Les coordonnées sont limitées à ±10⁹ et le découpage refuse les faces dépassant 65 536 fragments. `merge` concatène les maillages sans effectuer d’union volumique.
+
+`validate` contrôle la topologie, le volume orienté et les intersections de triangles non adjacents. Le contrôle géométrique utilise des tolérances et ignore les paires partageant un sommet. Le STEP exporte une représentation facettée avec une seule enveloppe fermée. Les cavités nécessitant plusieurs enveloppes sont refusées. Le 3MF utilise le mètre comme unité. Les tests Python vérifient les fichiers produits, notamment les références STEP, le ZIP 3MF et les bornes GLB.
+
+Le renderer GPU utilise GGX, la couleur, la rugosité et la métallicité par objet via `Scene.add_material`. Une passe de profondeur directionnelle produit une carte d’ombres filtrée sur 3 × 3 échantillons. `Scene.add_checker` ajoute une texture procédurale. Un éclairage ambiant du ciel et du sol approxime l’éclairage indirect. La commande `viewtex "box(2,1,1)" texture.bmp` charge une image BMP en projection triplanaire avec mipmaps. Le calcul global de l’éclairage reste à intégrer.
 
 ## Licence
 

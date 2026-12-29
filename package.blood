@@ -2,35 +2,7 @@ Package {
     name: "sculta_blood"
     version: "0.1.0"
     entry: "sculta_blood.main"
-    ffi: Ffi {
-        symbols: [
-            "sculta_sdl_init_video", "sculta_sdl_quit",
-            "sculta_create_window", "sculta_destroy_window",
-            "sculta_create_renderer", "sculta_destroy_renderer",
-            "sculta_create_texture", "sculta_destroy_texture",
-            "sculta_update_texture", "sculta_render_clear", "sculta_render_texture", "sculta_render_present",
-            "sculta_poll_quit", "sculta_poll_input", "sculta_delay",
-            "sculta_wgpu_probe", "sculta_wgpu_backend_name",
-            "sculta_wgpu_init", "sculta_wgpu_init_obj", "sculta_wgpu_render_clear", "sculta_wgpu_render_frame", "sculta_wgpu_shutdown", "sculta_export_glb", "sculta_export_stl_bin", "sculta_export_3mf"
-        ]
-        macos: Link {
-            c_sources: ["shim.c", "wgpu_shim.c"]
-            c_flags: ["-I/opt/homebrew/include", "-Ivendor/wgpu-macos-aarch64/include"]
-            libs: ["SDL3", "wgpu_native"]
-            frameworks: ["Metal", "QuartzCore", "IOKit", "CoreFoundation", "Cocoa"]
-            ld_flags: ["-L/opt/homebrew/lib", "-Wl,-rpath,/opt/homebrew/lib", "-Lvendor/wgpu-macos-aarch64/lib"]
-        }
-        linux: Link {
-            c_sources: ["shim.c", "wgpu_shim.c"]
-            c_flags: ["-I/usr/include/SDL3", "-I/usr/local/include", "-Ivendor/wgpu-linux-x86_64/include"]
-            libs: ["SDL3", "wgpu_native"]
-            ld_flags: ["-L/usr/local/lib", "-Lvendor/wgpu-linux-x86_64/lib"]
-        }
-        windows: Link {
-            c_sources: ["shim.c", "wgpu_shim.c"]
-            c_flags: ["-Ivendor/wgpu-windows-x86_64-msvc/include"]
-            libs: ["SDL3", "wgpu_native"]
-            ld_flags: ["-Lvendor/wgpu-windows-x86_64-msvc/lib"]
-        }
-    }
+    deps: [
+        Dep { name: "sculta_desktop", source: .Path { path: "desktop" }, allow_ffi: true }
+    ]
 }
