@@ -16,3 +16,6 @@ realtime/vendor/
 .blood/
 vendor/
 wgpu-*.zip
+
+.tmp/
+dist/
