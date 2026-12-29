@@ -24,6 +24,50 @@ pub fn clamp_u8(v: f64) -> u8 {
     x.to_u64().to_u8()
 }
 
+fn srgb(v: f64) -> f64 {
+    let x = if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v }
+    // approx gamma
+    if x <= 0.0031308 { x * 12.92 } else { 1.055 * powf(x, 1.0/2.4) - 0.055 }
+}
+
+fn powf(base: f64, exp: f64) -> f64 {
+    // simple pow for positive base
+    if base <= 0.0 { return 0.0 }
+    expf(exp * lnf(base))
+}
+
+fn lnf(x: f64) -> f64 {
+    // ln via series around 1
+    let mut_y = (x - 1.0) / (x + 1.0)
+    let y2 = mut_y * mut_y
+    let t1 = mut_y
+    let t3 = mut_y * y2 / 3.0
+    let t5 = mut_y * y2 * y2 / 5.0
+    let t7 = mut_y * y2 * y2 * y2 / 7.0
+    2.0 * (t1 + t3 + t5 + t7)
+}
+
+fn expf(x: f64) -> f64 {
+    // clamp
+    let v = if x < -20.0 { -20.0 } else if x > 20.0 { 20.0 } else { x }
+    let t1 = v
+    let t2 = v*v/2.0
+    let t3 = v*v*v/6.0
+    let t4 = v*v*v*v/24.0
+    let t5 = v*v*v*v*v/120.0
+    let t6 = v*v*v*v*v*v/720.0
+    1.0 + t1 + t2 + t3 + t4 + t5 + t6
+}
+
+fn bg_color(px: f64, py: f64) -> (u8, u8, u8) {
+    let t = (py + 1.0) * 0.5
+    let tt = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
+    let r = 28.0 + (18.0 * (1.0 - tt))
+    let g = 30.0 + (20.0 * (1.0 - tt))
+    let b = 36.0 + (28.0 * (1.0 - tt))
+    (clamp_u8(r), clamp_u8(g), clamp_u8(b))
+}
+
 pub fn render_rgba(m: sculta_blood.mesh.Mesh, width: u64, height: u64, cam: Camera) -> Vec<u8> {
     let w = if width < 1 { 1 } else { width }
     let h = if height < 1 { 1 } else { height }
@@ -245,9 +289,10 @@ pub fn render_scene_rgba(scene: sculta_blood.scene.Scene, width: u64, height: u6
             let px = (2.0 * ((x.to_f64() + 0.5) / wf) - 1.0) * aspect * scale
             let py = (1.0 - 2.0 * ((y.to_f64() + 0.5) / hf)) * scale
             let best_z = 1000000000.0
-            let best_r: u8 = 24
-            let best_g: u8 = 26
-            let best_b: u8 = 30
+            let bg = bg_color(px, py)
+            let best_r: u8 = bg.0
+            let best_g: u8 = bg.1
+            let best_b: u8 = bg.2
             let hit = loop (ii: u64 = 0, bz: f64 = best_z, br: u8 = best_r, bg: u8 = best_g, bb: u8 = best_b) {
                 if ii >= item_count { break (bz, br, bg, bb) }
                 let it = scene.items.get_cloned(ii)
@@ -284,15 +329,19 @@ pub fn render_scene_rgba(scene: sculta_blood.scene.Scene, width: u64, height: u6
                                 let nrm = e1.cross(e2).norm()
                                 let ndotl = nrm.dot(light)
                                 let diff = if ndotl < 0.0 { 0.0 - ndotl * 0.6 } else { ndotl }
-                                let shade = 0.22 + 0.78 * diff
+                                let shade = 0.18 + 0.72 * diff
                                 let view_dir = cam.eye.sub(p0).norm()
                                 let halfv = light.add(view_dir).norm()
                                 let spec = nrm.dot(halfv)
                                 let spec2 = if spec < 0.0 { 0.0 } else { spec }
-                                let spec3 = spec2 * spec2 * spec2 * spec2 * spec2 * spec2
-                                let rr = clamp_u8(item.r.to_f64() * shade + 35.0 * spec3)
-                                let gg = clamp_u8(item.g.to_f64() * shade + 35.0 * spec3)
-                                let bbb = clamp_u8(item.b.to_f64() * shade + 33.0 * spec3)
+                                let spec4 = spec2 * spec2 * spec2 * spec2
+                                let spec8 = spec4 * spec4
+                                let fres = 1.0 - (if nrm.dot(view_dir) < 0.0 { 0.0 - nrm.dot(view_dir) } else { nrm.dot(view_dir) })
+                                let fres2 = fres * fres * fres
+                                let rim = fres2 * 0.12
+                                let rr = clamp_u8(srgb((item.r.to_f64() / 255.0) * (shade + rim) + 0.18 * spec8) * 255.0)
+                                let gg = clamp_u8(srgb((item.g.to_f64() / 255.0) * (shade + rim) + 0.18 * spec8) * 255.0)
+                                let bbb = clamp_u8(srgb((item.b.to_f64() / 255.0) * (shade + rim) + 0.16 * spec8) * 255.0)
                                 continue(ti + 1, z, rr, gg, bbb)
                             }
                             continue(ti + 1, cz, cr, cg, cb)
