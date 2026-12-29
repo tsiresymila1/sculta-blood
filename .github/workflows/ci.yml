@@ -73,6 +73,22 @@ jobs:
           name: sculta-blood-linux-x86_64
           path: sculta_blood
 
+  wasm-core:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          curl -fsSL -o /tmp/blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz
+          mkdir -p /tmp/blood && tar -xzf /tmp/blood.tar.gz -C /tmp/blood
+      - name: Build WASM core
+        run: PATH=/tmp/blood:$PATH bash scripts/build_wasm.sh
+      - name: Upload wasm
+        uses: actions/upload-artifact@v4
+        with:
+          name: sculta-blood-wasm
+          path: dist/sculta_blood.wasm
+
   windows:
     runs-on: windows-latest
     steps:
