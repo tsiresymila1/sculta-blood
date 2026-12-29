@@ -1,0 +1,104 @@
+namespace sculta_blood.gpu
+
+extern service Sdl {
+    fn init_video() -> i32 = "sculta_sdl_init_video"
+    fn quit() = "sculta_sdl_quit"
+    fn create_window(title: std.ffi.CStr, w: i32, h: i32) -> u64 = "sculta_create_window"
+    fn destroy_window(win: u64) = "sculta_destroy_window"
+    fn poll_quit() -> i32 = "sculta_poll_quit"
+    fn poll_input() -> i32 = "sculta_poll_input"
+    fn delay(ms: u32) = "sculta_delay"
+    fn wgpu_probe() -> u32 = "sculta_wgpu_probe"
+    fn wgpu_init(win: u64, width: u32, height: u32, vertices: [f32]) -> u64 = "sculta_wgpu_init"
+    fn wgpu_init_obj(win: u64, width: u32, height: u32, path: [u8]) -> u64 = "sculta_wgpu_init_obj"
+    fn wgpu_render_frame(ctx: u64, angle: f32) -> i32 = "sculta_wgpu_render_frame"
+    fn wgpu_shutdown(ctx: u64) = "sculta_wgpu_shutdown"
+}
+
+fn push_v(mut out: Vec<f32>, px: f32, py: f32, pz: f32, nx: f32, ny: f32, nz: f32) {
+    out.push(px); out.push(py); out.push(pz); out.push(nx); out.push(ny); out.push(nz)
+}
+
+pub fn mesh_to_vertices(m: sculta_blood.mesh.Mesh) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let tn = m.triangle_count()
+    loop (t: u64 = 0) {
+        if t >= tn { break }
+        let i0 = m.indices.get(t * 3) catch { NotFound {} => 0 }
+        let i1 = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
+        let i2 = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+        let p0 = m.positions.get(i0) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let p1 = m.positions.get(i1) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let p2 = m.positions.get(i2) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let e1 = p1.sub(p0)
+        let e2 = p2.sub(p0)
+        let n = e1.cross(e2).norm()
+        push_v(mut out, p0.x.to_f32(), p0.y.to_f32(), p0.z.to_f32(), n.x.to_f32(), n.y.to_f32(), n.z.to_f32())
+        push_v(mut out, p1.x.to_f32(), p1.y.to_f32(), p1.z.to_f32(), n.x.to_f32(), n.y.to_f32(), n.z.to_f32())
+        push_v(mut out, p2.x.to_f32(), p2.y.to_f32(), p2.z.to_f32(), n.x.to_f32(), n.y.to_f32(), n.z.to_f32())
+        continue(t + 1)
+    }
+    out
+}
+
+pub fn view_mesh(m: sculta_blood.mesh.Mesh) -> u8 needs { Sdl, std.sys.Stdio } fails { std.sys.IoError } {
+        let wgpu_ok = Sdl.wgpu_probe()
+        let msg = ""
+        msg.push("wgpu-native probe: ")
+        if wgpu_ok == 1 { msg.push("ok\n") } else { msg.push("failed\n") }
+        std.sys.Stdio.write_out(msg)?
+        let ok = Sdl.init_video()
+        if ok != 0 { return 1 }
+        let win = Sdl.create_window(c"sculta-blood", 960, 720)
+        if win == 0 { Sdl.quit(); return 1 }
+        let verts = mesh_to_vertices(m)
+        let ctx = Sdl.wgpu_init(win, 960, 720, verts.view_of())
+        if ctx == 0 {
+            std.sys.Stdio.write_out("wgpu surface unavailable\n")?
+            Sdl.destroy_window(win); Sdl.quit(); return 1
+        }
+        std.sys.Stdio.write_out("realtime: GPU mesh pipeline (arrows rotate, space pause, esc quit)\n")?
+        loop (f: u64 = 0, a: f64 = 0.0, ua: f64 = 0.0, spinning: bool = true) {
+            let inp = Sdl.poll_input()
+            if inp & 1 != 0 { break }
+            let ua2 = if inp & 2 != 0 { ua - 0.05 } else if inp & 4 != 0 { ua + 0.05 } else { ua }
+            let sp2 = if inp & 32 != 0 { false } else { spinning }
+            let a2 = if sp2 { a + 0.03 } else { a }
+            let _ = Sdl.wgpu_render_frame(ctx, (a2 + ua2).to_f32())
+            Sdl.delay(16)
+            continue(f + 1, a2, ua2, sp2)
+        }
+        Sdl.wgpu_shutdown(ctx)
+        Sdl.destroy_window(win)
+        Sdl.quit()
+        0
+}
+
+pub fn view_obj(path: str) -> u8 needs { Sdl, std.sys.Stdio } fails { std.sys.IoError } {
+        let _ = Sdl.wgpu_probe()
+        let ok = Sdl.init_video()
+        if ok != 0 { return 1 }
+        let win = Sdl.create_window(c"sculta-blood", 960, 720)
+        if win == 0 { Sdl.quit(); return 1 }
+        let bytes = std.bytes.of_str(path)
+        let ctx = Sdl.wgpu_init_obj(win, 960, 720, bytes.view_of())
+        if ctx == 0 {
+            std.sys.Stdio.write_out("wgpu surface unavailable\n")?
+            Sdl.destroy_window(win); Sdl.quit(); return 1
+        }
+        std.sys.Stdio.write_out("realtime: GPU mesh pipeline (obj)\n")?
+        loop (f: u64 = 0, a: f64 = 0.0, ua: f64 = 0.0, spinning: bool = true) {
+            let inp = Sdl.poll_input()
+            if inp & 1 != 0 { break }
+            let ua2 = if inp & 2 != 0 { ua - 0.05 } else if inp & 4 != 0 { ua + 0.05 } else { ua }
+            let sp2 = if inp & 32 != 0 { false } else { spinning }
+            let a2 = if sp2 { a + 0.03 } else { a }
+            let _ = Sdl.wgpu_render_frame(ctx, (a2 + ua2).to_f32())
+            Sdl.delay(16)
+            continue(f + 1, a2, ua2, sp2)
+        }
+        Sdl.wgpu_shutdown(ctx)
+        Sdl.destroy_window(win)
+        Sdl.quit()
+        0
+}

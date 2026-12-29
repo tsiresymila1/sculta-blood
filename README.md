@@ -16,13 +16,10 @@ Moteur 3D paramétrique (style [Sculta](https://sculta3d.com)) écrit en [Blood]
 ## Structure
 
 ```text
-src/                # cœur pur Blood (math/mesh/geom/export/pipe/scene/render)
-main.blood          # CLI
-realtime/           # spike temps réel SDL3 + wgpu-native (FFI C shim)
-  main.blood        # boucle temps réel (GPU mesh + fallback logiciel)
-  shim.c            # SDL3 window/input/texture
-  wgpu_shim.c       # wgpu-native surface + pipeline + draw
-  scripts/fetch_wgpu.sh
+src/                # cœur pur Blood (math/mesh/geom/export/pipe/scene/render/gpu)
+main.blood          # CLI unique
+shim.c / wgpu_shim.c # FFI SDL3 + wgpu-native
+realtime/scripts/fetch_wgpu.sh
 .github/workflows/ci.yml
 ```
 

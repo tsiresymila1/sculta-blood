@@ -7,30 +7,8 @@ on:
   workflow_dispatch:
 
 jobs:
-  core-macos:
+  macos:
     runs-on: macos-14
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Blood
-        run: |
-          curl -fsSL -o /tmp/blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-macos-arm64.tar.gz
-          mkdir -p /tmp/blood && tar -xzf /tmp/blood.tar.gz -C /tmp/blood
-      - name: Check / Lint / Test / Build
-        run: |
-          /tmp/blood/blood --version
-          /tmp/blood/blood check
-          /tmp/blood/blood lint
-          /tmp/blood/blood test
-          /tmp/blood/blood build
-      - name: Upload core binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: sculta-blood-macos-arm64
-          path: sculta_blood
-
-  realtime-macos:
-    runs-on: macos-14
-    needs: core-macos
     steps:
       - uses: actions/checkout@v4
       - name: Install Blood
@@ -40,16 +18,21 @@ jobs:
       - name: Install SDL3
         run: brew install sdl3
       - name: Fetch wgpu-native
-        run: ./realtime/scripts/fetch_wgpu.sh
-      - name: Build realtime
-        run: cd realtime && /tmp/blood/blood build --release
-      - name: Upload realtime binary
+        run: ./realtime/scripts/fetch_wgpu.sh && mkdir -p vendor && cp -R realtime/vendor/wgpu-macos-aarch64 vendor/
+      - name: Check / Lint / Test / Build
+        run: |
+          /tmp/blood/blood --version
+          /tmp/blood/blood check
+          /tmp/blood/blood lint
+          /tmp/blood/blood test
+          /tmp/blood/blood build --release
+      - name: Upload binary
         uses: actions/upload-artifact@v4
         with:
-          name: sculta-realtime-macos-arm64
-          path: realtime/sculta_realtime
+          name: sculta-blood-macos-arm64
+          path: sculta_blood
 
-  core-linux:
+  linux:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -57,38 +40,23 @@ jobs:
         run: |
           curl -fsSL -o /tmp/blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz
           mkdir -p /tmp/blood && tar -xzf /tmp/blood.tar.gz -C /tmp/blood
+      - name: Install deps
+        run: sudo apt-get update && sudo apt-get install -y clang libsdl3-dev || sudo apt-get install -y clang
+      - name: Fetch wgpu-native
+        run: ./realtime/scripts/fetch_wgpu.sh
       - name: Check / Test / Build
         run: |
           /tmp/blood/blood --version
           /tmp/blood/blood check
           /tmp/blood/blood test
-          /tmp/blood/blood build
-      - name: Upload core binary
+          /tmp/blood/blood build --release
+      - name: Upload binary
         uses: actions/upload-artifact@v4
         with:
           name: sculta-blood-linux-x86_64
           path: sculta_blood
 
-  realtime-linux:
-    runs-on: ubuntu-24.04
-    needs: core-linux
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Blood
-        run: |
-          curl -fsSL -o /tmp/blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz
-          mkdir -p /tmp/blood && tar -xzf /tmp/blood.tar.gz -C /tmp/blood
-      - name: Install SDL3 deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang libsdl2-dev || true
-      - name: Fetch wgpu-native
-        run: ./realtime/scripts/fetch_wgpu.sh
-      - name: Build realtime (best effort)
-        continue-on-error: true
-        run: cd realtime && /tmp/blood/blood build --release
-
-  core-windows:
+  windows:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -97,11 +65,13 @@ jobs:
         run: |
           Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-windows-x86_64.zip" -OutFile "$env:TEMP\blood.zip"
           Expand-Archive -Path "$env:TEMP\blood.zip" -DestinationPath "$env:TEMP\blood"
+      - name: Fetch wgpu-native
+        shell: bash
+        run: ./realtime/scripts/fetch_wgpu.sh
       - name: Check / Test / Build
         shell: pwsh
         continue-on-error: true
         run: |
-          & "$env:TEMP\blood\blood.exe" --version
           & "$env:TEMP\blood\blood.exe" check
           & "$env:TEMP\blood\blood.exe" test
           & "$env:TEMP\blood\blood.exe" build

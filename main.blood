@@ -1,7 +1,7 @@
 namespace sculta_blood
 
 pub fn greet() -> str {
-    "sculta-blood: parametric 3D geometry engine (Blood)\n"
+    "sculta-blood - parametric 3D engine (Blood)\n\nCommands:\n  demo                         Run demo\n  eval <expr>                  Evaluate expression (summary)\n  inspect <expr>               Inspect bounds/size/counts\n  obj <expr>                   Export OBJ to stdout\n  stl <expr>                   Export STL to stdout\n  export <expr> <file.obj>     Export OBJ to file\n  render <expr> [file.ppm]     Render software PPM image\n  view <expr|file.obj>         Realtime GPU view (SDL3+wgpu)\n  scene                        Scene demo\n  info                         Engine info\n  help                         Show help\n\nExpr: box(w,h,d) | cyl(r,h[,segs]) | sphere(r[,segs,rings]) | move(x,y,z) | scale(s) | rotatex/y/z(deg) | merge(<expr>) | cut(<expr>)\n"
 }
 
 pub fn demo_expr() -> str {
@@ -52,6 +52,27 @@ pub fn eval_to_stl(name: str, expr: str) -> str fails { std.Malformed } {
 pub fn eval_to_ppm(expr: str, width: u64, height: u64) -> str fails { std.Malformed } {
     let m = sculta_blood.pipe.eval(expr)?
     sculta_blood.render.render_ppm(m, width, height, sculta_blood.render.Camera.default())
+}
+
+pub fn inspect_expr(expr: str) -> str fails { std.Malformed } {
+    let m = sculta_blood.pipe.eval(expr)?
+    let b = m.bounds()
+    let size = b.size()
+    let out = ""
+    out.push("expr: ")
+    out.push(expr)
+    out.push("\nvertices: ")
+    std.text.push_u64(mut out, m.vertex_count())
+    out.push("\ntriangles: ")
+    std.text.push_u64(mut out, m.triangle_count())
+    out.push("\nbounds.min: ")
+    out.push(sculta_blood.export.fmt_f64(b.min.x)); out.push(" "); out.push(sculta_blood.export.fmt_f64(b.min.y)); out.push(" "); out.push(sculta_blood.export.fmt_f64(b.min.z))
+    out.push("\nbounds.max: ")
+    out.push(sculta_blood.export.fmt_f64(b.max.x)); out.push(" "); out.push(sculta_blood.export.fmt_f64(b.max.y)); out.push(" "); out.push(sculta_blood.export.fmt_f64(b.max.z))
+    out.push("\nsize: ")
+    out.push(sculta_blood.export.fmt_f64(size.x)); out.push(" "); out.push(sculta_blood.export.fmt_f64(size.y)); out.push(" "); out.push(sculta_blood.export.fmt_f64(size.z))
+    out.push("\n")
+    out
 }
 
 pub fn scene_demo() -> str {
@@ -125,6 +146,11 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
             let summary = eval_summary(expr)?
             std.sys.Stdio.write_out(summary)?
             return 0
+        } else if cmd == "inspect" {
+            let expr = if n > 1 { args.get(1) catch { NotFound {} => demo_expr() } } else { demo_expr() }
+            let out = inspect_expr(expr)?
+            std.sys.Stdio.write_out(out)?
+            return 0
         } else if cmd == "obj" {
             let expr = if n > 1 { args.get(1) catch { NotFound {} => demo_expr() } } else { demo_expr() }
             let obj = eval_to_obj(expr)?
@@ -163,6 +189,20 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
         } else if cmd == "info" {
             std.sys.Stdio.write_out(engine_info())?
             return 0
+        } else if cmd == "help" || cmd == "--help" || cmd == "-h" {
+            std.sys.Stdio.write_out(greet())?
+            return 0
+        } else if cmd == "view" {
+            let expr = if n > 1 { args.get(1) catch { NotFound {} => demo_expr() } } else { demo_expr() }
+            // if arg looks like a file path, load OBJ; else eval expression
+            provide { sculta_blood.gpu.Sdl } {
+                if expr.ends_with(".obj") {
+                    return sculta_blood.gpu.view_obj(expr)?
+                } else {
+                    let m = sculta_blood.pipe.eval(expr)?
+                    return sculta_blood.gpu.view_mesh(m)?
+                }
+            }
         } else {
             // treat arg as expression
             let summary = eval_summary(cmd)?

@@ -14,3 +14,5 @@ realtime/vendor/
 
 # blood local
 .blood/
+vendor/
+wgpu-*.zip
