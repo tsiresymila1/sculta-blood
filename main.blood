@@ -90,27 +90,48 @@ pub fn inspect_expr(expr: str) -> str fails { std.Malformed } {
 
 pub fn tea_scene() -> sculta_blood.scene.Scene {
     let s = sculta_blood.scene.Scene.empty()
-    // saucer (white ceramic)
-    let saucer = sculta_blood.geom.cyl_mesh(2.0, 0.12, 48)
-    let s2 = s.add_colored("saucer", saucer, 240u8, 240u8, 236u8)
-    // cup body
-    let cup = sculta_blood.geom.cyl_mesh(1.2, 1.6, 48)
-    let cup2 = cup.translate(sculta_blood.math.Vec3.new(0.0, 0.0, 0.2))
-    let s3 = s2.add_colored("cup", cup2, 245u8, 245u8, 242u8)
-    // tea surface
-    let tea = sculta_blood.geom.cyl_mesh(1.02, 0.10, 48)
-    let tea2 = tea.translate(sculta_blood.math.Vec3.new(0.0, 0.0, 0.85))
-    let s4 = s3.add_colored("tea", tea2, 120u8, 62u8, 28u8)
-    // handle
-    let h1 = sculta_blood.geom.box_mesh(0.18, 0.5, 1.1)
-    let h1b = h1.translate(sculta_blood.math.Vec3.new(1.35, 0.0, 0.25))
-    let s5 = s4.add_colored("handle", h1b, 245u8, 245u8, 242u8)
-    let h2 = sculta_blood.geom.box_mesh(0.18, 0.5, 0.2)
-    let h2b = h2.translate(sculta_blood.math.Vec3.new(1.15, 0.0, 0.75))
-    let s6 = s5.add_colored("handle2", h2b, 245u8, 245u8, 242u8)
-    let h3 = sculta_blood.geom.box_mesh(0.18, 0.5, 0.2)
-    let h3b = h3.translate(sculta_blood.math.Vec3.new(1.15, 0.0, -0.25))
-    s6.add_colored("handle3", h3b, 245u8, 245u8, 242u8)
+    // saucer
+    let saucer = sculta_blood.geom.cyl_mesh(2.1, 0.10, 64)
+    let saucer2 = saucer.translate(sculta_blood.math.Vec3.new(0.0, 0.0, -0.82))
+    let s2 = s.add_colored("saucer", saucer2, 242u8, 242u8, 238u8)
+    let saucer_in = sculta_blood.geom.cyl_mesh(1.5, 0.04, 64)
+    let saucer_in2 = saucer_in.translate(sculta_blood.math.Vec3.new(0.0, 0.0, -0.76))
+    let s3 = s2.add_colored("saucer_inner", saucer_in2, 232u8, 232u8, 228u8)
+
+    // cup outer
+    let cup = sculta_blood.geom.cyl_mesh(1.15, 1.7, 64)
+    let cup2 = cup.translate(sculta_blood.math.Vec3.new(0.0, 0.0, 0.15))
+    let s4 = s3.add_colored("cup", cup2, 248u8, 248u8, 244u8)
+    // inner wall hint (darker)
+    let inner = sculta_blood.geom.cyl_mesh(1.0, 1.55, 64)
+    let inner2 = inner.translate(sculta_blood.math.Vec3.new(0.0, 0.0, 0.28))
+    let s5 = s4.add_colored("cup_inner", inner2, 225u8, 225u8, 220u8)
+    // tea
+    let tea = sculta_blood.geom.cyl_mesh(0.98, 0.12, 64)
+    let tea2 = tea.translate(sculta_blood.math.Vec3.new(0.0, 0.0, 0.92))
+    let s6 = s5.add_colored("tea", tea2, 126u8, 66u8, 30u8)
+
+    // handle (rounded by segments)
+    let h1 = sculta_blood.geom.box_mesh(0.16, 0.45, 1.0)
+    let h1b = h1.translate(sculta_blood.math.Vec3.new(1.28, 0.0, 0.18))
+    let s7 = s6.add_colored("handle", h1b, 246u8, 246u8, 242u8)
+    let h2 = sculta_blood.geom.box_mesh(0.16, 0.45, 0.18)
+    let h2b = h2.translate(sculta_blood.math.Vec3.new(1.10, 0.0, 0.68))
+    let s8 = s7.add_colored("handle_top", h2b, 246u8, 246u8, 242u8)
+    let h3 = sculta_blood.geom.box_mesh(0.16, 0.45, 0.18)
+    let h3b = h3.translate(sculta_blood.math.Vec3.new(1.10, 0.0, -0.32))
+    let s9 = s8.add_colored("handle_bottom", h3b, 246u8, 246u8, 242u8)
+
+    // steam puffs
+    let p1 = sculta_blood.geom.sphere_mesh(0.18, 12, 8)
+    let p1b = p1.translate(sculta_blood.math.Vec3.new(-0.1, 0.0, 1.35))
+    let s10 = s9.add_colored("steam1", p1b, 220u8, 220u8, 225u8)
+    let p2 = sculta_blood.geom.sphere_mesh(0.14, 12, 8)
+    let p2b = p2.translate(sculta_blood.math.Vec3.new(0.15, -0.05, 1.65))
+    let s11 = s10.add_colored("steam2", p2b, 225u8, 225u8, 230u8)
+    let p3 = sculta_blood.geom.sphere_mesh(0.10, 12, 8)
+    let p3b = p3.translate(sculta_blood.math.Vec3.new(-0.05, 0.05, 1.9))
+    s11.add_colored("steam3", p3b, 230u8, 230u8, 235u8)
 }
 
 pub fn scene_demo() -> str {
