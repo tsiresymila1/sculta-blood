@@ -139,8 +139,9 @@ pub fn apply_op(move m: sculta_blood.mesh.Mesh, c: Call) -> sculta_blood.mesh.Me
         return m.merge(move other)
     } else if c.name == "cut" || c.name == "difference" {
         let cutter = eval(c.raw)?
+        let planes = sculta_blood.bsp.mesh_planes(cutter)
         let bb = cutter.bounds()
-        return cut_by_aabb(move m, bb)
+        return cut_by_convex_planes(move m, planes, bb)
     } else if c.name == "cut_box" {
         let cx = arg(c.args,0,0.0); let cy = arg(c.args,1,0.0); let cz = arg(c.args,2,0.0)
         let sx = arg(c.args,3,1.0); let sy = arg(c.args,4,1.0); let sz = arg(c.args,5,1.0)
@@ -206,6 +207,31 @@ pub fn cut_by_sphere(move m: sculta_blood.mesh.Mesh, center: sculta_blood.math.V
         let c = sculta_blood.math.Vec3.new((p0.x+p1.x+p2.x)/3.0, (p0.y+p1.y+p2.y)/3.0, (p0.z+p1.z+p2.z)/3.0)
         let d = c.sub(center).len()
         if d > radius {
+            mut_idx.push(i0); mut_idx.push(i1); mut_idx.push(i2)
+        }
+        continue(t + 1)
+    }
+    sculta_blood.mesh.Mesh { positions, indices: mut_idx }
+}
+
+pub fn cut_by_convex_planes(move m: sculta_blood.mesh.Mesh, planes: Vec<sculta_blood.bsp.Plane>, bb: sculta_blood.math.Aabb) -> sculta_blood.mesh.Mesh {
+    let positions = m.positions
+    let indices = m.indices
+    let tn = indices.len() / 3
+    let mut_idx: Vec<u64> = []
+    loop (t: u64 = 0) {
+        if t >= tn { break }
+        let i0 = indices.get(t * 3) catch { NotFound {} => 0 }
+        let i1 = indices.get(t * 3 + 1) catch { NotFound {} => 0 }
+        let i2 = indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+        let p0 = positions.get(i0) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let p1 = positions.get(i1) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let p2 = positions.get(i2) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let c = sculta_blood.math.Vec3.new((p0.x+p1.x+p2.x)/3.0, (p0.y+p1.y+p2.y)/3.0, (p0.z+p1.z+p2.z)/3.0)
+        let inside_planes = if planes.len() > 0 { sculta_blood.bsp.point_inside_convex(planes, c) } else { false }
+        let inside_box = c.x >= bb.min.x && c.x <= bb.max.x && c.y >= bb.min.y && c.y <= bb.max.y && c.z >= bb.min.z && c.z <= bb.max.z
+        let inside = inside_planes || inside_box
+        if !inside {
             mut_idx.push(i0); mut_idx.push(i1); mut_idx.push(i2)
         }
         continue(t + 1)
