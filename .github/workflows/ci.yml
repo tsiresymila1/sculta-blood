@@ -18,7 +18,13 @@ jobs:
       - name: Install SDL3
         run: brew install sdl3
       - name: Fetch wgpu-native
-        run: ./realtime/scripts/fetch_wgpu.sh && mkdir -p desktop/vendor && cp -R realtime/vendor/wgpu-macos-aarch64 desktop/vendor/
+        run: |
+          ./realtime/scripts/fetch_wgpu.sh
+          mkdir -p desktop/vendor && cp -R realtime/vendor/wgpu-macos-aarch64 desktop/vendor/
+          find realtime/vendor/wgpu-macos-aarch64 -name '*wgpu_native*' -type f -exec ls -la {} \;
+          find realtime/vendor/wgpu-macos-aarch64 -name 'libwgpu_native.dylib' -type f -exec cp {} /opt/homebrew/lib/ \; 2>/dev/null || true
+          find realtime/vendor/wgpu-macos-aarch64 -name 'libwgpu_native.dylib' -type f -exec cp {} /usr/local/lib/ \; 2>/dev/null || true
+          echo "wgpu libs:" && ls -la desktop/vendor/wgpu-macos-aarch64/lib/ || true
       - name: Check / Lint / Test / Build
         env:
           DYLD_LIBRARY_PATH: ${{ github.workspace }}/desktop/vendor/wgpu-macos-aarch64/lib:${{ github.workspace }}/realtime/vendor/wgpu-macos-aarch64/lib:/opt/homebrew/lib
