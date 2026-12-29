@@ -22,7 +22,7 @@ Package {
         }
         linux: Link {
             c_sources: ["shim.c", "wgpu_shim.c"]
-            c_flags: ["-I/usr/include/SDL3", "-Ivendor/wgpu-linux-x86_64/include"]
+            c_flags: ["-I/usr/include/SDL3", "-I/usr/local/include", "-Ivendor/wgpu-linux-x86_64/include"]
             libs: ["SDL3", "wgpu_native"]
             ld_flags: ["-Lvendor/wgpu-linux-x86_64/lib"]
         }

@@ -43,7 +43,14 @@ jobs:
       - name: Install deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang libsdl3-dev
+          sudo apt-get install -y clang cmake ninja-build libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxinerama-dev libwayland-dev libxkbcommon-dev
+      - name: Install SDL3
+        run: |
+          curl -L -o /tmp/sdl3.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-3.2.8/SDL3-3.2.8.tar.gz
+          tar -xzf /tmp/sdl3.tar.gz -C /tmp
+          cmake -S /tmp/SDL3-3.2.8 -B /tmp/sdl3build -G Ninja -DCMAKE_INSTALL_PREFIX=/usr/local
+          cmake --build /tmp/sdl3build --config Release -j2
+          sudo cmake --install /tmp/sdl3build
       - name: Fetch wgpu-native
         run: ./realtime/scripts/fetch_wgpu.sh && mkdir -p vendor && cp -R realtime/vendor/wgpu-linux-x86_64 vendor/
       - name: Check / Test / Build
