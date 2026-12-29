@@ -138,14 +138,44 @@ pub fn apply_op(move m: sculta_blood.mesh.Mesh, c: Call) -> sculta_blood.mesh.Me
         let other = eval(c.raw)?
         return m.merge(move other)
     } else if c.name == "cut" || c.name == "difference" {
-        // Naive AABB cut: removes triangles whose centroid falls inside cutter AABB.
         let cutter = eval(c.raw)?
         let bb = cutter.bounds()
         return cut_by_aabb(move m, bb)
+    } else if c.name == "cut_box" {
+        let cx = arg(c.args,0,0.0); let cy = arg(c.args,1,0.0); let cz = arg(c.args,2,0.0)
+        let sx = arg(c.args,3,1.0); let sy = arg(c.args,4,1.0); let sz = arg(c.args,5,1.0)
+        let bb = sculta_blood.math.Aabb.from_points(sculta_blood.math.Vec3.new(cx-sx/2.0,cy-sy/2.0,cz-sz/2.0), sculta_blood.math.Vec3.new(cx+sx/2.0,cy+sy/2.0,cz+sz/2.0))
+        return cut_by_aabb(move m, bb)
+    } else if c.name == "cut_sphere" {
+        let cx = arg(c.args,0,0.0); let cy = arg(c.args,1,0.0); let cz = arg(c.args,2,0.0); let r = arg(c.args,3,0.5)
+        return cut_by_sphere(move m, sculta_blood.math.Vec3.new(cx,cy,cz), r)
     } else {
         // unknown op -> no-op
         return m
     }
+}
+
+pub fn cut_by_sphere(move m: sculta_blood.mesh.Mesh, center: sculta_blood.math.Vec3, radius: f64) -> sculta_blood.mesh.Mesh {
+    let positions = m.positions
+    let indices = m.indices
+    let tn = indices.len() / 3
+    let mut_idx: Vec<u64> = []
+    loop (t: u64 = 0) {
+        if t >= tn { break }
+        let i0 = indices.get(t * 3) catch { NotFound {} => 0 }
+        let i1 = indices.get(t * 3 + 1) catch { NotFound {} => 0 }
+        let i2 = indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+        let p0 = positions.get(i0) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let p1 = positions.get(i1) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let p2 = positions.get(i2) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let c = sculta_blood.math.Vec3.new((p0.x+p1.x+p2.x)/3.0, (p0.y+p1.y+p2.y)/3.0, (p0.z+p1.z+p2.z)/3.0)
+        let d = c.sub(center).len()
+        if d > radius {
+            mut_idx.push(i0); mut_idx.push(i1); mut_idx.push(i2)
+        }
+        continue(t + 1)
+    }
+    sculta_blood.mesh.Mesh { positions, indices: mut_idx }
 }
 
 pub fn cut_by_aabb(move m: sculta_blood.mesh.Mesh, bb: sculta_blood.math.Aabb) -> sculta_blood.mesh.Mesh {
