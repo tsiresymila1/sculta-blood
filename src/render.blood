@@ -357,10 +357,15 @@ pub fn render_scene_rgba(scene: sculta_blood.scene.Scene, width: u64, height: u6
                             let z = c0z * bw0 + c1z * bw1 + c2z * bw2
                             if z < cz {
                                 let e1 = p1.sub(p0); let e2 = p2.sub(p0)
-                                let nrm = e1.cross(e2).norm()
+                                let fnrm = e1.cross(e2).norm()
+                                let n0 = p0.norm()
+                                let n1 = p1.norm()
+                                let n2 = p2.norm()
+                                let smooth = n0.scale(bw0).add(n1.scale(bw1)).add(n2.scale(bw2)).norm()
+                                let nrm = if smooth.len() > 0.001 { smooth } else { fnrm }
                                 let ndotl = nrm.dot(light)
-                                let diff = if ndotl < 0.0 { 0.0 - ndotl * 0.6 } else { ndotl }
-                                let shade = 0.18 + 0.72 * diff
+                                let diff = if ndotl < 0.0 { 0.0 - ndotl * 0.55 } else { ndotl }
+                                let shade = 0.16 + 0.74 * diff
                                 let view_dir = cam.eye.sub(p0).norm()
                                 let halfv = light.add(view_dir).norm()
                                 let spec = nrm.dot(halfv)
