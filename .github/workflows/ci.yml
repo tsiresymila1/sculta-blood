@@ -20,6 +20,8 @@ jobs:
       - name: Fetch wgpu-native
         run: ./realtime/scripts/fetch_wgpu.sh && mkdir -p desktop/vendor && cp -R realtime/vendor/wgpu-macos-aarch64 desktop/vendor/
       - name: Check / Lint / Test / Build
+        env:
+          DYLD_LIBRARY_PATH: ${{ github.workspace }}/desktop/vendor/wgpu-macos-aarch64/lib:${{ github.workspace }}/realtime/vendor/wgpu-macos-aarch64/lib:/opt/homebrew/lib
         run: |
           /tmp/blood/blood --version
           /tmp/blood/blood check
@@ -27,6 +29,8 @@ jobs:
           /tmp/blood/blood test
           /tmp/blood/blood build --release
       - name: Test exported files
+        env:
+          DYLD_LIBRARY_PATH: ${{ github.workspace }}/desktop/vendor/wgpu-macos-aarch64/lib:${{ github.workspace }}/realtime/vendor/wgpu-macos-aarch64/lib:/opt/homebrew/lib
         run: python3 scripts/test_exports.py ./sculta_blood
       - name: Upload binary
         uses: actions/upload-artifact@v4
