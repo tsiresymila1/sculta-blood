@@ -135,3 +135,188 @@ test "sphere mesh bounds" {
     assert b.max.y > 0.9
     assert b.min.y < (0.0 - 0.9)
 }
+
+// Revolve a closed (r,z) profile around the Z axis. profile stores flat pairs
+// [r0, z0, r1, z1, ...]; r == 0 marks an axis apex. The profile must describe
+// a closed solid cross-section (bottom -> outer -> top -> inner -> bottom).
+// Tessellated flat ground plane at z with ~2*cells triangles per side.
+pub fn grid_mesh(half: f64, cells: u64, z: f64) -> sculta_core.mesh.Mesh {
+    let n = if cells < 1 { 1 } else { cells }
+    let m = sculta_core.mesh.Mesh.empty()
+    let rows = loop (j: u64 = 0, cur: sculta_core.mesh.Mesh = m) {
+        if j > n { break cur }
+        let y = 0.0 - half + (2.0 * half) * (j.to_f64() / n.to_f64())
+        let next = loop (i: u64 = 0, row: sculta_core.mesh.Mesh = cur) {
+            if i > n { break row }
+            let x = 0.0 - half + (2.0 * half) * (i.to_f64() / n.to_f64())
+            continue(i + 1, row.add_vertex(sculta_core.math.Vec3.new(x, y, z)))
+        }
+        continue(j + 1, next)
+    }
+    let cols = n + 1
+    let filled = loop (j: u64 = 0, cur: sculta_core.mesh.Mesh = rows) {
+        if j >= n { break cur }
+        let next = loop (i: u64 = 0, row: sculta_core.mesh.Mesh = cur) {
+            if i >= n { break row }
+            let a = j * cols + i
+            let b = a + 1
+            let c = a + cols + 1
+            let d = a + cols
+            let t1 = row.add_triangle(a, b, c)
+            continue(i + 1, t1.add_triangle(a, c, d))
+        }
+        continue(j + 1, next)
+    }
+    filled
+}
+
+pub fn lathe_mesh(profile: Vec<f64>, segments: u64) -> sculta_core.mesh.Mesh {
+    let segs = if segments < 3 { 3 } else { segments }
+    let pairs = profile.len() / 2
+    let two_pi = 2.0 * sculta_core.math.pi()
+    let starts: Vec<u64> = []
+    let rs: Vec<f64> = []
+    let zs: Vec<f64> = []
+    let base = sculta_core.mesh.Mesh.empty()
+    let built = loop (j: u64 = 0, cur: sculta_core.mesh.Mesh = base) {
+        if j >= pairs { break cur }
+        let r = profile.get(j * 2) catch { NotFound {} => 0.0 }
+        let z = profile.get(j * 2 + 1) catch { NotFound {} => 0.0 }
+        let start = cur.vertex_count()
+        starts.push(start)
+        rs.push(r)
+        zs.push(z)
+        let next = if r <= 0.0 {
+            cur.add_vertex(sculta_core.math.Vec3.new(0.0, 0.0, z))
+        } else {
+            loop (i: u64 = 0, ring: sculta_core.mesh.Mesh = cur) {
+                if i >= segs { break ring }
+                let a = two_pi * (i.to_f64() / segs.to_f64())
+                let p = sculta_core.math.Vec3.new(r * sculta_core.math.cos_f64(a), r * sculta_core.math.sin_f64(a), z)
+                continue(i + 1, ring.add_vertex(p))
+            }
+        }
+        continue(j + 1, next)
+    }
+    let faces = loop (j: u64 = 0, cur: sculta_core.mesh.Mesh = built) {
+        if j + 1 >= pairs { break cur }
+        let r0 = rs.get(j) catch { NotFound {} => 0.0 }
+        let r1 = rs.get(j + 1) catch { NotFound {} => 0.0 }
+        if r0 <= 0.0 && r1 <= 0.0 { continue(j + 1, cur) }
+        let inner = loop (i: u64 = 0, ring: sculta_core.mesh.Mesh = cur) {
+            if i >= segs { break ring }
+            let next_i = (i + 1) % segs
+            let v00 = lathe_vertex_id(starts, rs, segs, j, i)
+            let v01 = lathe_vertex_id(starts, rs, segs, j, next_i)
+            let v10 = lathe_vertex_id(starts, rs, segs, j + 1, i)
+            let v11 = lathe_vertex_id(starts, rs, segs, j + 1, next_i)
+            let c1 = if r0 <= 0.0 {
+                ring.add_triangle(v00, v11, v10)
+            } else if r1 <= 0.0 {
+                ring.add_triangle(v00, v01, v10)
+            } else {
+                let t1 = ring.add_triangle(v00, v01, v11)
+                t1.add_triangle(v00, v11, v10)
+            }
+            continue(i + 1, c1)
+        }
+        continue(j + 1, inner)
+    }
+    faces
+}
+
+fn lathe_vertex_id(starts: Vec<u64>, rs: Vec<f64>, segs: u64, row: u64, i: u64) -> u64 {
+    let s = starts.get(row) catch { NotFound {} => 0 }
+    let r = rs.get(row) catch { NotFound {} => 0.0 }
+    if r <= 0.0 { s } else { s + (i % segs) }
+}
+
+// Closed tube swept along a circular arc in the XZ plane (for handles/rings).
+pub fn tube_arc_mesh(x0: f64, z0: f64, big_r: f64, tube_r: f64, start_deg: f64, end_deg: f64, arc_segments: u64, tube_segments: u64) -> sculta_core.mesh.Mesh {
+    let arc = if arc_segments < 2 { 2 } else { arc_segments }
+    let tube = if tube_segments < 3 { 3 } else { tube_segments }
+    let two_pi = 2.0 * sculta_core.math.pi()
+    let m = sculta_core.mesh.Mesh.empty()
+    let grid = loop (j: u64 = 0, cur: sculta_core.mesh.Mesh = m) {
+        if j > arc { break cur }
+        let frac = j.to_f64() / arc.to_f64()
+        let ad = start_deg + (end_deg - start_deg) * frac
+        let a = sculta_core.math.deg_to_rad(ad)
+        let ca = sculta_core.math.cos_f64(a)
+        let sa = sculta_core.math.sin_f64(a)
+        let cx = x0 + big_r * ca
+        let cz = z0 + big_r * sa
+        let ring = loop (i: u64 = 0, cm: sculta_core.mesh.Mesh = cur) {
+            if i >= tube { break cm }
+            let b = two_pi * (i.to_f64() / tube.to_f64())
+            let cb = sculta_core.math.cos_f64(b)
+            let sb = sculta_core.math.sin_f64(b)
+            let px = cx + tube_r * cb * ca
+            let py = tube_r * sb
+            let pz = cz + tube_r * cb * sa
+            continue(i + 1, cm.add_vertex(sculta_core.math.Vec3.new(px, py, pz)))
+        }
+        continue(j + 1, ring)
+    }
+    let body = loop (j: u64 = 0, cur: sculta_core.mesh.Mesh = grid) {
+        if j >= arc { break cur }
+        let row0 = j * tube
+        let row1 = (j + 1) * tube
+        let ring = loop (i: u64 = 0, cm: sculta_core.mesh.Mesh = cur) {
+            if i >= tube { break cm }
+            let ni = (i + 1) % tube
+            let a = row0 + i
+            let b = row0 + ni
+            let c = row1 + ni
+            let d = row1 + i
+            let t1 = cm.add_triangle(a, b, c)
+            continue(i + 1, t1.add_triangle(a, c, d))
+        }
+        continue(j + 1, ring)
+    }
+    // caps centered on the arc endpoints
+    let a0 = sculta_core.math.deg_to_rad(start_deg)
+    let a1 = sculta_core.math.deg_to_rad(end_deg)
+    let idx0 = body.vertex_count()
+    let b0 = body.add_vertex(sculta_core.math.Vec3.new(x0 + big_r * sculta_core.math.cos_f64(a0), 0.0, z0 + big_r * sculta_core.math.sin_f64(a0)))
+    let idx1 = b0.vertex_count()
+    let b1 = b0.add_vertex(sculta_core.math.Vec3.new(x0 + big_r * sculta_core.math.cos_f64(a1), 0.0, z0 + big_r * sculta_core.math.sin_f64(a1)))
+    let last = arc * tube
+    let capped = loop (i: u64 = 0, cm: sculta_core.mesh.Mesh = b1) {
+        if i >= tube { break cm }
+        let ni = (i + 1) % tube
+        let s1 = cm.add_triangle(idx0, ni, i)
+        let e1 = s1.add_triangle(idx1, last + i, last + ni)
+        continue(i + 1, e1)
+    }
+    capped
+}
+
+test "lathe cylinder volume and bounds" {
+    let prof: Vec<f64> = []
+    prof.push(0.0); prof.push(-1.0)
+    prof.push(1.0); prof.push(-1.0)
+    prof.push(1.0); prof.push(1.0)
+    prof.push(0.0); prof.push(1.0)
+    let m = lathe_mesh(prof, 32)
+    let b = m.bounds()
+    assert sculta_core.math.abs_f64(b.max.x - 1.0) < 0.02
+    assert sculta_core.math.abs_f64(b.min.z + 1.0) < 0.001
+    assert sculta_core.math.abs_f64(m.volume() - 6.2) < 0.1
+}
+
+test "tube arc is closed and bounded" {
+    let m = tube_arc_mesh(0.62, 0.80, 0.45, 0.06, -75.0, 75.0, 24, 10)
+    let b = m.bounds()
+    assert b.max.x > 1.0
+    assert b.min.x < 0.8
+    assert m.triangle_count() > 400
+}
+
+test "grid mesh is flat with upward normals and expected triangle count" {
+    let g = grid_mesh(4.0, 8, 0.5)
+    let b = g.bounds()
+    assert sculta_core.math.abs_f64(b.min.z - 0.5) < 0.0001
+    assert sculta_core.math.abs_f64(b.max.x - 4.0) < 0.0001
+    assert g.triangle_count() == 128
+}

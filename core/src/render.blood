@@ -31,32 +31,52 @@ fn srgb(v: f64) -> f64 {
 }
 
 fn powf(base: f64, exp: f64) -> f64 {
-    // simple pow for positive base
     if base <= 0.0 { return 0.0 }
     expf(exp * lnf(base))
 }
 
 fn lnf(x: f64) -> f64 {
-    // ln via series around 1
-    let mut_y = (x - 1.0) / (x + 1.0)
-    let y2 = mut_y * mut_y
-    let t1 = mut_y
-    let t3 = mut_y * y2 / 3.0
-    let t5 = mut_y * y2 * y2 / 5.0
-    let t7 = mut_y * y2 * y2 * y2 / 7.0
-    2.0 * (t1 + t3 + t5 + t7)
+    if x <= 0.0 { return -80.0 }
+    let norm = loop (i: u64 = 0, mm: f64 = x, ee: f64 = 0.0) {
+        if i >= 200 { break (mm, ee) }
+        if mm > 2.0 { continue(i + 1, mm * 0.5, ee + 1.0) }
+        if mm < 1.0 { continue(i + 1, mm * 2.0, ee - 1.0) }
+        break (mm, ee)
+    }
+    let m = norm.0
+    let e = norm.1
+    let y = (m - 1.0) / (m + 1.0)
+    let y2 = y * y
+    let p3 = y * y2
+    let p5 = p3 * y2
+    let p7 = p5 * y2
+    let p9 = p7 * y2
+    let p11 = p9 * y2
+    let p13 = p11 * y2
+    let p15 = p13 * y2
+    let sum = y + p3 / 3.0 + p5 / 5.0 + p7 / 7.0 + p9 / 9.0 + p11 / 11.0 + p13 / 13.0 + p15 / 15.0
+    2.0 * sum + e * 0.6931471805599453
 }
 
 fn expf(x: f64) -> f64 {
-    // clamp
-    let v = if x < -20.0 { -20.0 } else if x > 20.0 { 20.0 } else { x }
-    let t1 = v
-    let t2 = v*v/2.0
-    let t3 = v*v*v/6.0
-    let t4 = v*v*v*v/24.0
-    let t5 = v*v*v*v*v/120.0
-    let t6 = v*v*v*v*v*v/720.0
-    1.0 + t1 + t2 + t3 + t4 + t5 + t6
+    let v = if x < -60.0 { -60.0 } else if x > 60.0 { 60.0 } else { x }
+    let ln2 = 0.6931471805599453
+    let k = sculta_core.math.floor_f64(v / ln2 + 0.5)
+    let r = v - k * ln2
+    let r2 = r * r
+    let r3 = r2 * r
+    let r4 = r2 * r2
+    let r5 = r4 * r
+    let r6 = r4 * r2
+    let r7 = r6 * r
+    let r8 = r4 * r4
+    let e = 1.0 + r + r2 / 2.0 + r3 / 6.0 + r4 / 24.0 + r5 / 120.0 + r6 / 720.0 + r7 / 5040.0 + r8 / 40320.0
+    let n = if k < 0.0 { (0.0 - k).to_u64() } else { k.to_u64() }
+    let up = k >= 0.0
+    loop (i: u64 = 0, acc: f64 = e) {
+        if i >= n { break acc }
+        continue(i + 1, if up { acc * 2.0 } else { acc * 0.5 })
+    }
 }
 
 fn bg_color(px: f64, py: f64) -> (u8, u8, u8) {
@@ -269,33 +289,339 @@ pub fn render_ppm(m: sculta_core.mesh.Mesh, width: u64, height: u64, cam: Camera
 
 fn mesh_normals(m: sculta_core.mesh.Mesh) -> Vec<sculta_core.math.Vec3> {
     let n = m.positions.len()
-    let out: Vec<sculta_core.math.Vec3> = []
-    loop (i: u64 = 0) {
-        if i >= n { break }
-        out.push(sculta_core.math.Vec3.zero())
-        continue(i + 1)
-    }
+    let normals = Vec.filled<sculta_core.math.Vec3>(n, sculta_core.math.Vec3.zero())
+    if n == 0 { return normals }
     let tn = m.triangle_count()
-    let acc = out
-    loop (t: u64 = 0, normals: Vec<sculta_core.math.Vec3> = acc) {
-        if t >= tn { break normals }
+    loop (t: u64 = 0) {
+        if t >= tn { break }
         let i0 = m.indices.get(t * 3) catch { NotFound {} => 0 }
         let i1 = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
         let i2 = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+        if i0 >= n || i1 >= n || i2 >= n { continue(t + 1) }
         let p0 = m.positions.get(i0) catch { NotFound {} => sculta_core.math.Vec3.zero() }
         let p1 = m.positions.get(i1) catch { NotFound {} => sculta_core.math.Vec3.zero() }
         let p2 = m.positions.get(i2) catch { NotFound {} => sculta_core.math.Vec3.zero() }
         let fnrm = p1.sub(p0).cross(p2.sub(p0))
-        // rebuild array (small meshes)
-        let rebuilt: Vec<sculta_core.math.Vec3> = []
-        loop (i: u64 = 0) {
-            if i >= n { break }
-            let cur = normals.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-            if i == i0 || i == i1 || i == i2 { rebuilt.push(cur.add(fnrm)) } else { rebuilt.push(cur) }
-            continue(i + 1)
-        }
-        continue(t + 1, rebuilt)
+        let s0 = normals.items.slice_mut(i0, i0 + 1)
+        s0[0] = s0[0].add(fnrm)
+        let s1 = normals.items.slice_mut(i1, i1 + 1)
+        s1[0] = s1[0].add(fnrm)
+        let s2 = normals.items.slice_mut(i2, i2 + 1)
+        s2[0] = s2[0].add(fnrm)
+        continue(t + 1)
     }
+    normals
+}
+
+fn merge_bounds(a: sculta_core.math.Aabb, b: sculta_core.math.Aabb) -> sculta_core.math.Aabb {
+    sculta_core.math.Aabb {
+        min: sculta_core.math.Vec3.new(
+            sculta_core.math.min_f64(a.min.x, b.min.x),
+            sculta_core.math.min_f64(a.min.y, b.min.y),
+            sculta_core.math.min_f64(a.min.z, b.min.z)
+        )
+        max: sculta_core.math.Vec3.new(
+            sculta_core.math.max_f64(a.max.x, b.max.x),
+            sculta_core.math.max_f64(a.max.y, b.max.y),
+            sculta_core.math.max_f64(a.max.z, b.max.z)
+        )
+    }
+}
+
+fn clamp_i64(v: i64, lo: i64, hi: i64) -> i64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn min3(a: f64, b: f64, c: f64) -> f64 {
+    sculta_core.math.min_f64(a, sculta_core.math.min_f64(b, c))
+}
+
+fn max3(a: f64, b: f64, c: f64) -> f64 {
+    sculta_core.math.max_f64(a, sculta_core.math.max_f64(b, c))
+}
+
+fn tonemap(x: f64) -> f64 {
+    let v = if x < 0.0 { 0.0 } else { x }
+    let a = v * (2.51 * v + 0.03)
+    let b = v * (2.43 * v + 0.59) + 0.14
+    sculta_core.math.clamp_f64(a / b, 0.0, 1.0)
+}
+
+struct RenderEnv {
+    cam_eye: sculta_core.math.Vec3
+    key_dir: sculta_core.math.Vec3
+    key_r: f64
+    key_g: f64
+    key_b: f64
+    key_i: f64
+    fill_dir: sculta_core.math.Vec3
+    fill_i: f64
+    uaxis: sculta_core.math.Vec3
+    vaxis: sculta_core.math.Vec3
+    su0: f64
+    sv0: f64
+    su_scale: f64
+    sv_scale: f64
+    shadow_size: u64
+    bias: f64
+    normal_offset: f64
+    shadow: Vec<f64>
+}
+
+fn shadow_extents(scene: sculta_core.scene.Scene, ua: sculta_core.math.Vec3, va: sculta_core.math.Vec3, ld: sculta_core.math.Vec3) -> (f64, f64, f64, f64, f64, f64) {
+    let big = 1000000000000.0
+    let n_items = scene.items.len()
+    let res = loop (ii: u64 = 0, minu: f64 = big, maxu: f64 = 0.0 - big, minv: f64 = big, maxv: f64 = 0.0 - big, minw: f64 = big, maxw: f64 = 0.0 - big) {
+        if ii >= n_items { break (minu, maxu, minv, maxv, minw, maxw) }
+        let it = scene.items.get_cloned(ii)
+        let next = match it {
+            .Some(item) => {
+                if item.texture_scale > 0.0 {
+                    (minu, maxu, minv, maxv, minw, maxw)
+                } else {
+                    let m = item.mesh
+                    let n = m.positions.len()
+                    loop (i: u64 = 0, a0: f64 = minu, a1: f64 = maxu, b0: f64 = minv, b1: f64 = maxv, c0: f64 = minw, c1: f64 = maxw) {
+                        if i >= n { break (a0, a1, b0, b1, c0, c1) }
+                        let p = m.positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+                        let u = p.dot(ua)
+                        let v = p.dot(va)
+                        let w = p.dot(ld)
+                        continue(i + 1,
+                            sculta_core.math.min_f64(a0, u), sculta_core.math.max_f64(a1, u),
+                            sculta_core.math.min_f64(b0, v), sculta_core.math.max_f64(b1, v),
+                            sculta_core.math.min_f64(c0, w), sculta_core.math.max_f64(c1, w))
+                    }
+                }
+            }
+            .None => (minu, maxu, minv, maxv, minw, maxw)
+        }
+        continue(ii + 1, next.0, next.1, next.2, next.3, next.4, next.5)
+    }
+    res
+}
+
+fn build_shadow_map(scene: sculta_core.scene.Scene, ua: sculta_core.math.Vec3, va: sculta_core.math.Vec3, ld: sculta_core.math.Vec3, su0: f64, sv0: f64, su_scale: f64, sv_scale: f64, size: u64, mut data: Vec<f64>) {
+    let sf = size.to_f64()
+    let n_items = scene.items.len()
+    loop (ii: u64 = 0) {
+        if ii >= n_items { break }
+        let it = scene.items.get_cloned(ii)
+        match it {
+            .Some(item) => {
+                let m = item.mesh
+                let tn = m.triangle_count()
+                loop (t: u64 = 0) {
+                    if t >= tn { break }
+                    let i0 = m.indices.get(t * 3) catch { NotFound {} => 0 }
+                    let i1 = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
+                    let i2 = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+                    let p0 = m.positions.get(i0) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+                    let p1 = m.positions.get(i1) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+                    let p2 = m.positions.get(i2) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+                    let fx0 = (p0.dot(ua) - su0) * su_scale * sf
+                    let fy0 = (p0.dot(va) - sv0) * sv_scale * sf
+                    let fz0 = p0.dot(ld)
+                    let fx1 = (p1.dot(ua) - su0) * su_scale * sf
+                    let fy1 = (p1.dot(va) - sv0) * sv_scale * sf
+                    let fz1 = p1.dot(ld)
+                    let fx2 = (p2.dot(ua) - su0) * su_scale * sf
+                    let fy2 = (p2.dot(va) - sv0) * sv_scale * sf
+                    let fz2 = p2.dot(ld)
+                    let area = edge(fx0, fy0, fx1, fy1, fx2, fy2)
+                    if sculta_core.math.abs_f64(area) < 0.0000001 { continue(t + 1) }
+                    let lo_x = min3(fx0, fx1, fx2)
+                    let hi_x = max3(fx0, fx1, fx2)
+                    let lo_y = min3(fy0, fy1, fy2)
+                    let hi_y = max3(fy0, fy1, fy2)
+                    if hi_x < 0.0 || hi_y < 0.0 || lo_x > sf || lo_y > sf { continue(t + 1) }
+                    let ix0 = if lo_x < 0.0 { 0 } else { sculta_core.math.floor_f64(lo_x).to_i64() }
+                    let iy0 = if lo_y < 0.0 { 0 } else { sculta_core.math.floor_f64(lo_y).to_i64() }
+                    let last_i = (size - 1).to_i64()
+                    let ix1 = clamp_i64(sculta_core.math.floor_f64(hi_x).to_i64() + 1, 0, last_i)
+                    let iy1 = clamp_i64(sculta_core.math.floor_f64(hi_y).to_i64() + 1, 0, last_i)
+                    loop (yy: i64 = iy0) {
+                        if yy > iy1 { break }
+                        let py = yy.to_f64() + 0.5
+                        loop (xx: i64 = ix0) {
+                            if xx > ix1 { break }
+                            let px = xx.to_f64() + 0.5
+                            let e0 = edge(fx1, fy1, fx2, fy2, px, py)
+                            let e1 = edge(fx2, fy2, fx0, fy0, px, py)
+                            let e2 = edge(fx0, fy0, fx1, fy1, px, py)
+                            let inside = if area > 0.0 { e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0 } else { e0 <= 0.0 && e1 <= 0.0 && e2 <= 0.0 }
+                            if inside {
+                                let b0 = e0 / area
+                                let b1 = e1 / area
+                                let b2 = e2 / area
+                                let depth = b0 * fz0 + b1 * fz1 + b2 * fz2
+                                let idx = yy.to_u64() * size + xx.to_u64()
+                                let cell = data.items.slice_mut(idx, idx + 1)
+                                if depth > cell[0] { cell[0] = depth }
+                            }
+                            continue(xx + 1)
+                        }
+                        continue(yy + 1)
+                    }
+                    continue(t + 1)
+                }
+            }
+            .None => {}
+        }
+        continue(ii + 1)
+    }
+}
+
+fn shadow_texel(env: RenderEnv, u: f64, v: f64) -> f64 {
+    let last = (env.shadow_size - 1).to_i64()
+    let x = u - 0.5
+    let y = v - 0.5
+    let xi = sculta_core.math.floor_f64(x).to_i64()
+    let yi = sculta_core.math.floor_f64(y).to_i64()
+    let fx = x - xi.to_f64()
+    let fy = y - yi.to_f64()
+    let x0 = clamp_i64(xi, 0, last)
+    let x1 = clamp_i64(xi + 1, 0, last)
+    let y0 = clamp_i64(yi, 0, last)
+    let y1 = clamp_i64(yi + 1, 0, last)
+    let sz = env.shadow_size
+    let d00 = env.shadow.get(y0.to_u64() * sz + x0.to_u64()) catch { NotFound {} => -1000000000000000000.0 }
+    let d10 = env.shadow.get(y0.to_u64() * sz + x1.to_u64()) catch { NotFound {} => -1000000000000000000.0 }
+    let d01 = env.shadow.get(y1.to_u64() * sz + x0.to_u64()) catch { NotFound {} => -1000000000000000000.0 }
+    let d11 = env.shadow.get(y1.to_u64() * sz + x1.to_u64()) catch { NotFound {} => -1000000000000000000.0 }
+    let a = d00 + (d10 - d00) * fx
+    let b = d01 + (d11 - d01) * fx
+    a + (b - a) * fy
+}
+
+fn shadow_visibility(env: RenderEnv, p: sculta_core.math.Vec3) -> f64 {
+    let sf = env.shadow_size.to_f64()
+    let u = (p.dot(env.uaxis) - env.su0) * env.su_scale * sf
+    let v = (p.dot(env.vaxis) - env.sv0) * env.sv_scale * sf
+    if u < 0.0 || v < 0.0 || u > sf || v > sf { return 1.0 }
+    let w = p.dot(env.key_dir)
+    // 4-tap rotated PCF with bilinear depth samples
+    let o0 = shadow_texel(env, u - 0.75, v - 0.25)
+    let o1 = shadow_texel(env, u + 0.25, v - 0.75)
+    let o2 = shadow_texel(env, u + 0.75, v + 0.25)
+    let o3 = shadow_texel(env, u - 0.25, v + 0.75)
+    let t = w + env.bias
+    let b0: u64 = if o0 > t { 0 } else { 1 }
+    let b1: u64 = if o1 > t { 0 } else { 1 }
+    let b2: u64 = if o2 > t { 0 } else { 1 }
+    let b3: u64 = if o3 > t { 0 } else { 1 }
+    (b0 + b1 + b2 + b3).to_f64() / 4.0
+}
+
+fn shade_fragment(p: sculta_core.math.Vec3, smooth: sculta_core.math.Vec3, fnrm: sculta_core.math.Vec3, item: sculta_core.scene.Item, env: RenderEnv) -> (u8, u8, u8) {
+    let view = env.cam_eye.sub(p).norm()
+    let sn = if smooth.len() > 0.000001 { smooth.norm() } else { fnrm }
+    let creased = if sn.dot(fnrm) > 0.78 { sn } else { fnrm }
+    let n = if creased.dot(view) < 0.0 { creased.neg() } else { creased }
+    let rough = sculta_core.math.clamp_f64(item.roughness, 0.03, 1.0)
+    let metal = sculta_core.math.clamp_f64(item.metallic, 0.0, 1.0)
+    let br0 = powf(item.r.to_f64() / 255.0, 2.2)
+    let bg0 = powf(item.g.to_f64() / 255.0, 2.2)
+    let bb0 = powf(item.b.to_f64() / 255.0, 2.2)
+    let pattern = if item.texture_scale > 0.0 {
+        // procedural wooden planks along X with grain and dark seams
+        let ts = item.texture_scale
+        let pw = 1.65 / ts
+        let pv = p.y / pw
+        let pid = sculta_core.math.floor_f64(pv)
+        let frac = pv - pid
+        let edge = sculta_core.math.abs_f64(frac - 0.5)
+        let raw_seam = if edge > 0.488 { 0.42 } else if edge > 0.470 { (edge - 0.470) / 0.018 * 0.32 } else { 0.0 }
+        let off = sculta_core.math.sin_f64(pid * 12.9898) * 3.1
+        let g1 = sculta_core.math.sin_f64((p.y + off) * 17.0 + sculta_core.math.sin_f64(p.x * 1.3 + pid * 2.1) * 1.6)
+        let g2 = sculta_core.math.sin_f64(p.x * 0.9 + p.y * 4.3 + off)
+        let g3 = sculta_core.math.sin_f64((p.x * 0.35 + p.y * 1.1 + off * 0.2) * 6.0)
+        let d2 = p.sub(env.cam_eye).len()
+        let dfade = 1.0 / (1.0 + 0.012 * d2 * d2)
+        let tone = 1.0 + 0.055 * sculta_core.math.sin_f64(pid * 2.7 + 0.6)
+        let grain = 0.84 + (0.14 * g1 + 0.06 * g2 * g3) * (0.35 + 0.65 * dfade)
+        (grain - raw_seam * (0.30 + 0.70 * dfade)) * tone
+    } else {
+        1.0
+    }
+    let br = br0 * pattern
+    let bg = bg0 * pattern
+    let bb = bb0 * pattern
+    let l = env.key_dir
+    let nl = sculta_core.math.max_f64(n.dot(l), 0.0)
+    let nv = sculta_core.math.max_f64(n.dot(view), 0.0005)
+    let hv = l.add(view).norm()
+    let nh = sculta_core.math.max_f64(n.dot(hv), 0.0)
+    let vh = sculta_core.math.max_f64(view.dot(hv), 0.0)
+    let a = rough * rough
+    let a2 = a * a
+    let d0 = nh * nh * (a2 - 1.0) + 1.0
+    let d = a2 / (3.14159265 * d0 * d0 + 0.0000001)
+    let kk = (rough + 1.0) * (rough + 1.0) / 8.0
+    let gv = nv / (nv * (1.0 - kk) + kk)
+    let gl = nl / (nl * (1.0 - kk) + kk)
+    let g = gv * gl
+    let omv = 1.0 - vh
+    let omv2 = omv * omv
+    let omv5 = omv2 * omv2 * omv
+    let f0r = 0.04 + (br - 0.04) * metal
+    let f0g = 0.04 + (bg - 0.04) * metal
+    let f0b = 0.04 + (bb - 0.04) * metal
+    let fr = f0r + (1.0 - f0r) * omv5
+    let fg = f0g + (1.0 - f0g) * omv5
+    let fb = f0b + (1.0 - f0b) * omv5
+    let denom = 4.0 * nv * nl + 0.0001
+    let spec_r = d * g * fr / denom
+    let spec_g = d * g * fg / denom
+    let spec_b = d * g * fb / denom
+    let diff_r = (1.0 - fr) * (1.0 - metal) * br / 3.14159265
+    let diff_g = (1.0 - fg) * (1.0 - metal) * bg / 3.14159265
+    let diff_b = (1.0 - fb) * (1.0 - metal) * bb / 3.14159265
+    let shadow = shadow_visibility(env, p.add(n.scale(env.normal_offset)))
+    let key = env.key_i * nl * shadow
+    let l2 = env.fill_dir
+    let nl2 = sculta_core.math.max_f64(n.dot(l2), 0.0)
+    let fill = env.fill_i * nl2
+    let hemi = sculta_core.math.clamp_f64(n.z * 0.5 + 0.5, 0.0, 1.0)
+    let occl = 0.62 + 0.38 * shadow
+    let amb_r = (0.24 * (1.0 - hemi) + 0.46 * hemi) * 0.52 * occl
+    let amb_g = (0.23 * (1.0 - hemi) + 0.48 * hemi) * 0.52 * occl
+    let amb_b = (0.23 * (1.0 - hemi) + 0.54 * hemi) * 0.52 * occl
+    let refl = n.scale(2.0 * n.dot(view)).sub(view)
+    let rh = sculta_core.math.clamp_f64(refl.z * 0.5 + 0.5, 0.0, 1.0)
+    let sun = sculta_core.math.max_f64(refl.dot(l), 0.0)
+    let s2 = sun * sun
+    let s4 = s2 * s2
+    let s8 = s4 * s4
+    let s16 = s8 * s8
+    let s32 = s16 * s16
+    let sun_glow = s32 * (1.0 - rough) * 2.2
+    let wdir = sculta_core.math.Vec3.new(0.0 - 0.535, 0.785, 0.315).norm()
+    let wdot = sculta_core.math.max_f64(refl.dot(wdir), 0.0)
+    let wexp = 4.0 / (rough * rough + 0.003)
+    let wamp = 8.0 * powf(sculta_core.math.max_f64(1.0 - rough, 0.0), 10.0)
+    let window = powf(wdot, wexp) * wamp
+    let env_r0 = 0.035 + 0.10 * rh + sun_glow * 1.0 + window * 1.0
+    let env_g0 = 0.032 + 0.11 * rh + sun_glow * 0.90 + window * 0.98
+    let env_b0 = 0.030 + 0.14 * rh + sun_glow * 0.78 + window * 0.94
+    let omve = 1.0 - nv
+    let oe2 = omve * omve
+    let oe5 = oe2 * oe2 * omve
+    let fenv_r = f0r + (sculta_core.math.max_f64(1.0 - rough, f0r) - f0r) * oe5
+    let fenv_g = f0g + (sculta_core.math.max_f64(1.0 - rough, f0g) - f0g) * oe5
+    let fenv_b = f0b + (sculta_core.math.max_f64(1.0 - rough, f0b) - f0b) * oe5
+    let env_scale = (1.0 - rough * 0.72) * 0.55
+    let env_r = env_r0 * fenv_r * env_scale
+    let env_g = env_g0 * fenv_g * env_scale
+    let env_b = env_b0 * fenv_b * env_scale
+    let c_r = (diff_r + spec_r) * env.key_r * key + diff_r * 0.95 * fill * 0.80 + (1.0 - metal) * br * amb_r + env_r
+    let c_g = (diff_g + spec_g) * env.key_g * key + diff_g * 0.88 * fill * 0.78 + (1.0 - metal) * bg * amb_g + env_g
+    let c_b = (diff_b + spec_b) * env.key_b * key + diff_b * 0.74 * fill * 0.72 + (1.0 - metal) * bb * amb_b + env_b
+    let expo = 1.28
+    let sr = srgb(tonemap(c_r * expo))
+    let sg = srgb(tonemap(c_g * expo))
+    let sb = srgb(tonemap(c_b * expo))
+    (clamp_u8(sr * 255.0), clamp_u8(sg * 255.0), clamp_u8(sb * 255.0))
 }
 
 pub fn render_scene_rgba(scene: sculta_core.scene.Scene, width: u64, height: u64, cam: Camera) -> Vec<u8> {
@@ -310,84 +636,182 @@ pub fn render_scene_rgba(scene: sculta_core.scene.Scene, width: u64, height: u64
     let up = right.cross(forward).norm()
     let fov = sculta_core.math.deg_to_rad(cam.fov_deg)
     let scale = sculta_core.math.sin_f64(fov / 2.0) / sculta_core.math.cos_f64(fov / 2.0)
-    let light = sculta_core.math.Vec3.new(0.4, -0.3, 0.8).norm()
-    let item_count = scene.items.len()
-    let out: Vec<u8> = []
+    let aspect_scale = aspect * scale
+
+    let key = sculta_core.math.Vec3.new(0.0 - 0.48, 0.0 - 0.50, 0.74).norm()
+    let fill_dir = sculta_core.math.Vec3.new(0.58, 0.20, 0.45).norm()
+    let ua0 = key.cross(world_up)
+    let uaxis = if ua0.len() > 0.001 { ua0.norm() } else { sculta_core.math.Vec3.new(1.0, 0.0, 0.0) }
+    let vaxis = key.cross(uaxis).norm()
+
+    let ext = shadow_extents(scene, uaxis, vaxis, key)
+    let pad = 0.015 * sculta_core.math.max_f64(ext.1 - ext.0, sculta_core.math.max_f64(ext.3 - ext.2, ext.5 - ext.4)) + 0.01
+    let su0 = ext.0 - pad
+    let sv0 = ext.2 - pad
+    let su_scale = 1.0 / (ext.1 - ext.0 + 2.0 * pad)
+    let sv_scale = 1.0 / (ext.3 - ext.2 + 2.0 * pad)
+    let shadow_size: u64 = 2048
+    let shadow = Vec.filled<f64>(shadow_size * shadow_size, 0.0 - 1000000000000000000.0)
+    build_shadow_map(scene, uaxis, vaxis, key, su0, sv0, su_scale, sv_scale, shadow_size, mut shadow)
+    let bias = (ext.5 - ext.4) * 0.004 + 0.004
+    let env = RenderEnv {
+        cam_eye: cam.eye
+        key_dir: key
+        key_r: 1.0
+        key_g: 0.94
+        key_b: 0.86
+        key_i: 3.8
+        fill_dir
+        fill_i: 0.55
+        uaxis
+        vaxis
+        su0
+        sv0
+        su_scale
+        sv_scale
+        shadow_size
+        bias
+        normal_offset: 0.022
+        shadow
+    }
+
+    let total = w * h
+    let zbuf = Vec.filled<f64>(total, 1000000000.0)
+    let out = Vec.filled<u8>(total * 4, 255u8)
+
+    // studio backdrop with soft radial glow
     loop (y: u64 = 0) {
         if y >= h { break }
+        let sy = 1.0 - 2.0 * ((y.to_f64() + 0.5) / hf)
+        let gy = 1.0 - (sy * 0.5 + 0.5)
+        let base_r = 20.0 + 26.0 * gy
+        let base_g = 24.0 + 28.0 * gy
+        let base_b = 31.0 + 36.0 * gy
         loop (x: u64 = 0) {
             if x >= w { break }
-            let px = (2.0 * ((x.to_f64() + 0.5) / wf) - 1.0) * aspect * scale
-            let py = (1.0 - 2.0 * ((y.to_f64() + 0.5) / hf)) * scale
-            let best_z = 1000000000.0
-            let bg = bg_color(px, py)
-            let best_r: u8 = bg.0
-            let best_g: u8 = bg.1
-            let best_b: u8 = bg.2
-            let hit = loop (ii: u64 = 0, bz: f64 = best_z, br: u8 = best_r, bg: u8 = best_g, bb: u8 = best_b) {
-                if ii >= item_count { break (bz, br, bg, bb) }
-                let it = scene.items.get_cloned(ii)
-                let (bz2, br2, bg2, bb2) = match it {
-                    .Some(item) => {
-                        let m = item.mesh
-                        let tn = m.triangle_count()
-                        loop (ti: u64 = 0, cz: f64 = bz, cr: u8 = br, cg: u8 = bg, cb: u8 = bb) {
-                            if ti >= tn { break (cz, cr, cg, cb) }
-                            let i0 = m.indices.get(ti * 3) catch { NotFound {} => 0 }
-                            let i1 = m.indices.get(ti * 3 + 1) catch { NotFound {} => 0 }
-                            let i2 = m.indices.get(ti * 3 + 2) catch { NotFound {} => 0 }
-                            let p0 = m.positions.get(i0) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-                            let p1 = m.positions.get(i1) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-                            let p2 = m.positions.get(i2) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-                            let v0 = p0.sub(cam.eye); let v1 = p1.sub(cam.eye); let v2 = p2.sub(cam.eye)
-                            let c0z = v0.dot(forward); let c1z = v1.dot(forward); let c2z = v2.dot(forward)
-                            if c0z <= 0.1 || c1z <= 0.1 || c2z <= 0.1 { continue(ti + 1, cz, cr, cg, cb) }
-                            let s0x = v0.dot(right) / c0z; let s0y = v0.dot(up) / c0z
-                            let s1x = v1.dot(right) / c1z; let s1y = v1.dot(up) / c1z
-                            let s2x = v2.dot(right) / c2z; let s2y = v2.dot(up) / c2z
-                            let area = edge(s0x, s0y, s1x, s1y, s2x, s2y)
-                            if sculta_core.math.abs_f64(area) < 0.0000001 { continue(ti + 1, cz, cr, cg, cb) }
-                            let w0 = edge(s1x, s1y, s2x, s2y, px, py)
-                            let w1 = edge(s2x, s2y, s0x, s0y, px, py)
-                            let w2 = edge(s0x, s0y, s1x, s1y, px, py)
-                            let inside = (w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 && area > 0.0) || (w0 <= 0.0 && w1 <= 0.0 && w2 <= 0.0 && area < 0.0)
-                            if !inside { continue(ti + 1, cz, cr, cg, cb) }
-                            let inv_area = 1.0 / area
-                            let bw0 = w0 * inv_area; let bw1 = w1 * inv_area; let bw2 = w2 * inv_area
-                            let z = c0z * bw0 + c1z * bw1 + c2z * bw2
-                            if z < cz {
-                                let e1 = p1.sub(p0); let e2 = p2.sub(p0)
-                                let fnrm = e1.cross(e2).norm()
-                                let n0 = p0.norm()
-                                let n1 = p1.norm()
-                                let n2 = p2.norm()
-                                let smooth = n0.scale(bw0).add(n1.scale(bw1)).add(n2.scale(bw2)).norm()
-                                let nrm = if smooth.len() > 0.001 { smooth } else { fnrm }
-                                let ndotl = nrm.dot(light)
-                                let diff = if ndotl < 0.0 { 0.0 - ndotl * 0.55 } else { ndotl }
-                                let shade = 0.16 + 0.74 * diff
-                                let view_dir = cam.eye.sub(p0).norm()
-                                let halfv = light.add(view_dir).norm()
-                                let spec = nrm.dot(halfv)
-                                let spec2 = if spec < 0.0 { 0.0 } else { spec }
-                                let spec4 = spec2 * spec2 * spec2 * spec2
-                                let spec8 = spec4 * spec4
-                                let fres = 1.0 - (if nrm.dot(view_dir) < 0.0 { 0.0 - nrm.dot(view_dir) } else { nrm.dot(view_dir) })
-                                let fres2 = fres * fres * fres
-                                let rim = fres2 * 0.12
-                                let rr = clamp_u8(srgb((item.r.to_f64() / 255.0) * (shade + rim) + 0.18 * spec8) * 255.0)
-                                let gg = clamp_u8(srgb((item.g.to_f64() / 255.0) * (shade + rim) + 0.18 * spec8) * 255.0)
-                                let bbb = clamp_u8(srgb((item.b.to_f64() / 255.0) * (shade + rim) + 0.16 * spec8) * 255.0)
-                                continue(ti + 1, z, rr, gg, bbb)
+            let sx = 2.0 * ((x.to_f64() + 0.5) / wf) - 1.0
+            let dy = sy - 0.08
+            let glow = 1.0 / (1.0 + 6.5 * (sx * sx * 0.9 + dy * dy * 1.4))
+            let rr = base_r + 34.0 * glow
+            let gg = base_g + 30.0 * glow
+            let bb = base_b + 24.0 * glow
+            let idx = (y * w + x) * 4
+            let cell = out.items.slice_mut(idx, idx + 4)
+            cell[0] = clamp_u8(rr)
+            cell[1] = clamp_u8(gg)
+            cell[2] = clamp_u8(bb)
+            cell[3] = 255u8
+            continue(x + 1)
+        }
+        continue(y + 1)
+    }
+
+    let n_items = scene.items.len()
+    let near = 0.08
+    loop (ii: u64 = 0) {
+        if ii >= n_items { break }
+        let it = scene.items.get_cloned(ii)
+        match it {
+            .Some(item) => {
+                let m = item.mesh
+                let vn = mesh_normals(m)
+                let nv = m.positions.len()
+                let tn = m.triangle_count()
+                loop (t: u64 = 0) {
+                    if t >= tn { break }
+                    let i0 = m.indices.get(t * 3) catch { NotFound {} => 0 }
+                    let i1 = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
+                    let i2 = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+                    if i0 >= nv || i1 >= nv || i2 >= nv { continue(t + 1) }
+                    let p0 = m.positions.get(i0) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+                    let p1 = m.positions.get(i1) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+                    let p2 = m.positions.get(i2) catch { NotFound {} => sculta_core.math.Vec3.zero() }
+                    let v0 = p0.sub(cam.eye)
+                    let v1 = p1.sub(cam.eye)
+                    let v2 = p2.sub(cam.eye)
+                    let z0c = v0.dot(forward)
+                    let z1c = v1.dot(forward)
+                    let z2c = v2.dot(forward)
+                    if z0c <= near || z1c <= near || z2c <= near { continue(t + 1) }
+                    let fx0 = ((v0.dot(right) / z0c) / aspect_scale + 1.0) * 0.5 * wf
+                    let fy0 = (1.0 - (v0.dot(up) / z0c) / scale) * 0.5 * hf
+                    let fx1 = ((v1.dot(right) / z1c) / aspect_scale + 1.0) * 0.5 * wf
+                    let fy1 = (1.0 - (v1.dot(up) / z1c) / scale) * 0.5 * hf
+                    let fx2 = ((v2.dot(right) / z2c) / aspect_scale + 1.0) * 0.5 * wf
+                    let fy2 = (1.0 - (v2.dot(up) / z2c) / scale) * 0.5 * hf
+                    let area = edge(fx0, fy0, fx1, fy1, fx2, fy2)
+                    if sculta_core.math.abs_f64(area) < 0.0000001 { continue(t + 1) }
+                    let lo_x = min3(fx0, fx1, fx2)
+                    let hi_x = max3(fx0, fx1, fx2)
+                    let lo_y = min3(fy0, fy1, fy2)
+                    let hi_y = max3(fy0, fy1, fy2)
+                    if hi_x < 0.0 || hi_y < 0.0 || lo_x > wf || lo_y > hf { continue(t + 1) }
+                    let ix0 = if lo_x < 0.0 { 0 } else { sculta_core.math.floor_f64(lo_x).to_u64() }
+                    let iy0 = if lo_y < 0.0 { 0 } else { sculta_core.math.floor_f64(lo_y).to_u64() }
+                    let ix1 = if hi_x > wf - 1.0 { w - 1 } else { sculta_core.math.floor_f64(hi_x).to_u64() }
+                    let iy1 = if hi_y > hf - 1.0 { h - 1 } else { sculta_core.math.floor_f64(hi_y).to_u64() }
+                    let fnrm = p1.sub(p0).cross(p2.sub(p0)).norm()
+                    let n0 = vn.get(i0) catch { NotFound {} => fnrm }
+                    let n1 = vn.get(i1) catch { NotFound {} => fnrm }
+                    let n2 = vn.get(i2) catch { NotFound {} => fnrm }
+                    loop (y: u64 = iy0) {
+                        if y > iy1 { break }
+                        let py = y.to_f64() + 0.5
+                        loop (x: u64 = ix0) {
+                            if x > ix1 { break }
+                            let px = x.to_f64() + 0.5
+                            let e0 = edge(fx1, fy1, fx2, fy2, px, py)
+                            let e1 = edge(fx2, fy2, fx0, fy0, px, py)
+                            let e2 = edge(fx0, fy0, fx1, fy1, px, py)
+                            let inside = if area > 0.0 { e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0 } else { e0 <= 0.0 && e1 <= 0.0 && e2 <= 0.0 }
+                            if inside {
+                                let b0 = e0 / area
+                                let b1 = e1 / area
+                                let b2 = e2 / area
+                                let invz = b0 / z0c + b1 / z1c + b2 / z2c
+                                let zview = 1.0 / invz
+                                let pix_idx = y * w + x
+                                let zcell = zbuf.items.slice_mut(pix_idx, pix_idx + 1)
+                                if zview < zcell[0] {
+                                    let t0 = b0 / z0c
+                                    let t1 = b1 / z1c
+                                    let t2 = b2 / z2c
+                                    let pinv = 1.0 / (t0 + t1 + t2)
+                                    let pw = p0.scale(t0 * pinv).add(p1.scale(t1 * pinv)).add(p2.scale(t2 * pinv))
+                                    let nw = n0.scale(t0 * pinv).add(n1.scale(t1 * pinv)).add(n2.scale(t2 * pinv))
+                                    let col = shade_fragment(pw, nw, fnrm, item, env)
+                                    zcell[0] = zview
+                                    let ci = pix_idx * 4
+                                    let ccell = out.items.slice_mut(ci, ci + 4)
+                                    ccell[0] = col.0
+                                    ccell[1] = col.1
+                                    ccell[2] = col.2
+                                    ccell[3] = 255u8
+                                }
                             }
-                            continue(ti + 1, cz, cr, cg, cb)
+                            continue(x + 1)
                         }
+                        continue(y + 1)
                     }
-                    .None => (bz, br, bg, bb)
+                    continue(t + 1)
                 }
-                continue(ii + 1, bz2, br2, bg2, bb2)
             }
-            out.push(hit.1); out.push(hit.2); out.push(hit.3); out.push(255u8)
+            .None => {}
+        }
+        continue(ii + 1)
+    }
+    loop (y: u64 = 0) {
+        if y >= h { break }
+        let ny = (y.to_f64() + 0.5) / hf * 2.0 - 1.0
+        loop (x: u64 = 0) {
+            if x >= w { break }
+            let nx = (x.to_f64() + 0.5) / wf * 2.0 - 1.0
+            let vig = 1.0 - 0.28 * (nx * nx * 0.55 + ny * ny * 0.35)
+            let ci = (y * w + x) * 4
+            let cell = out.items.slice_mut(ci, ci + 4)
+            cell[0] = clamp_u8(cell[0].to_f64() * vig)
+            cell[1] = clamp_u8(cell[1].to_f64() * vig)
+            cell[2] = clamp_u8(cell[2].to_f64() * vig)
             continue(x + 1)
         }
         continue(y + 1)
@@ -395,30 +819,24 @@ pub fn render_scene_rgba(scene: sculta_core.scene.Scene, width: u64, height: u64
     out
 }
 
-fn downscale_2x(src: Vec<u8>, w: u64, h: u64) -> Vec<u8> {
-    let ow = w / 2
-    let oh = h / 2
-    let out: Vec<u8> = []
+fn downscale_2x(w: u64, h: u64, src: Vec<u8>) -> Vec<u8> {
+    let out = Vec.filled<u8>(w * h * 4, 255u8)
+    let sw = w * 2
     loop (y: u64 = 0) {
-        if y >= oh { break }
+        if y >= h { break }
         loop (x: u64 = 0) {
-            if x >= ow { break }
-            let sx = x * 2
-            let sy = y * 2
-            let i00 = (sy * w + sx) * 4
-            let i10 = (sy * w + sx + 1) * 4
-            let i01 = ((sy + 1) * w + sx) * 4
-            let i11 = ((sy + 1) * w + sx + 1) * 4
-            loop (c: u64 = 0) {
-                if c >= 4 { break }
-                let v00 = src.get(i00+c) catch { NotFound {} => 0u8 }
-                let v10 = src.get(i10+c) catch { NotFound {} => 0u8 }
-                let v01 = src.get(i01+c) catch { NotFound {} => 0u8 }
-                let v11 = src.get(i11+c) catch { NotFound {} => 0u8 }
-                let avg = (v00.to_u64() + v10.to_u64() + v01.to_u64() + v11.to_u64()) / 4
-                out.push(avg.to_u8())
-                continue(c + 1)
-            }
+            if x >= w { break }
+            let o = (y * w + x) * 4
+            let ocell = out.items.slice_mut(o, o + 4)
+            let s00 = ((y * 2) * sw + x * 2) * 4
+            let s10 = s00 + 4
+            let s01 = s00 + sw * 4
+            let s11 = s01 + 4
+            let c = src.items
+            ocell[0] = clamp_u8((c[s00].to_f64() + c[s10].to_f64() + c[s01].to_f64() + c[s11].to_f64()) * 0.25)
+            ocell[1] = clamp_u8((c[s00 + 1].to_f64() + c[s10 + 1].to_f64() + c[s01 + 1].to_f64() + c[s11 + 1].to_f64()) * 0.25)
+            ocell[2] = clamp_u8((c[s00 + 2].to_f64() + c[s10 + 2].to_f64() + c[s01 + 2].to_f64() + c[s11 + 2].to_f64()) * 0.25)
+            ocell[3] = 255u8
             continue(x + 1)
         }
         continue(y + 1)
@@ -427,11 +845,13 @@ fn downscale_2x(src: Vec<u8>, w: u64, h: u64) -> Vec<u8> {
 }
 
 pub fn render_scene_png(scene: sculta_core.scene.Scene, width: u64, height: u64) -> Vec<u8> {
-    let cam = Camera { eye: sculta_core.math.Vec3.new(3.2, -4.2, 3.2), target: sculta_core.math.Vec3.new(0.0,0.0,0.2), fov_deg: 45.0 }
-    let w2 = width * 2
-    let h2 = height * 2
-    let rgba2 = render_scene_rgba(scene, w2, h2, cam)
-    let rgba = downscale_2x(rgba2, w2, h2)
+    let cam = Camera {
+        eye: sculta_core.math.Vec3.new(3.5, -5.1, 3.1)
+        target: sculta_core.math.Vec3.new(0.05, 0.0, 0.72)
+        fov_deg: 38.0
+    }
+    let ss = render_scene_rgba(scene, width * 2, height * 2, cam)
+    let rgba = downscale_2x(width, height, ss)
     sculta_core.png.encode_rgba(width, height, rgba)
 }
 

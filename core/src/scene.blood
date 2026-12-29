@@ -87,7 +87,7 @@ test "scene merge" {
 
 pub fn Scene.add_material(move s: Scene, move name: str, move mesh: sculta_core.mesh.Mesh, r: u8, g: u8, b: u8, roughness: f64, metallic: f64) -> Scene {
     let items = s.items
-    items.push(Item { name, mesh, r, g, b, roughness: sculta_core.math.clamp_f64(roughness, 0.08, 1.0), metallic: sculta_core.math.clamp_f64(metallic, 0.0, 1.0), texture_scale: 0.0 })
+    items.push(Item { name, mesh, r, g, b, roughness: sculta_core.math.clamp_f64(roughness, 0.03, 1.0), metallic: sculta_core.math.clamp_f64(metallic, 0.0, 1.0), texture_scale: 0.0 })
     Scene { items }
 }
 
@@ -102,6 +102,6 @@ test "scene material bounds" {
 
 pub fn Scene.add_checker(move s: Scene, move name: str, move mesh: sculta_core.mesh.Mesh, r: u8, g: u8, b: u8, roughness: f64, metallic: f64, texture_scale: f64) -> Scene {
     let items = s.items
-    items.push(Item { name, mesh, r, g, b, roughness: sculta_core.math.clamp_f64(roughness, 0.08, 1.0), metallic: sculta_core.math.clamp_f64(metallic, 0.0, 1.0), texture_scale: sculta_core.math.max_f64(texture_scale, 0.0) })
+    items.push(Item { name, mesh, r, g, b, roughness: sculta_core.math.clamp_f64(roughness, 0.03, 1.0), metallic: sculta_core.math.clamp_f64(metallic, 0.0, 1.0), texture_scale: sculta_core.math.max_f64(texture_scale, 0.0) })
     Scene { items }
 }

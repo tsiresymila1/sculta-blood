@@ -89,52 +89,68 @@ pub fn inspect_expr(expr: str) -> str fails { std.Malformed } {
 
 pub fn tea_scene() -> sculta_core.scene.Scene {
     let s = sculta_core.scene.Scene.empty()
-    // table ground
-    let ground = sculta_core.geom.cyl_mesh(6.0, 0.08, 64)
-    let ground2 = ground.translate(sculta_core.math.Vec3.new(0.0, 0.0, -0.95))
-    let s0 = s.add_checker("ground", ground2, 210u8, 205u8, 195u8, 0.8, 0.0, 2.0)
-    // saucer
-    let saucer = sculta_core.geom.cyl_mesh(2.1, 0.10, 64)
-    let saucer2 = saucer.translate(sculta_core.math.Vec3.new(0.0, 0.0, -0.82))
-    let s2 = s0.add_colored("saucer", saucer2, 242u8, 242u8, 238u8)
-    let saucer_in = sculta_core.geom.cyl_mesh(1.5, 0.04, 64)
-    let saucer_in2 = saucer_in.translate(sculta_core.math.Vec3.new(0.0, 0.0, -0.76))
-    let s3 = s2.add_colored("saucer_inner", saucer_in2, 232u8, 232u8, 228u8)
 
-    // cup outer
-    let cup = sculta_core.geom.cyl_mesh(1.15, 1.7, 64)
-    let cup2 = cup.translate(sculta_core.math.Vec3.new(0.0, 0.0, 0.15))
-    let s4 = s3.add_material("cup", cup2, 248u8, 248u8, 244u8, 0.18, 0.0)
-    // inner wall hint (darker)
-    let inner = sculta_core.geom.cyl_mesh(1.0, 1.55, 64)
-    let inner2 = inner.translate(sculta_core.math.Vec3.new(0.0, 0.0, 0.28))
-    let s5 = s4.add_colored("cup_inner", inner2, 225u8, 225u8, 220u8)
-    // tea
-    let tea = sculta_core.geom.cyl_mesh(0.98, 0.12, 64)
-    let tea2 = tea.translate(sculta_core.math.Vec3.new(0.0, 0.0, 0.92))
-    let s6 = s5.add_material("tea", tea2, 126u8, 66u8, 30u8, 0.12, 0.0)
+    // large wooden table (tessellated so no triangle crosses the camera near plane)
+    let table = sculta_core.geom.grid_mesh(80.0, 160, 0.0)
+    let s1 = s.add_checker("table", table, 134u8, 88u8, 52u8, 0.55, 0.0, 1.0)
 
-    // handle (rounded by segments)
-    let h1 = sculta_core.geom.box_mesh(0.16, 0.45, 1.0)
-    let h1b = h1.translate(sculta_core.math.Vec3.new(1.28, 0.0, 0.18))
-    let s7 = s6.add_colored("handle", h1b, 246u8, 246u8, 242u8)
-    let h2 = sculta_core.geom.box_mesh(0.16, 0.45, 0.18)
-    let h2b = h2.translate(sculta_core.math.Vec3.new(1.10, 0.0, 0.68))
-    let s8 = s7.add_colored("handle_top", h2b, 246u8, 246u8, 242u8)
-    let h3 = sculta_core.geom.box_mesh(0.16, 0.45, 0.18)
-    let h3b = h3.translate(sculta_core.math.Vec3.new(1.10, 0.0, -0.32))
-    let s9 = s8.add_colored("handle_bottom", h3b, 246u8, 246u8, 242u8)
+    // shallow porcelain saucer (lathe dish, concave top, cup seat at z = 0.065)
+    let sp: Vec<f64> = []
+    sp.push(0.0); sp.push(0.0)
+    sp.push(1.60); sp.push(0.0)
+    sp.push(1.82); sp.push(0.03)
+    sp.push(1.95); sp.push(0.09)
+    sp.push(2.00); sp.push(0.155)
+    sp.push(1.965); sp.push(0.175)
+    sp.push(1.90); sp.push(0.16)
+    sp.push(1.60); sp.push(0.10)
+    sp.push(1.20); sp.push(0.075)
+    sp.push(0.85); sp.push(0.068)
+    sp.push(0.55); sp.push(0.065)
+    sp.push(0.0); sp.push(0.065)
+    let saucer = sculta_core.geom.lathe_mesh(sp, 96)
+    let s2 = s1.add_material("saucer", saucer, 248u8, 244u8, 238u8, 0.10, 0.0)
 
-    // steam puffs
-    let p1 = sculta_core.geom.sphere_mesh(0.18, 12, 8)
-    let p1b = p1.translate(sculta_core.math.Vec3.new(-0.1, 0.0, 1.35))
-    let s10 = s9.add_colored("steam1", p1b, 220u8, 220u8, 225u8)
-    let p2 = sculta_core.geom.sphere_mesh(0.14, 12, 8)
-    let p2b = p2.translate(sculta_core.math.Vec3.new(0.15, -0.05, 1.65))
-    let s11 = s10.add_colored("steam2", p2b, 225u8, 225u8, 230u8)
-    let p3 = sculta_core.geom.sphere_mesh(0.10, 12, 8)
-    let p3b = p3.translate(sculta_core.math.Vec3.new(-0.05, 0.05, 1.9))
-    s11.add_colored("steam3", p3b, 230u8, 230u8, 235u8)
+    // hollow porcelain cup: outer wall, rounded rim, inner wall, closed floor
+    let cp: Vec<f64> = []
+    cp.push(0.0); cp.push(0.065)
+    cp.push(0.70); cp.push(0.065)
+    cp.push(0.80); cp.push(0.11)
+    cp.push(0.95); cp.push(0.22)
+    cp.push(1.04); cp.push(0.42)
+    cp.push(1.075); cp.push(0.78)
+    cp.push(1.078); cp.push(1.12)
+    cp.push(1.07); cp.push(1.36)
+    cp.push(1.05); cp.push(1.41)
+    cp.push(1.00); cp.push(1.43)
+    cp.push(0.955); cp.push(1.40)
+    cp.push(0.945); cp.push(1.12)
+    cp.push(0.93); cp.push(0.78)
+    cp.push(0.90); cp.push(0.42)
+    cp.push(0.80); cp.push(0.30)
+    cp.push(0.68); cp.push(0.22)
+    cp.push(0.50); cp.push(0.19)
+    cp.push(0.0); cp.push(0.19)
+    let cup = sculta_core.geom.lathe_mesh(cp, 96)
+    let s3 = s2.add_material("cup", cup, 248u8, 245u8, 240u8, 0.08, 0.0)
+
+    // glossy dark tea with a slight meniscus
+    let tp: Vec<f64> = []
+    tp.push(0.0); tp.push(1.10)
+    tp.push(0.92); tp.push(1.10)
+    tp.push(0.945); tp.push(1.18)
+    tp.push(0.949); tp.push(1.236)
+    tp.push(0.92); tp.push(1.230)
+    tp.push(0.55); tp.push(1.228)
+    tp.push(0.0); tp.push(1.227)
+    let tea = sculta_core.geom.lathe_mesh(tp, 96)
+    let s4 = s3.add_material("tea", tea, 74u8, 29u8, 8u8, 0.03, 0.0)
+
+    // curved porcelain handle (tube swept along an arc in the XZ plane)
+    let handle = sculta_core.geom.tube_arc_mesh(1.005, 0.78, 0.42, 0.05, -90.0, 90.0, 32, 14)
+    let s5 = s4.add_material("handle", handle, 248u8, 245u8, 240u8, 0.08, 0.0)
+
+    s5
 }
 
 pub fn scene_demo() -> str {
