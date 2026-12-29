@@ -131,20 +131,48 @@ test "stl export contains solid" {
 
 pub fn mesh_to_step(name: str, m: sculta_blood.mesh.Mesh) -> str {
     let out = ""
-    out.push("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('sculta-blood export'),'2;1');\n")
-    out.push("FILE_NAME('")
-    out.push(name)
-    out.push(".step','',(''),(''),'sculta-blood','','');\n")
+    out.push("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('sculta-blood STEP export'),'2;1');\n")
+    out.push("FILE_NAME('"); out.push(name); out.push(".step','',(''),(''),'sculta-blood','','');\n")
     out.push("FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n")
     let n = m.positions.len()
+    let tn = m.triangle_count()
+    // points + vertex points
     loop (i: u64 = 0) {
         if i >= n { break }
         let p = m.positions.get(i) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
-        out.push("#"); std.text.push_u64(mut out, i + 1)
-        out.push("=CARTESIAN_POINT('',(")
-        out.push(fmt_f64(p.x)); out.push(","); out.push(fmt_f64(p.y)); out.push(","); out.push(fmt_f64(p.z))
-        out.push("));\n")
+        let id = 100 + i*10
+        out.push("#"); std.text.push_u64(mut out, id); out.push("=CARTESIAN_POINT('',(")
+        out.push(fmt_f64(p.x)); out.push(","); out.push(fmt_f64(p.y)); out.push(","); out.push(fmt_f64(p.z)); out.push("));\n")
+        out.push("#"); std.text.push_u64(mut out, id+1); out.push("=VERTEX_POINT('',#"); std.text.push_u64(mut out, id); out.push(");\n")
         continue(i + 1)
+    }
+    // faces
+    out.push("#10=CLOSED_SHELL('shell',(")
+    loop (t: u64 = 0) {
+        if t >= tn { break }
+        let fid = 1000 + t*20
+        if t > 0 { out.push(",") }
+        out.push("#"); std.text.push_u64(mut out, fid+6)
+        continue(t + 1)
+    }
+    out.push("));\n#11=MANIFOLD_SOLID_BREP('solid',#10);\n")
+    loop (t: u64 = 0) {
+        if t >= tn { break }
+        let i0 = m.indices.get(t*3) catch { NotFound {} => 0 }
+        let i1 = m.indices.get(t*3+1) catch { NotFound {} => 0 }
+        let i2 = m.indices.get(t*3+2) catch { NotFound {} => 0 }
+        let fid = 1000 + t*20
+        let v0 = 100 + i0*10 + 1
+        let v1 = 100 + i1*10 + 1
+        let v2 = 100 + i2*10 + 1
+        out.push("#"); std.text.push_u64(mut out, fid); out.push("=POLY_LOOP('',(#"); std.text.push_u64(mut out, v0); out.push(",#"); std.text.push_u64(mut out, v1); out.push(",#"); std.text.push_u64(mut out, v2); out.push("));\n")
+        out.push("#"); std.text.push_u64(mut out, fid+1); out.push("=FACE_OUTER_BOUND('',#"); std.text.push_u64(mut out, fid); out.push(",.T.);\n")
+        out.push("#"); std.text.push_u64(mut out, fid+2); out.push("=PLANE('',#"); std.text.push_u64(mut out, fid+3); out.push(");\n")
+        out.push("#"); std.text.push_u64(mut out, fid+3); out.push("=AXIS2_PLACEMENT_3D('',#"); std.text.push_u64(mut out, 100 + i0*10); out.push(",#"); std.text.push_u64(mut out, fid+4); out.push(",#"); std.text.push_u64(mut out, fid+5); out.push(");\n")
+        out.push("#"); std.text.push_u64(mut out, fid+4); out.push("=DIRECTION('',(0.0,0.0,1.0));\n")
+        out.push("#"); std.text.push_u64(mut out, fid+5); out.push("=DIRECTION('',(1.0,0.0,0.0));\n")
+        out.push("#"); std.text.push_u64(mut out, fid+6); out.push("=ADVANCED_FACE('',(#"); std.text.push_u64(mut out, fid+1); out.push("),#"); std.text.push_u64(mut out, fid+2); out.push(",.T.);\n")
+        continue(t + 1)
     }
     out.push("ENDSEC;\nEND-ISO-10303-21;\n")
     out

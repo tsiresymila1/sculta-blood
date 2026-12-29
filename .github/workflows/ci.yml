@@ -56,7 +56,7 @@ jobs:
         run: ./realtime/scripts/fetch_wgpu.sh && mkdir -p vendor && cp -R realtime/vendor/wgpu-linux-x86_64 vendor/
       - name: Check / Test / Build
         env:
-          LD_LIBRARY_PATH: /usr/local/lib
+          LD_LIBRARY_PATH: /usr/local/lib:${{ github.workspace }}/realtime/vendor/wgpu-linux-x86_64/lib:${{ github.workspace }}/vendor/wgpu-linux-x86_64/lib
         run: |
           /tmp/blood/blood --version
           /tmp/blood/blood check
