@@ -1,7 +1,7 @@
 namespace sculta_blood
 
 pub fn greet() -> str {
-    "sculta-blood - parametric 3D engine (Blood)\n\nCommands:\n  demo                         Run demo\n  eval <expr>                  Evaluate expression (summary)\n  inspect <expr>               Inspect bounds/size/counts\n  obj <expr>                   Export OBJ to stdout\n  stl <expr>                   Export STL to stdout\n  export <expr> <file.obj>     Export OBJ to file\n  render <expr> [file.ppm]     Render software PPM image\n  view <expr|file.obj>         Realtime GPU view (SDL3+wgpu)\n  scene                        Scene demo\n  info                         Engine info\n  help                         Show help\n\nExpr: box(w,h,d) | cyl(r,h[,segs]) | sphere(r[,segs,rings]) | move(x,y,z) | scale(s) | rotatex/y/z(deg) | merge(<expr>) | cut(<expr>)\n"
+    "sculta-blood - parametric 3D engine (Blood)\n\nCommands:\n  demo                         Run demo\n  eval <expr>                  Evaluate expression (summary)\n  inspect <expr>               Inspect bounds/size/counts\n  obj <expr>                   Export OBJ to stdout\n  stl <expr>                   Export STL to stdout\n  export <expr> <file.obj>     Export OBJ to file\n  render <expr> [file.ppm]     Render software PPM image\n  view <expr|file.obj>         Realtime GPU view (SDL3+wgpu)\n  scene                        Scene demo\n  info                         Engine info\n  setup                        Download wgpu-native libs\n  help                         Show help\n\nExpr: box(w,h,d) | cyl(r,h[,segs]) | sphere(r[,segs,rings]) | move(x,y,z) | scale(s) | rotatex/y/z(deg) | merge(<expr>) | cut(<expr>)\n"
 }
 
 pub fn demo_expr() -> str {
@@ -191,6 +191,15 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
             return 0
         } else if cmd == "help" || cmd == "--help" || cmd == "-h" {
             std.sys.Stdio.write_out(greet())?
+            return 0
+        } else if cmd == "setup" {
+            std.sys.Stdio.write_out("fetching wgpu-native libs...\n")?
+            let result = std.sys.Process.run(std.sys.command("./realtime/scripts/fetch_wgpu.sh")) catch {
+                std.sys.Nonzero { .. } => { std.sys.Stdio.write_out("setup failed\n")?; return 1 }
+                _ => ?
+            }
+            std.sys.Stdio.write_out(result.stdout)?
+            std.sys.Stdio.write_out("ok\n")?
             return 0
         } else if cmd == "view" {
             let expr = if n > 1 { args.get(1) catch { NotFound {} => demo_expr() } } else { demo_expr() }
