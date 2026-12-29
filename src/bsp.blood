@@ -1,0 +1,15 @@
+namespace sculta_blood.bsp
+
+pub struct Plane {
+    p: sculta_blood.math.Vec3
+    n: sculta_blood.math.Vec3
+}
+
+pub fn Plane.from_points(a: sculta_blood.math.Vec3, b: sculta_blood.math.Vec3, c: sculta_blood.math.Vec3) -> Plane {
+    let n = b.sub(a).cross(c.sub(a)).norm()
+    Plane { p: a, n }
+}
+
+pub fn Plane.classify_point(pl: Plane, p: sculta_blood.math.Vec3) -> f64 {
+    p.sub(pl.p).dot(pl.n)
+}
