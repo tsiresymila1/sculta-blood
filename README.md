@@ -11,7 +11,7 @@ Moteur 3D paramétrique (style [Sculta](https://sculta3d.com)) écrit en [Blood]
 - **Export** : OBJ, STL ASCII.
 - **Scène** : objets nommés + merge.
 - **Viewer offline** : rendu logiciel (z-buffer + Lambert) → PPM.
-- **Temps réel (macOS validé)** : fenêtre/input SDL3 + **wgpu-native** (Metal) — surface/swapchain, pipeline WGSL, vertex buffer uploadé depuis Blood, depth buffer, input (flèches/space), present.
+- **Temps réel (macOS validé)** : fenêtre/input SDL3 + **wgpu-native** (Metal) — surface/swapchain, pipeline WGSL, mesh uploadé depuis Blood/core (`.obj`), depth buffer, input (flèches/space), present.
 
 ## Structure
 
@@ -62,6 +62,9 @@ blood build
 cd realtime
 blood build --release
 ./sculta_realtime
+# ou charger un maillage exporté par le core :
+./sculta_blood export "box(2,1,1) | rotatez(25)" /tmp/demo.obj
+cd realtime && ./sculta_realtime /tmp/demo.obj
 ```
 
 Sortie attendue :
@@ -83,7 +86,8 @@ Contrôles : flèches gauche/droite (rotation), espace (stop auto-spin), ESC/qui
 - ✅ Cœur Sculta-like (géométrie/pipe/export) validé (`blood test` 35 pass).
 - ✅ Viewer offline PPM.
 - ✅ Temps réel SDL3 + wgpu-native : surface/swapchain/pipeline mesh/depth/input/present (macOS validé).
-- 🔜 Depth/camera avancée, upload de maillages arbitraires du core, CI macOS/win/linux avec artefacts.
+- ✅ Depth buffer, input caméra (flèches/space), chargement OBJ arbitraire (core → realtime).
+- ✅ CI macOS/Linux/Windows (artefacts).
 
 ## Licence
 

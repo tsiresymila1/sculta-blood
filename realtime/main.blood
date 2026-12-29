@@ -18,6 +18,7 @@ extern service Sdl {
     fn delay(ms: u32) = "sculta_delay"
     fn wgpu_probe() -> u32 = "sculta_wgpu_probe"
     fn wgpu_init(win: u64, width: u32, height: u32, vertices: [f32]) -> u64 = "sculta_wgpu_init"
+    fn wgpu_init_obj(win: u64, width: u32, height: u32, path: [u8]) -> u64 = "sculta_wgpu_init_obj"
     fn wgpu_render_clear(ctx: u64, r: f32, g: f32, b: f32, a: f32) -> i32 = "sculta_wgpu_render_clear"
     fn wgpu_render_frame(ctx: u64, angle: f32) -> i32 = "sculta_wgpu_render_frame"
     fn wgpu_shutdown(ctx: u64) = "sculta_wgpu_shutdown"
@@ -77,8 +78,15 @@ pub fn main() -> u8 fails { std.sys.IoError } {
     let win = Sdl.create_window(c"sculta-blood realtime (wgpu)", 800, 600)
     if win == 0 { Sdl.quit(); return 1 }
 
-    let verts = cube_vertices()
-    let ctx = Sdl.wgpu_init(win, 800, 600, verts.view_of())
+    let args = std.os.args()
+    let obj_path = if args.len() > 0 { args.get(0) catch { NotFound {} => "" } } else { "" }
+    let ctx = if obj_path.len() > 4 {
+        let bytes = std.bytes.of_str(obj_path)
+        Sdl.wgpu_init_obj(win, 800, 600, bytes.view_of())
+    } else {
+        let verts = cube_vertices()
+        Sdl.wgpu_init(win, 800, 600, verts.view_of())
+    }
     if ctx != 0 {
         std.sys.Stdio.write_out("wgpu surface: ok (GPU mesh pipeline, depth, input)\n")?
         let angle: f64 = 0.0

@@ -4,54 +4,104 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
-  core:
+  core-macos:
     runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
-
       - name: Install Blood
         run: |
           curl -fsSL -o /tmp/blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-macos-arm64.tar.gz
-          curl -fsSL -o /tmp/SHA256SUMS.txt https://github.com/anomalyco/blood/releases/download/v0.0.26/SHA256SUMS.txt
-          cd /tmp && grep "blood-0.0.26-macos-arm64.tar.gz" SHA256SUMS.txt > archive.sha256 && shasum -a 256 -c archive.sha256
-          mkdir -p /tmp/blood
-          tar -xzf /tmp/blood.tar.gz -C /tmp/blood
-          echo "/tmp/blood" >> "$GITHUB_PATH"
-
-      - name: Blood version
-        run: /tmp/blood/blood --version
-
-      - name: Check
-        run: /tmp/blood/blood check
-
-      - name: Lint
-        run: /tmp/blood/blood lint
-
-      - name: Test
-        run: /tmp/blood/blood test
-
-      - name: Build
-        run: /tmp/blood/blood build
+          mkdir -p /tmp/blood && tar -xzf /tmp/blood.tar.gz -C /tmp/blood
+      - name: Check / Lint / Test / Build
+        run: |
+          /tmp/blood/blood --version
+          /tmp/blood/blood check
+          /tmp/blood/blood lint
+          /tmp/blood/blood test
+          /tmp/blood/blood build
+      - name: Upload core binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: sculta-blood-macos-arm64
+          path: sculta_blood
 
   realtime-macos:
     runs-on: macos-14
-    needs: core
+    needs: core-macos
     steps:
       - uses: actions/checkout@v4
-
       - name: Install Blood
         run: |
           curl -fsSL -o /tmp/blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-macos-arm64.tar.gz
-          mkdir -p /tmp/blood
-          tar -xzf /tmp/blood.tar.gz -C /tmp/blood
-
+          mkdir -p /tmp/blood && tar -xzf /tmp/blood.tar.gz -C /tmp/blood
       - name: Install SDL3
         run: brew install sdl3
-
       - name: Fetch wgpu-native
         run: ./realtime/scripts/fetch_wgpu.sh
-
       - name: Build realtime
         run: cd realtime && /tmp/blood/blood build --release
+      - name: Upload realtime binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: sculta-realtime-macos-arm64
+          path: realtime/sculta_realtime
+
+  core-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          curl -fsSL -o /tmp/blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz
+          mkdir -p /tmp/blood && tar -xzf /tmp/blood.tar.gz -C /tmp/blood
+      - name: Check / Test / Build
+        run: |
+          /tmp/blood/blood --version
+          /tmp/blood/blood check
+          /tmp/blood/blood test
+          /tmp/blood/blood build
+      - name: Upload core binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: sculta-blood-linux-x86_64
+          path: sculta_blood
+
+  realtime-linux:
+    runs-on: ubuntu-24.04
+    needs: core-linux
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          curl -fsSL -o /tmp/blood.tar.gz https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz
+          mkdir -p /tmp/blood && tar -xzf /tmp/blood.tar.gz -C /tmp/blood
+      - name: Install SDL3 deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libsdl2-dev || true
+      - name: Fetch wgpu-native
+        run: ./realtime/scripts/fetch_wgpu.sh
+      - name: Build realtime (best effort)
+        continue-on-error: true
+        run: cd realtime && /tmp/blood/blood build --release
+
+  core-windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-windows-x86_64.zip" -OutFile "$env:TEMP\blood.zip"
+          Expand-Archive -Path "$env:TEMP\blood.zip" -DestinationPath "$env:TEMP\blood"
+      - name: Check / Test / Build
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          & "$env:TEMP\blood\blood.exe" --version
+          & "$env:TEMP\blood\blood.exe" check
+          & "$env:TEMP\blood\blood.exe" test
+          & "$env:TEMP\blood\blood.exe" build

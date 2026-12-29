@@ -89,20 +89,44 @@ static void push_tri(Vertex *v, int *n, float ax,float ay,float az,float bx,floa
 static Vertex *make_cube_mesh(uint32_t *count) {
     Vertex *v = (Vertex*)malloc(sizeof(Vertex)*36);
     int n=0;
-    // front (z=-1)
     push_tri(v,&n,-1,-1,-1, 1,-1,-1, 1,1,-1); push_tri(v,&n,-1,-1,-1, 1,1,-1, -1,1,-1);
-    // back (z=1)
     push_tri(v,&n,-1,-1,1, 1,1,1, 1,-1,1); push_tri(v,&n,-1,-1,1, -1,1,1, 1,1,1);
-    // bottom (y=-1)
     push_tri(v,&n,-1,-1,-1, -1,-1,1, 1,-1,1); push_tri(v,&n,-1,-1,-1, 1,-1,1, 1,-1,-1);
-    // top (y=1)
     push_tri(v,&n,-1,1,-1, 1,1,1, -1,1,1); push_tri(v,&n,-1,1,-1, 1,1,-1, 1,1,1);
-    // left (x=-1)
     push_tri(v,&n,-1,-1,-1, -1,1,-1, -1,1,1); push_tri(v,&n,-1,-1,-1, -1,1,1, -1,-1,1);
-    // right (x=1)
     push_tri(v,&n,1,-1,-1, 1,-1,1, 1,1,1); push_tri(v,&n,1,-1,-1, 1,1,1, 1,1,-1);
     *count = (uint32_t)n;
     return v;
+}
+
+typedef struct { float x,y,z; } P3;
+
+static Vertex *load_obj_mesh(const char *path, uint32_t *count) {
+    FILE *f = fopen(path, "r");
+    if (!f) return NULL;
+    size_t capP=256, capF=256, nP=0, nV=0;
+    P3 *ps = (P3*)malloc(sizeof(P3)*capP);
+    Vertex *vs = (Vertex*)malloc(sizeof(Vertex)*capF);
+    char line[512];
+    while (fgets(line, sizeof(line), f)) {
+        if (line[0]=='v' && line[1]==' ') {
+            P3 p; if (sscanf(line+2, "%f %f %f", &p.x,&p.y,&p.z)==3) {
+                if (nP>=capP){capP*=2; ps=(P3*)realloc(ps,sizeof(P3)*capP);} ps[nP++]=p;
+            }
+        } else if (line[0]=='f' && line[1]==' ') {
+            int idx[64]; int nidx=0; char *p=line+2;
+            while(*p && nidx<64) { while(*p==' ')p++; if(!*p||*p=='\n')break; int vtx=atoi(p); if(vtx<0) vtx=(int)nP+vtx+1; idx[nidx++]=vtx; while(*p && *p!=' ' && *p!='\n') p++; }
+            for(int i=1;i+1<nidx;i++) {
+                int i0=idx[0]-1, i1=idx[i]-1, i2=idx[i+1]-1;
+                if(i0<0||i1<0||i2<0||(size_t)i0>=nP||(size_t)i1>=nP||(size_t)i2>=nP) continue;
+                if(nV+3>capF){capF*=2; vs=(Vertex*)realloc(vs,sizeof(Vertex)*capF);}
+                push_tri(vs,(int*)&nV, ps[i0].x,ps[i0].y,ps[i0].z, ps[i1].x,ps[i1].y,ps[i1].z, ps[i2].x,ps[i2].y,ps[i2].z);
+            }
+        }
+    }
+    fclose(f); free(ps);
+    if (nV==0){ free(vs); return NULL; }
+    *count = (uint32_t)nV; return vs;
 }
 
 static void build_mvp(float *out, float aspect, float angle) {
@@ -116,8 +140,7 @@ static void build_mvp(float *out, float aspect, float angle) {
     mat_mul(out, proj, tmp);
 }
 
-uint64_t sculta_wgpu_init(uint64_t window_ptr, uint32_t width, uint32_t height, const float *vertices, size_t floats_count) {
-    uint32_t vertex_count = (uint32_t)(floats_count / 6);
+static uint64_t sculta_wgpu_init_with_verts(uint64_t window_ptr, uint32_t width, uint32_t height, const Vertex *vertices, uint32_t vertex_count) {
     WgpuCtx *ctx = (WgpuCtx*)calloc(1, sizeof(WgpuCtx));
     if (!ctx) return 0;
     ctx->width = width; ctx->height = height;
@@ -173,7 +196,7 @@ uint64_t sculta_wgpu_init(uint64_t window_ptr, uint32_t width, uint32_t height, 
     config.alphaMode = WGPUCompositeAlphaMode_Auto;
     wgpuSurfaceConfigure(ctx->surface, &config);
 
-    // Mesh (uploaded from Blood/core)
+    // Mesh
     ctx->vertex_count = vertex_count;
     WGPUBufferDescriptor vb = {0};
     vb.size = (uint64_t)vertex_count * sizeof(Vertex);
@@ -324,6 +347,23 @@ int32_t sculta_wgpu_render_frame(uint64_t ctx_ptr, float angle) {
     wgpuSurfacePresent(ctx->surface);
     wgpuTextureRelease(st.texture);
     return 0;
+}
+
+uint64_t sculta_wgpu_init(uint64_t window_ptr, uint32_t width, uint32_t height, const float *vertices, size_t floats_count) {
+    uint32_t vertex_count = (uint32_t)(floats_count / 6);
+    return sculta_wgpu_init_with_verts(window_ptr, width, height, (const Vertex*)vertices, vertex_count);
+}
+
+uint64_t sculta_wgpu_init_obj(uint64_t window_ptr, uint32_t width, uint32_t height, const uint8_t *path, size_t path_len) {
+    char buf[1024];
+    size_t n = path_len < 1023 ? path_len : 1023;
+    memcpy(buf, path, n); buf[n] = 0;
+    uint32_t count = 0;
+    Vertex *verts = load_obj_mesh(buf, &count);
+    if (!verts) return 0;
+    uint64_t ctx = sculta_wgpu_init_with_verts(window_ptr, width, height, verts, count);
+    free(verts);
+    return ctx;
 }
 
 int32_t sculta_wgpu_render_clear(uint64_t ctx_ptr, float r, float g, float b, float a) {
