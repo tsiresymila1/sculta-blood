@@ -1,0 +1,134 @@
+namespace sculta_blood.png
+
+fn crc32(bytes: Vec<u8>) -> u32 {
+    let crc: u32 = 4294967295u32
+    let n = bytes.len()
+    loop (i: u64 = 0, c: u32 = crc) {
+        if i >= n { break c ^ 4294967295u32 }
+        let b = bytes.get(i) catch { NotFound {} => 0u8 }
+        let x = (c ^ b.to_u32()) & 255u32
+        // simple bit-by-bit (small inputs ok for tests; for images it's fine in release)
+        let poly: u32 = 3988292384u32
+        let v = loop (j: u64 = 0, vv: u32 = x) {
+            if j >= 8 { break vv }
+            let vv2 = if (vv & 1u32) == 1u32 { (vv >> 1) ^ poly } else { vv >> 1 }
+            continue(j + 1, vv2)
+        }
+        continue(i + 1, (c >> 8) ^ v)
+    }
+}
+
+fn adler32(bytes: Vec<u8>) -> u32 {
+    let n = bytes.len()
+    let res = loop (i: u64 = 0, a: u32 = 1u32, b: u32 = 0u32) {
+        if i >= n { break (a, b) }
+        let v = bytes.get(i) catch { NotFound {} => 0u8 }
+        let a2 = (a + v.to_u32()) % 65521u32
+        let b2 = (b + a2) % 65521u32
+        continue(i + 1, a2, b2)
+    }
+    (res.1 << 16) | res.0
+}
+
+fn push_u32_be(mut out: Vec<u8>, v: u32) {
+    out.push(((v >> 24) & 255u32).to_u8())
+    out.push(((v >> 16) & 255u32).to_u8())
+    out.push(((v >> 8) & 255u32).to_u8())
+    out.push((v & 255u32).to_u8())
+}
+
+fn push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 255u32).to_u8())
+    out.push(((v >> 8) & 255u32).to_u8())
+    out.push(((v >> 16) & 255u32).to_u8())
+    out.push(((v >> 24) & 255u32).to_u8())
+}
+
+fn chunk(mut out: Vec<u8>, t0: u8, t1: u8, t2: u8, t3: u8, data: Vec<u8>) {
+    push_u32_be(mut out, data.len().to_u32())
+    let crc_buf: Vec<u8> = []
+    crc_buf.push(t0); crc_buf.push(t1); crc_buf.push(t2); crc_buf.push(t3)
+    let dn = data.len()
+    loop (i: u64 = 0) {
+        if i >= dn { break }
+        let b = data.get(i) catch { NotFound {} => 0u8 }
+        crc_buf.push(b)
+        continue(i + 1)
+    }
+    out.push(t0); out.push(t1); out.push(t2); out.push(t3)
+    loop (i: u64 = 0) {
+        if i >= dn { break }
+        let b = data.get(i) catch { NotFound {} => 0u8 }
+        out.push(b)
+        continue(i + 1)
+    }
+    push_u32_be(mut out, crc32(crc_buf))
+}
+
+pub fn encode_rgba(width: u64, height: u64, rgba: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    // signature
+    out.push(137u8); out.push(80u8); out.push(78u8); out.push(71u8); out.push(13u8); out.push(10u8); out.push(26u8); out.push(10u8)
+
+    // IHDR
+    let ihdr: Vec<u8> = []
+    push_u32_be(mut ihdr, width.to_u32())
+    push_u32_be(mut ihdr, height.to_u32())
+    ihdr.push(8u8); ihdr.push(6u8); ihdr.push(0u8); ihdr.push(0u8); ihdr.push(0u8)
+    chunk(mut out, 73u8, 72u8, 68u8, 82u8, ihdr) // IHDR
+
+    // raw scanlines with filter 0
+    let raw: Vec<u8> = []
+    let row_bytes = width * 4
+    loop (y: u64 = 0) {
+        if y >= height { break }
+        raw.push(0u8) // filter None
+        loop (x: u64 = 0) {
+            if x >= row_bytes { break }
+            let idx = y * row_bytes + x
+            let b = rgba.get(idx) catch { NotFound {} => 0u8 }
+            raw.push(b)
+            continue(x + 1)
+        }
+        continue(y + 1)
+    }
+
+    // zlib header + stored deflate blocks
+    let z: Vec<u8> = []
+    z.push(120u8); z.push(1u8) // zlib header
+    let n = raw.len()
+    loop (pos: u64 = 0) {
+        if pos >= n { break }
+        let remain = n - pos
+        let block = if remain > 65535 { 65535 } else { remain }
+        let bfinal = if pos + block >= n { 1u8 } else { 0u8 }
+        z.push(bfinal) // BFINAL=1/0, BTYPE=00
+        let blen = block.to_u32()
+        push_u32_le(mut z, blen & 65535u32)
+        let nlen = (65535u32 ^ (blen & 65535u32))
+        push_u32_le(mut z, nlen)
+        loop (i: u64 = 0) {
+            if i >= block { break }
+            let b = raw.get(pos + i) catch { NotFound {} => 0u8 }
+            z.push(b)
+            continue(i + 1)
+        }
+        continue(pos + block)
+    }
+    push_u32_be(mut z, adler32(raw))
+
+    chunk(mut out, 73u8, 68u8, 65u8, 84u8, z) // IDAT
+    let empty: Vec<u8> = []
+    chunk(mut out, 73u8, 69u8, 78u8, 68u8, empty) // IEND
+    out
+}
+
+test "png signature" {
+    let rgba: Vec<u8> = [255u8, 0u8, 0u8, 255u8]
+    let png = encode_rgba(1, 1, rgba)
+    assert png.len() > 20
+    let b0 = png.get(0) catch { NotFound {} => 0u8 }
+    let b1 = png.get(1) catch { NotFound {} => 0u8 }
+    assert b0 == 137u8
+    assert b1 == 80u8
+}

@@ -10,7 +10,7 @@ Moteur 3D paramétrique (style [Sculta](https://sculta3d.com)) écrit en [Blood]
 - **DSL pipe (Sculta-like)** : `box(4,2,0.4) | move(0,0,0) | rotatez(25) | cut(box(1,1,4))`.
 - **Export** : OBJ, STL ASCII.
 - **Scène** : objets nommés + merge.
-- **Viewer offline** : rendu logiciel (z-buffer + Lambert) → PPM.
+- **Viewer offline / image** : rendu logiciel (z-buffer + Lambert) → **PNG** (ou PPM).
 - **Temps réel (macOS validé)** : fenêtre/input SDL3 + **wgpu-native** (Metal) — surface/swapchain, pipeline WGSL, mesh uploadé depuis Blood/core (`.obj`), depth buffer, input (flèches/space), present.
 
 ## Structure

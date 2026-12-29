@@ -1,7 +1,7 @@
 namespace sculta_blood
 
 pub fn greet() -> str {
-    "sculta-blood - parametric 3D engine (Blood)\n\nCommands:\n  demo                         Run demo\n  eval <expr>                  Evaluate expression (summary)\n  inspect <expr>               Inspect bounds/size/counts\n  obj <expr>                   Export OBJ to stdout\n  stl <expr>                   Export STL to stdout\n  export <expr> <file.obj>     Export OBJ to file\n  render <expr> [file.ppm]     Render software PPM image\n  view <expr|file.obj>         Realtime GPU view (SDL3+wgpu)\n  scene                        Scene demo\n  info                         Engine info\n  setup                        Download wgpu-native libs\n  help                         Show help\n\nExpr: box(w,h,d) | cyl(r,h[,segs]) | sphere(r[,segs,rings]) | move(x,y,z) | scale(s) | rotatex/y/z(deg) | merge(<expr>) | cut(<expr>)\n"
+    "sculta-blood - parametric 3D engine (Blood)\n\nCommands:\n  demo                         Run demo\n  eval <expr>                  Evaluate expression (summary)\n  inspect <expr>               Inspect bounds/size/counts\n  obj <expr>                   Export OBJ to stdout\n  stl <expr>                   Export STL to stdout\n  export <expr> <file.obj>     Export OBJ to file\n  render <expr> [file.png]     Render image (PNG or PPM)\n  view <expr|file.obj>         Realtime GPU view (SDL3+wgpu)\n  scene                        Scene demo\n  info                         Engine info\n  setup                        Download wgpu-native libs\n  help                         Show help\n\nExpr: box(w,h,d) | cyl(r,h[,segs]) | sphere(r[,segs,rings]) | move(x,y,z) | scale(s) | rotatex/y/z(deg) | merge(<expr>) | cut(<expr>)\n"
 }
 
 pub fn demo_expr() -> str {
@@ -52,6 +52,12 @@ pub fn eval_to_stl(name: str, expr: str) -> str fails { std.Malformed } {
 pub fn eval_to_ppm(expr: str, width: u64, height: u64) -> str fails { std.Malformed } {
     let m = sculta_blood.pipe.eval(expr)?
     sculta_blood.render.render_ppm(m, width, height, sculta_blood.render.Camera.default())
+}
+
+pub fn eval_to_png(expr: str, width: u64, height: u64) -> Vec<u8> fails { std.Malformed } {
+    let m = sculta_blood.pipe.eval(expr)?
+    let rgba = sculta_blood.render.render_rgba(m, width, height, sculta_blood.render.Camera.default())
+    sculta_blood.png.encode_rgba(width, height, rgba)
 }
 
 pub fn inspect_expr(expr: str) -> str fails { std.Malformed } {
@@ -174,9 +180,14 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
             return 0
         } else if cmd == "render" {
             let expr = if n > 1 { args.get(1) catch { NotFound {} => demo_expr() } } else { demo_expr() }
-            let path = if n > 2 { args.get(2) catch { NotFound {} => "out.ppm" } } else { "out.ppm" }
-            let ppm = eval_to_ppm(expr, 240, 180)?
-            std.sys.write_text(path, ppm)?
+            let path = if n > 2 { args.get(2) catch { NotFound {} => "out.png" } } else { "out.png" }
+            if path.ends_with(".png") {
+                let png = eval_to_png(expr, 480, 360)?
+                std.sys.Fs.write(path, png)?
+            } else {
+                let ppm = eval_to_ppm(expr, 480, 360)?
+                std.sys.write_text(path, ppm)?
+            }
             let msg = ""
             msg.push("rendered: ")
             msg.push(path)
