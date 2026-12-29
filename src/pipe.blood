@@ -155,6 +155,41 @@ pub fn apply_op(move m: sculta_blood.mesh.Mesh, c: Call) -> sculta_blood.mesh.Me
     }
 }
 
+fn intersect_plane(a: sculta_blood.math.Vec3, b: sculta_blood.math.Vec3, plane_p: sculta_blood.math.Vec3, plane_n: sculta_blood.math.Vec3) -> sculta_blood.math.Vec3 {
+    let da = a.sub(plane_p).dot(plane_n)
+    let db = b.sub(plane_p).dot(plane_n)
+    let t = da / (da - db)
+    a.add(b.sub(a).scale(t))
+}
+
+pub fn clip_triangle_by_plane(points: Vec<sculta_blood.math.Vec3>, plane_p: sculta_blood.math.Vec3, plane_n: sculta_blood.math.Vec3) -> Vec<sculta_blood.math.Vec3> {
+    let out: Vec<sculta_blood.math.Vec3> = []
+    let n = points.len()
+    if n == 0 { return out }
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let a = points.get(i) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let j = (i + 1) % n
+        let b = points.get(j) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let da = a.sub(plane_p).dot(plane_n)
+        let db = b.sub(plane_p).dot(plane_n)
+        let ain = da >= 0.0
+        let bin = db >= 0.0
+        if ain && bin {
+            out.push(b)
+        } else if ain && !bin {
+            out.push(intersect_plane(a, b, plane_p, plane_n))
+        } else if !ain && bin {
+            out.push(intersect_plane(a, b, plane_p, plane_n))
+            out.push(b)
+        } else {
+            // both out
+        }
+        continue(i + 1)
+    }
+    out
+}
+
 pub fn cut_by_sphere(move m: sculta_blood.mesh.Mesh, center: sculta_blood.math.Vec3, radius: f64) -> sculta_blood.mesh.Mesh {
     let positions = m.positions
     let indices = m.indices
