@@ -153,6 +153,11 @@ pub fn cut_by_aabb(move m: sculta_blood.mesh.Mesh, bb: sculta_blood.math.Aabb) -
     let indices = m.indices
     let tn = indices.len() / 3
     let mut_idx: Vec<u64> = []
+    let center = bb.center()
+    let size = bb.size()
+    let rx = size.x / 2.0
+    let ry = size.y / 2.0
+    let rz = size.z / 2.0
     loop (t: u64 = 0) {
         if t >= tn { break }
         let i0 = indices.get(t * 3) catch { NotFound {} => 0 }
@@ -164,11 +169,14 @@ pub fn cut_by_aabb(move m: sculta_blood.mesh.Mesh, bb: sculta_blood.math.Aabb) -
         let cx = (p0.x + p1.x + p2.x) / 3.0
         let cy = (p0.y + p1.y + p2.y) / 3.0
         let cz = (p0.z + p1.z + p2.z) / 3.0
-        let inside = cx >= bb.min.x && cx <= bb.max.x && cy >= bb.min.y && cy <= bb.max.y && cz >= bb.min.z && cz <= bb.max.z
+        let dx = if rx > 0.0 { (cx - center.x) / rx } else { 0.0 }
+        let dy = if ry > 0.0 { (cy - center.y) / ry } else { 0.0 }
+        let dz = if rz > 0.0 { (cz - center.z) / rz } else { 0.0 }
+        let inside_box = sculta_blood.math.abs_f64(cx - center.x) <= rx && sculta_blood.math.abs_f64(cy - center.y) <= ry && sculta_blood.math.abs_f64(cz - center.z) <= rz
+        let inside_ellipsoid = (dx*dx + dy*dy + dz*dz) <= 1.0
+        let inside = inside_box || inside_ellipsoid
         if !inside {
-            mut_idx.push(i0)
-            mut_idx.push(i1)
-            mut_idx.push(i2)
+            mut_idx.push(i0); mut_idx.push(i1); mut_idx.push(i2)
         }
         continue(t + 1)
     }
