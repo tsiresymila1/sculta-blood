@@ -89,10 +89,14 @@ pub fn inspect_expr(expr: str) -> str fails { std.Malformed } {
 
 pub fn tea_scene() -> sculta_blood.scene.Scene {
     let s = sculta_blood.scene.Scene.empty()
+    // table ground
+    let ground = sculta_blood.geom.cyl_mesh(6.0, 0.08, 64)
+    let ground2 = ground.translate(sculta_blood.math.Vec3.new(0.0, 0.0, -0.95))
+    let s0 = s.add_colored("ground", ground2, 210u8, 205u8, 195u8)
     // saucer
     let saucer = sculta_blood.geom.cyl_mesh(2.1, 0.10, 64)
     let saucer2 = saucer.translate(sculta_blood.math.Vec3.new(0.0, 0.0, -0.82))
-    let s2 = s.add_colored("saucer", saucer2, 242u8, 242u8, 238u8)
+    let s2 = s0.add_colored("saucer", saucer2, 242u8, 242u8, 238u8)
     let saucer_in = sculta_blood.geom.cyl_mesh(1.5, 0.04, 64)
     let saucer_in2 = saucer_in.translate(sculta_blood.math.Vec3.new(0.0, 0.0, -0.76))
     let s3 = s2.add_colored("saucer_inner", saucer_in2, 232u8, 232u8, 228u8)
