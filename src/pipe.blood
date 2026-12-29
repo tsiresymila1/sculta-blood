@@ -71,13 +71,24 @@ pub fn parse_call(s: str) -> Call fails { std.Malformed } {
     loop (i: u64 = 0) {
         if i >= pn { break }
         let token = parts.get_cloned(i).unwrap_or("0")
-        let v = std.num.parse_f64(token.trim()) catch {
+        let v = parse_num(token) catch {
             std.Malformed { .. } => fail std.Malformed { at: i }
         }
         args.push(v)
         continue(i + 1)
     }
     Call { name, args, raw }
+}
+
+pub fn parse_num(s: str) -> f64 fails { std.Malformed } {
+    let t = s.trim()
+    let n = t.len()
+    if n == 0 { fail std.Malformed { at: 0 } }
+    if t.ends_with("mm") { return std.num.parse_f64(t[0..n-2].trim())? / 1000.0 }
+    if t.ends_with("cm") { return std.num.parse_f64(t[0..n-2].trim())? / 100.0 }
+    if t.ends_with("m") { return std.num.parse_f64(t[0..n-1].trim())? }
+    if t.ends_with("in") { return std.num.parse_f64(t[0..n-2].trim())? * 0.0254 }
+    std.num.parse_f64(t)?
 }
 
 pub fn arg(args: Vec<f64>, idx: u64, fallback: f64) -> f64 {

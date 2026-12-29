@@ -199,3 +199,34 @@ test "mesh rotate" {
     assert sculta_blood.math.abs_f64(p.x) < 0.01
     assert sculta_blood.math.abs_f64(p.y - 1.0) < 0.01
 }
+
+pub fn Mesh.volume(m: Mesh) -> f64 {
+    let tn = m.triangle_count()
+    let v = loop (t: u64 = 0, acc: f64 = 0.0) {
+        if t >= tn { break acc }
+        let i0 = m.indices.get(t * 3) catch { NotFound {} => 0 }
+        let i1 = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
+        let i2 = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+        let p0 = m.positions.get(i0) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let p1 = m.positions.get(i1) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let p2 = m.positions.get(i2) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let sv = p0.dot(p1.cross(p2)) / 6.0
+        continue(t + 1, acc + sv)
+    }
+    sculta_blood.math.abs_f64(v)
+}
+
+pub fn Mesh.surface_area(m: Mesh) -> f64 {
+    let tn = m.triangle_count()
+    loop (t: u64 = 0, acc: f64 = 0.0) {
+        if t >= tn { break acc }
+        let i0 = m.indices.get(t * 3) catch { NotFound {} => 0 }
+        let i1 = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
+        let i2 = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+        let p0 = m.positions.get(i0) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let p1 = m.positions.get(i1) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let p2 = m.positions.get(i2) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let a = p1.sub(p0).cross(p2.sub(p0)).len() * 0.5
+        continue(t + 1, acc + a)
+    }
+}
