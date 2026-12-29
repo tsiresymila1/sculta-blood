@@ -267,6 +267,37 @@ pub fn render_ppm(m: sculta_blood.mesh.Mesh, width: u64, height: u64, cam: Camer
     out
 }
 
+fn mesh_normals(m: sculta_blood.mesh.Mesh) -> Vec<sculta_blood.math.Vec3> {
+    let n = m.positions.len()
+    let out: Vec<sculta_blood.math.Vec3> = []
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        out.push(sculta_blood.math.Vec3.zero())
+        continue(i + 1)
+    }
+    let tn = m.triangle_count()
+    let acc = out
+    loop (t: u64 = 0, normals: Vec<sculta_blood.math.Vec3> = acc) {
+        if t >= tn { break normals }
+        let i0 = m.indices.get(t * 3) catch { NotFound {} => 0 }
+        let i1 = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
+        let i2 = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
+        let p0 = m.positions.get(i0) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let p1 = m.positions.get(i1) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let p2 = m.positions.get(i2) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+        let fnrm = p1.sub(p0).cross(p2.sub(p0))
+        // rebuild array (small meshes)
+        let rebuilt: Vec<sculta_blood.math.Vec3> = []
+        loop (i: u64 = 0) {
+            if i >= n { break }
+            let cur = normals.get(i) catch { NotFound {} => sculta_blood.math.Vec3.zero() }
+            if i == i0 || i == i1 || i == i2 { rebuilt.push(cur.add(fnrm)) } else { rebuilt.push(cur) }
+            continue(i + 1)
+        }
+        continue(t + 1, rebuilt)
+    }
+}
+
 pub fn render_scene_rgba(scene: sculta_blood.scene.Scene, width: u64, height: u64, cam: Camera) -> Vec<u8> {
     let w = if width < 1 { 1 } else { width }
     let h = if height < 1 { 1 } else { height }
@@ -359,9 +390,43 @@ pub fn render_scene_rgba(scene: sculta_blood.scene.Scene, width: u64, height: u6
     out
 }
 
+fn downscale_2x(src: Vec<u8>, w: u64, h: u64) -> Vec<u8> {
+    let ow = w / 2
+    let oh = h / 2
+    let out: Vec<u8> = []
+    loop (y: u64 = 0) {
+        if y >= oh { break }
+        loop (x: u64 = 0) {
+            if x >= ow { break }
+            let sx = x * 2
+            let sy = y * 2
+            let i00 = (sy * w + sx) * 4
+            let i10 = (sy * w + sx + 1) * 4
+            let i01 = ((sy + 1) * w + sx) * 4
+            let i11 = ((sy + 1) * w + sx + 1) * 4
+            loop (c: u64 = 0) {
+                if c >= 4 { break }
+                let v00 = src.get(i00+c) catch { NotFound {} => 0u8 }
+                let v10 = src.get(i10+c) catch { NotFound {} => 0u8 }
+                let v01 = src.get(i01+c) catch { NotFound {} => 0u8 }
+                let v11 = src.get(i11+c) catch { NotFound {} => 0u8 }
+                let avg = (v00.to_u64() + v10.to_u64() + v01.to_u64() + v11.to_u64()) / 4
+                out.push(avg.to_u8())
+                continue(c + 1)
+            }
+            continue(x + 1)
+        }
+        continue(y + 1)
+    }
+    out
+}
+
 pub fn render_scene_png(scene: sculta_blood.scene.Scene, width: u64, height: u64) -> Vec<u8> {
     let cam = Camera { eye: sculta_blood.math.Vec3.new(3.2, -4.2, 3.2), target: sculta_blood.math.Vec3.new(0.0,0.0,0.2), fov_deg: 45.0 }
-    let rgba = render_scene_rgba(scene, width, height, cam)
+    let w2 = width * 2
+    let h2 = height * 2
+    let rgba2 = render_scene_rgba(scene, w2, h2, cam)
+    let rgba = downscale_2x(rgba2, w2, h2)
     sculta_blood.png.encode_rgba(width, height, rgba)
 }
 
