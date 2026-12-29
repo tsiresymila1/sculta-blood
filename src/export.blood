@@ -146,6 +146,10 @@ pub fn mesh_to_step(name: str, m: sculta_blood.mesh.Mesh) -> str {
         out.push("#"); std.text.push_u64(mut out, id+1); out.push("=VERTEX_POINT('',#"); std.text.push_u64(mut out, id); out.push(");\n")
         continue(i + 1)
     }
+    // product/shape definitions
+    out.push("#1=PRODUCT('sculta','sculta','',(#2));\n#2=PRODUCT_CONTEXT('',#3,'mechanical');\n#3=APPLICATION_CONTEXT('automotive_design');\n")
+    out.push("#4=PRODUCT_DEFINITION_FORMATION('','',#1);\n#5=PRODUCT_DEFINITION('design','',#4,#6);\n#6=PRODUCT_DEFINITION_CONTEXT('part definition',#3,'design');\n")
+    out.push("#7=PRODUCT_DEFINITION_SHAPE('','',#5);\n#8=SHAPE_DEFINITION_REPRESENTATION(#7,#9);\n#9=MANIFOLD_SOLID_BREP('solid',#10);\n")
     // faces
     out.push("#10=CLOSED_SHELL('shell',(")
     loop (t: u64 = 0) {
