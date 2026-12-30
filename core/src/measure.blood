@@ -1,0 +1,139 @@
+namespace sculta_core
+
+// Horizontal cross-section as an outline.
+pub fn slice_mesh(m: Mesh, height: f64) -> Sketch {
+    // Keep the plane off vertices so every crossing is on an edge.
+    let step = 1e-9 * std.f64.max(m.diag(), 1e-300)
+    let z = height
+    for i in 1..20 {
+        let touch = false
+        for p in m.positions { if (p.z - z).abs() < step * 0.25 { touch = true; break } }
+        if !touch { break }
+        z = height + step * i.to_f64()
+    }
+    let next: Map<(u64, u64), (u64, u64)> = Map.new()
+    for t in m.tris {
+        let up = (0u64, 0u64)
+        let down = up
+        for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] {
+            let a = m.positions[e.0].z < z
+            let b = m.positions[e.1].z < z
+            if a && !b { up = edge_key(e.0, e.1) }
+            if !a && b { down = edge_key(e.0, e.1) }
+        }
+        if up.0 != up.1 { next.insert(down, up) }
+    }
+    let loops: Vec<Vec<Vec2>> = []
+    let done: Set<(u64, u64)> = Set.new()
+    for start in next.keys_view() {
+        let l: Vec<Vec2> = []
+        let k = start
+        while done.insert(k) {
+            let a = m.positions[k.0]
+            let p = a.lerp(m.positions[k.1], (z - a.z) / (m.positions[k.1].z - a.z))
+            l.push(v2(p.x, p.y))
+            k = next.lookup(k).unwrap_or(start)
+        }
+        if l.len() >= 3 { loops.push(l) }
+    }
+    Sketch { loops }
+}
+
+// Smallest distance between two solids; 0 when they overlap or touch.
+pub fn clearance(a: Mesh, b: Mesh) -> f64 {
+    if a.tris.is_empty() || b.tris.is_empty() { return std.f64.INFINITY }
+    if winding_number(b, a.positions[a.tris[0].a]) > 0.5 || winding_number(a, b.positions[b.tris[0].a]) > 0.5 { return 0.0 }
+    let best: f64 = 1e300
+    let ca: Vec<(Vec3, f64)> = triangle_balls(a)
+    let cb: Vec<(Vec3, f64)> = triangle_balls(b)
+    for i in 0..a.tris.len() {
+        for j in 0..b.tris.len() {
+            if ca[i].0.dist(cb[j].0) - ca[i].1 - cb[j].1 >= best { continue }
+            best = std.f64.min(best, triangle_distance(a, a.tris[i], b, b.tris[j]))
+            if best <= 0.0 { return 0.0 }
+        }
+    }
+    best
+}
+
+fn triangle_balls(m: Mesh) -> Vec<(Vec3, f64)> {
+    let out: Vec<(Vec3, f64)> = []
+    for t in m.tris {
+        let c = m.positions[t.a].add(m.positions[t.b]).add(m.positions[t.c]).scale(1.0 / 3.0)
+        out.push((c, std.f64.max(c.dist(m.positions[t.a]), std.f64.max(c.dist(m.positions[t.b]), c.dist(m.positions[t.c])))))
+    }
+    out
+}
+
+fn triangle_distance(m: Mesh, t: Tri, n: Mesh, u: Tri) -> f64 {
+    let p = [m.positions[t.a], m.positions[t.b], m.positions[t.c]]
+    let q = [n.positions[u.a], n.positions[u.b], n.positions[u.c]]
+    let best: f64 = 1e300
+    for i in 0..3 {
+        best = std.f64.min(best, closest_distance(p[i], q[0], q[1], q[2]))
+        best = std.f64.min(best, closest_distance(q[i], p[0], p[1], p[2]))
+        if segment_crosses(p[i], p[(i + 1) % 3], q[0], q[1], q[2]) || segment_crosses(q[i], q[(i + 1) % 3], p[0], p[1], p[2]) { return 0.0 }
+        for j in 0..3 { best = std.f64.min(best, segments_distance(p[i], p[(i + 1) % 3], q[j], q[(j + 1) % 3])) }
+    }
+    best
+}
+
+fn segments_distance(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> f64 {
+    let u = b.sub(a)
+    let v = d.sub(c)
+    let w = a.sub(c)
+    let den = u.dot(u) * v.dot(v) - u.dot(v) * u.dot(v)
+    if den <= 1e-14 * u.dot(u) * v.dot(v) { return 1e300 }
+    let s = std.f64.clamp((u.dot(v) * v.dot(w) - v.dot(v) * u.dot(w)) / den, 0.0, 1.0)
+    let t = std.f64.clamp((a.add(u.scale(s)).sub(c)).dot(v) / v.dot(v), 0.0, 1.0)
+    let r = std.f64.clamp((c.add(v.scale(t)).sub(a)).dot(u) / u.dot(u), 0.0, 1.0)
+    a.add(u.scale(r)).dist(c.add(v.scale(t)))
+}
+
+// Volume shared by two solids; 0 when they only touch or a boolean fails.
+pub fn overlap_volume(a: Mesh, b: Mesh) -> f64 {
+    if !a.bounds().overlaps(b.bounds(), 0.0) { return 0.0 }
+    let r = boolean(a, b, .Intersection) catch { Bad { .. } => Mesh.empty() }
+    r.volume()
+}
+
+// Thinnest wall found by shooting rays inward from face centres.
+pub fn thinnest_wall(m: Mesh) -> f64 {
+    let best: f64 = 1e300
+    let step = m.tris.len() / 400 + 1
+    let i: u64 = 0
+    while i < m.tris.len() {
+        let t = m.tris[i]
+        let n = m.normal(t).norm()
+        let o = m.positions[t.a].add(m.positions[t.b]).add(m.positions[t.c]).scale(1.0 / 3.0)
+        for u in m.tris {
+            let p = m.positions[u.a]
+            let e1 = m.positions[u.b].sub(p)
+            let e2 = m.positions[u.c].sub(p)
+            let g = e1.cross(e2)
+            // Only walls facing away count; tapering edges are not walls.
+            if g.norm().dot(n) > -0.7 { continue }
+            let d = p.sub(o).dot(g) / n.neg().dot(g)
+            if d <= 0.0 || d >= best { continue }
+            let x = o.sub(n.scale(d)).sub(p)
+            if e1.cross(x).dot(g) >= 0.0 && x.cross(e2).dot(g) >= 0.0 && e1.cross(x).dot(g) + x.cross(e2).dot(g) <= g.dot(g) { best = d }
+        }
+        i = i + step
+    }
+    best
+}
+
+test "slices" {
+    let ring = boolean(cyl_mesh(2.0, 1.0, 64), cyl_mesh(1.0, 2.0, 64), .Difference)?
+    let s = slice_mesh(ring, 0.0)
+    assert s.loops.len() == 2 && (s.area() - 3.0 * std.f64.PI).abs() < 0.05
+    assert (slice_mesh(box_mesh(2.0, 2.0, 2.0), 0.5).area() - 4.0).abs() < 1e-6
+}
+
+test "clearance and walls" {
+    let a = box_mesh(1.0, 1.0, 1.0)
+    assert (clearance(a, a.translate(v3(1.5, 0.0, 0.0))) - 0.5).abs() < 1e-9
+    assert clearance(a, a.translate(v3(0.5, 0.0, 0.0))) == 0.0
+    let s = shell_solid(box_mesh(2.0, 2.0, 2.0), 0.1, true)?
+    assert (thinnest_wall(s) - 0.1).abs() < 1e-6
+}

@@ -99,6 +99,8 @@ jobs:
           mkdir -p /tmp/blood && tar -xzf /tmp/blood.tar.gz -C /tmp/blood
       - name: Build WASM core
         run: PATH=/tmp/blood:$PATH bash scripts/build_wasm.sh
+      - name: Test JavaScript API
+        run: node scripts/test_wasm.mjs dist/sculta_blood.wasm
       - name: Upload wasm
         uses: actions/upload-artifact@v4
         with:

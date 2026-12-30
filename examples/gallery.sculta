@@ -1,0 +1,22 @@
+# One of each: a tour of the modeling operators.
+def spot(i, j) = (i * 3, j * 3, 0)
+_red = (0.80, 0.18, 0.14)
+
+rounded = box(2, 2, 1.4, z0=0) | bevel(all, 0.25, segs=6) | mat("red", color=_red, roughness=0.35)
+tray = box(2.2, 1.8, 0.9, z0=0) | bevel(vertical, 0.35, segs=6) | shell(0.12) | move(3, 0, 0)
+  | mat("teal", color=(0.10, 0.50, 0.52), roughness=0.4)
+twist = box(1.1, 1.1, 2.4, z0=0) | deform("twist", angle=120, subdivs=32) | move(6, 0, 0)
+  | mat("gold", color=(0.95, 0.72, 0.32), metallic=1, roughness=0.2)
+bolt = cyl(0.8, 0.5, segs=6, z0=0) | add(thread(0.42, 0.55, 0.2, 7) | align_z0(0.45)) | move(9, 0, 0)
+  | mat("steel", color=(0.72, 0.74, 0.77), metallic=1, roughness=0.3)
+
+glass = sphere(1, segs=96, z0=0) | move(0, 3, 0) | mat("glass", color=(0.95, 0.98, 1.0), roughness=0.03, transmission=1, ior=1.45)
+vase = loft([(0, regpoly2d(6, 0.7)), (0.8, circle2d(1.0)), (1.6, circle2d(0.5)), (2.2, circle2d(0.8))], segs=64) | shell(0.08) | move(3, 3, 0)
+  | mat("glaze", color=(0.15, 0.25, 0.60), roughness=0.12)
+blend = smooth_add(sphere(0.8, at=(-0.45, 0, 0.8)), sphere(0.6, at=(0.65, 0, 0.6)), 0.6) | move(6, 3, 0) | mat("clay", color=(0.85, 0.55, 0.38), roughness=0.7)
+spring = tube([(0.7 * cos(t), 0.7 * sin(t), 0.12 + t * 0.055) for t in [i * pi / 12 for i in range(121)]], r=0.12) | move(9, 3, 0)
+  | mat("spring", color=(0.60, 0.62, 0.66), metallic=1, roughness=0.25)
+
+sign = text3d("BLOOD 3D", height=1.1, depth=0.35) | rot(90, 0, 0) | move(4.5, 5.4, 0) | mat("ink", color=(0.12, 0.13, 0.16), roughness=0.3)
+lamp = capsule(0.25, 1.8) | rot(0, 90, 0) | move(4.5, -2.2, 0.25) | mat("lamp", color=(1, 0.8, 0.5), emissive=(1, 0.72, 0.4), emissive_strength=3)
+camera((9.5, -13, 9), (4.5, 1.6, 0.7), fov=36)

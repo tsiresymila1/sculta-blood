@@ -1,107 +1,123 @@
-namespace sculta_core.scene
+namespace sculta_core
+
+pub struct Material {
+    name: str
+    // Display (sRGB) color, 0..1.
+    color: Vec3
+    alpha: f64 = 1.0
+    metallic: f64 = 0.0
+    roughness: f64 = 0.5
+    emissive: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    emissive_strength: f64 = 1.0
+    transmission: f64 = 0.0
+    ior: f64 = 1.5
+    double_sided: bool = false
+    // Procedural pattern: "", "wood" or "checker", in repeats per unit.
+    pattern: str = ""
+    pattern_scale: f64 = 1.0
+}
+
+pub fn default_material() -> Material { Material { name: "default", color: v3(0.78, 0.80, 0.84) } }
 
 pub struct Item {
     name: str
-    mesh: sculta_core.mesh.Mesh
-    r: u8
-    g: u8
-    b: u8
-    roughness: f64
-    metallic: f64
-    texture_scale: f64
+    mesh: Mesh
+    group: str = ""
+    // Faces meeting below this angle in degrees are shaded smooth.
+    smooth: f64 = 35.0
 }
+
+@derive(Copy)
+pub struct Camera { eye: Vec3, target: Vec3, fov: f64 = 35.0 }
+
+@derive(Copy)
+pub struct Sun { dir: Vec3, color: Vec3, intensity: f64 = 1.0 }
+
+pub fn default_sun() -> Sun { Sun { dir: v3(-0.48, -0.55, 0.78).norm(), color: v3(1.0, 0.95, 0.88) } }
 
 pub struct Scene {
     items: Vec<Item>
+    materials: Vec<Material>
+    camera: Option<Camera> = .None
+    sun: Option<Sun> = .None
+    // Meters per scene unit.
+    unit: f64 = 1.0
 }
 
-pub fn Scene.empty() -> Scene {
-    Scene { items: [] }
-}
+pub fn Scene.empty() -> Scene { Scene { items: [], materials: [default_material()] } }
 
-pub fn Scene.add(move s: Scene, move name: str, move mesh: sculta_core.mesh.Mesh) -> Scene {
-    let items = s.items
-    let it = items
-    it.push(Item { name, mesh, r: 235u8, g: 235u8, b: 230u8, roughness: 0.42, metallic: 0.15, texture_scale: 0.0 })
-    Scene { items: it }
-}
-
-pub fn Scene.add_colored(move s: Scene, move name: str, move mesh: sculta_core.mesh.Mesh, r: u8, g: u8, b: u8) -> Scene {
-    let items = s.items
-    let it = items
-    it.push(Item { name, mesh, r, g, b, roughness: 0.42, metallic: 0.15, texture_scale: 0.0 })
-    Scene { items: it }
-}
-
-pub fn Scene.count(s: Scene) -> u64 {
-    s.items.len()
-}
-
-pub fn Scene.merged(s: Scene) -> sculta_core.mesh.Mesh {
-    let n = s.items.len()
-    loop (i: u64 = 0, cur: sculta_core.mesh.Mesh = sculta_core.mesh.Mesh.empty()) {
-        if i >= n { break cur }
-        let item = s.items.get_cloned(i)
-        let next = match item {
-            .Some(it) => cur.merge(move it.mesh)
-            .None => cur
-        }
-        continue(i + 1, next)
-    }
-}
-
-pub fn Scene.summary(s: Scene) -> str {
-    let out = ""
-    out.push("scene items: ")
-    std.text.push_u64(mut out, s.count())
-    out.push("\n")
-    let n = s.items.len()
-    loop (i: u64 = 0) {
-        if i >= n { break }
-        let item = s.items.get_view(i)
-        match item {
-            .Some(it) => {
-                out.push("- ")
-                out.push(it.name)
-                out.push(" (v=")
-                std.text.push_u64(mut out, it.mesh.vertex_count())
-                out.push(", t=")
-                std.text.push_u64(mut out, it.mesh.triangle_count())
-                out.push(")\n")
-            }
-            .None => {}
-        }
-        continue(i + 1)
-    }
-    out
-}
-
-test "scene merge" {
+pub fn Scene.of_mesh(m: Mesh) -> Scene {
     let s = Scene.empty()
-    let s2 = s.add("a", sculta_core.geom.box_mesh(1.0, 1.0, 1.0))
-    let s3 = s2.add("b", sculta_core.geom.box_mesh(1.0, 1.0, 1.0))
-    assert s3.count() == 2
-    let m = s3.merged()
-    assert m.vertex_count() == 16
+    s.items.push(Item { name: "part", mesh: m.clone() })
+    s
 }
 
-pub fn Scene.add_material(move s: Scene, move name: str, move mesh: sculta_core.mesh.Mesh, r: u8, g: u8, b: u8, roughness: f64, metallic: f64) -> Scene {
-    let items = s.items
-    items.push(Item { name, mesh, r, g, b, roughness: sculta_core.math.clamp_f64(roughness, 0.03, 1.0), metallic: sculta_core.math.clamp_f64(metallic, 0.0, 1.0), texture_scale: 0.0 })
-    Scene { items }
+// Index of a material, adding it when it is new.
+pub fn Scene.material(mut s: Scene, m: Material) -> u64 { add_material(mut s.materials, m) }
+
+pub fn add_material(mut all: Vec<Material>, m: Material) -> u64 {
+    for i in 0..all.len() { if same_material(all[i], m) { return i } }
+    all.push(m.clone())
+    all.len() - 1
 }
 
-test "scene material bounds" {
-    let s = Scene.empty().add_material("metal", sculta_core.geom.box_mesh(1.0, 1.0, 1.0), 255u8, 128u8, 0u8, 2.0, 1.5)
-    let item = s.items.get_cloned(0)
-    match item {
-        .Some(it) => { assert it.roughness == 1.0; assert it.metallic == 1.0 }
-        .None => { assert false }
+fn same_vec(a: Vec3, b: Vec3) -> bool { a.x == b.x && a.y == b.y && a.z == b.z }
+
+fn same_material(a: Material, b: Material) -> bool {
+    a.name == b.name && same_vec(a.color, b.color) && a.alpha == b.alpha && a.metallic == b.metallic &&
+        a.roughness == b.roughness && same_vec(a.emissive, b.emissive) && a.emissive_strength == b.emissive_strength &&
+        a.transmission == b.transmission && a.ior == b.ior && a.double_sided == b.double_sided &&
+        a.pattern == b.pattern && a.pattern_scale == b.pattern_scale
+}
+
+pub fn Scene.merged(s: Scene) -> Mesh {
+    let m = Mesh.empty()
+    for it in s.items { m.append(it.mesh) }
+    m
+}
+
+pub fn Scene.bounds(s: Scene) -> Aabb {
+    let b = Aabb.empty()
+    for it in s.items { if !it.mesh.tris.is_empty() { b = b.join(it.mesh.bounds()) } }
+    b
+}
+
+pub fn Scene.triangle_count(s: Scene) -> u64 {
+    let n: u64 = 0
+    for it in s.items { n = n + it.mesh.tris.len() }
+    n
+}
+
+pub fn view_names() -> str { "iso, front, back, left, right, top, bottom" }
+
+// Camera that frames the whole scene from a named direction.
+pub fn Scene.frame(s: Scene, view: str, fov: f64, aspect: f64) -> Option<Camera> {
+    let dir = if view == "iso" { v3(1.0, -1.5, 0.95) } else if view == "front" { v3(0.0, -1.0, 0.0) } else if view == "back" { v3(0.0, 1.0, 0.0) } else if view == "left" { v3(-1.0, 0.0, 0.0) } else if view == "right" { v3(1.0, 0.0, 0.0) } else if view == "top" { v3(0.0, -0.0001, 1.0) } else if view == "bottom" { v3(0.0, -0.0001, -1.0) } else { return .None }
+    let b = s.bounds()
+    if b.is_empty() { return .Some(Camera { eye: dir, target: Vec3.zero(), fov }) }
+    let c = b.center()
+    let back = dir.norm()
+    let right = v3(0.0, 0.0, 1.0).cross(back).norm()
+    let up = back.cross(right)
+    let ty = (deg_to_rad(fov) / 2.0).tan()
+    let tx = ty * aspect
+    // Smallest distance that keeps every box corner inside the frustum.
+    let dist: f64 = 0.0
+    for i in 0..8 {
+        let p = v3(if i % 2 == 0 { b.min.x } else { b.max.x }, if i / 2 % 2 == 0 { b.min.y } else { b.max.y }, if i / 4 == 0 { b.min.z } else { b.max.z }).sub(c)
+        dist = std.f64.max(dist, p.dot(back) + std.f64.max(p.dot(right).abs() / tx, p.dot(up).abs() / ty))
     }
+    .Some(Camera { eye: c.add(back.scale(dist * 1.12)), target: c, fov })
 }
 
-pub fn Scene.add_checker(move s: Scene, move name: str, move mesh: sculta_core.mesh.Mesh, r: u8, g: u8, b: u8, roughness: f64, metallic: f64, texture_scale: f64) -> Scene {
-    let items = s.items
-    items.push(Item { name, mesh, r, g, b, roughness: sculta_core.math.clamp_f64(roughness, 0.03, 1.0), metallic: sculta_core.math.clamp_f64(metallic, 0.0, 1.0), texture_scale: sculta_core.math.max_f64(texture_scale, 0.0) })
-    Scene { items }
+test "materials are shared" {
+    let s = Scene.empty()
+    let m = Material { name: "steel", color: v3(0.5, 0.5, 0.6), metallic: 0.9 }
+    assert s.material(m) == 1 && s.material(m) == 1 && s.materials.len() == 2
+}
+
+test "framing keeps the scene in view" {
+    let s = Scene.of_mesh(box_mesh(4.0, 2.0, 1.0))
+    let .Some(c) = s.frame("iso", 35.0, 1.5) else { assert false; return }
+    assert c.eye.sub(c.target).len() > 3.0 && s.frame("sideways", 35.0, 1.0).is_none()
 }

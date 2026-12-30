@@ -1,0 +1,108 @@
+namespace sculta_core
+
+@derive(Copy)
+struct Stroke { a: Vec2, b: Vec2, hidden: bool }
+
+// Feature and outline edges seen along -back, with hidden parts marked.
+fn view_strokes(s: Scene, w: World, back: Vec3, right: Vec3, up: Vec3) -> Vec<Stroke> {
+    let out: Vec<Stroke> = []
+    for it in s.items {
+        let m = weld_mesh(it.mesh)
+        for e in mesh_edges(m) {
+            let f1 = e.n1.dot(back) > 1e-9
+            let f2 = e.n2.dot(back) > 1e-9
+            if e.angle.abs() < 25.0 && f1 == f2 { continue }
+            let a = m.positions[e.a]
+            let b = m.positions[e.b]
+            let nudge = e.n1.add(e.n2).norm().scale(w.eps * 50.0)
+            let n: u64 = 24
+            let from: u64 = 0
+            let state = false
+            for i in 0..=n {
+                let hid = if i < n {
+                    let p = a.lerp(b, (i.to_f64() + 0.5) / n.to_f64()).add(nudge)
+                    w.trace(p, back, 1e30, true).face != NONE
+                } else { !state }
+                if i == 0 { state = hid } else if hid != state {
+                    let p = a.lerp(b, from.to_f64() / n.to_f64())
+                    let q = a.lerp(b, i.to_f64() / n.to_f64())
+                    out.push(Stroke { a: v2(p.dot(right), p.dot(up)), b: v2(q.dot(right), q.dot(up)), hidden: state })
+                    from = i
+                    state = hid
+                }
+            }
+        }
+    }
+    out
+}
+
+fn px(x: f64) -> str { fmt_f64((x * 100.0).round() / 100.0) }
+
+fn svg_text(x: f64, y: f64, size: f64, turn: bool, t: str) -> str {
+    let spin = if turn { " transform=\"rotate(-90 ${px(x)} ${px(y)})\"" } else { "" }
+    "<text x=\"${px(x)}\" y=\"${px(y)}\" font-size=\"${px(size)}\" text-anchor=\"middle\"${spin}>${t}</text>\n"
+}
+
+fn unit_symbol(k: f64) -> str { if k == 0.001 { "mm" } else if k == 0.01 { "cm" } else if k == 0.000001 { "um" } else if k == 0.0254 { "in" } else if k == 0.3048 { "ft" } else { "m" } }
+
+// Orthographic sheet (top, front, right) with an isometric view and the
+// overall dimensions.
+pub fn draw_svg(s: Scene) -> str {
+    let world = build_world(s, RenderOptions { ground: false })
+    let b = s.bounds()
+    let size = b.size()
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1120 800\" font-family=\"Helvetica, Arial, sans-serif\" fill=\"#1c2733\">\n<rect width=\"1120\" height=\"800\" fill=\"#ffffff\"/>\n<g stroke=\"#1c2733\" stroke-width=\"1.4\" stroke-linecap=\"round\" fill=\"none\">\n"
+    let labels = ""
+    // One scale for the three aligned views.
+    let k = std.f64.min(400.0 / std.f64.max(size.x, size.y), 250.0 / std.f64.max(size.z, size.y))
+    let iso = v3(1.0, -1.5, 0.95).norm()
+    let iso_x = v3(0.0, 0.0, 1.0).cross(iso).norm()
+    let names: Vec<str> = ["TOP", "FRONT", "RIGHT", "ISOMETRIC"]
+    let centers: Vec<Vec2> = [v2(300.0, 210.0), v2(300.0, 580.0), v2(820.0, 580.0), v2(820.0, 210.0)]
+    let backs: Vec<Vec3> = [v3(0.0, 0.0, 1.0), v3(0.0, -1.0, 0.0), v3(1.0, 0.0, 0.0), iso]
+    let rights: Vec<Vec3> = [v3(1.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), iso_x]
+    for i in 0..4 {
+        let back = backs[i]
+        let right = rights[i]
+        let up = back.cross(right)
+        let c = v2(b.center().dot(right), b.center().dot(up))
+        let half = v2(0.0, 0.0)
+        for j in 0..8 {
+            let p = v3(if j % 2 == 0 { b.min.x } else { b.max.x }, if j / 2 % 2 == 0 { b.min.y } else { b.max.y }, if j / 4 == 0 { b.min.z } else { b.max.z })
+            half = v2(std.f64.max(half.x, p.dot(right) - c.x), std.f64.max(half.y, p.dot(up) - c.y))
+        }
+        let z = if i == 3 { std.f64.min(k, std.f64.min(200.0 / half.x, 130.0 / half.y)) } else { k }
+        for l in view_strokes(s, world, back, right, up) {
+            // Hidden lines would clutter the isometric view.
+            if l.hidden && i == 3 { continue }
+            let p = centers[i].add(v2((l.a.x - c.x) * z, (c.y - l.a.y) * z))
+            let q = centers[i].add(v2((l.b.x - c.x) * z, (c.y - l.b.y) * z))
+            if p.sub(q).len() < 0.05 { continue }
+            out.push("<path d=\"M${px(p.x)} ${px(p.y)}L${px(q.x)} ${px(q.y)}\"${if l.hidden { " stroke=\"#8fa1b3\" stroke-width=\"0.8\" stroke-dasharray=\"4 3\"" } else { "" }}/>\n")
+        }
+        labels.push(svg_text(centers[i].x, 30.0 + (if i == 1 || i == 2 { 360.0 } else { 0.0 }), 13.0, false, names[i]))
+        if i == 3 { continue }
+        let hw = half.x * z
+        let hh = half.y * z
+        let y = centers[i].y + hh + 22.0
+        let x = centers[i].x - hw - 22.0
+        out.push("<path stroke=\"#c2410c\" stroke-width=\"0.9\" d=\"M${px(centers[i].x - hw)} ${px(y - 14.0)}v18M${px(centers[i].x + hw)} ${px(y - 14.0)}v18M${px(centers[i].x - hw)} ${px(y)}h${px(2.0 * hw)}M${px(x + 14.0)} ${px(centers[i].y - hh)}h-18M${px(x + 14.0)} ${px(centers[i].y + hh)}h-18M${px(x)} ${px(centers[i].y - hh)}v${px(2.0 * hh)}\"/>\n")
+        labels.push(svg_text(centers[i].x, y + 15.0, 13.0, false, dim_text(half.x * 2.0)))
+        labels.push(svg_text(x - 6.0, centers[i].y, 13.0, true, dim_text(half.y * 2.0)))
+    }
+    out.push("</g>\n")
+    out.push(labels)
+    let names2: Vec<str> = []
+    for it in s.items { names2.push(it.name.clone()) }
+    let title = std.text.join(names2, ", ")
+    if title.len() > 80 { title = "${s.items.len()} parts" }
+    out.push("<text x=\"20\" y=\"784\" font-size=\"12\">${xml_text(title)} · units: ${unit_symbol(s.unit)}</text>\n</svg>\n")
+    out
+}
+
+fn dim_text(x: f64) -> str { trim_num((x * 10000.0).round() / 10000.0) }
+
+test "blueprint has views and dimensions" {
+    let t = draw_svg(run_ok("a = box(4, 2, 1) | cut(cyl(0.4, 3))")?.scene())
+    assert t.contains("FRONT") && t.contains(">4<") && t.contains(">2<") && t.contains("stroke-dasharray")
+}

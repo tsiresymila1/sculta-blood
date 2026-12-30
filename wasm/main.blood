@@ -1,11 +1,41 @@
 namespace sculta_wasm
 
-// Portable entry point. The geometry and OBJ exporter are shared with desktop.
-pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
-    provide { std.sys.Host } {
-        let mesh = sculta_core.pipe.eval("box(2,1,1)")?
-        let obj = sculta_core.export.mesh_to_obj(mesh)
-        std.sys.Stdio.write_out(obj)?
-        0
+// WASI entry point used by sculta.mjs. Reads one JSON request on stdin:
+//   {"script": "...", "output": "glb", "all": true, "width": 800, ...}
+// and writes the result on stdout. Failures go to stderr with exit code 1.
+
+fn text(v: std.json.Value, key: str, fallback: str) -> str {
+    if v.get_view(key) is .Some(x) { return x.as_str().unwrap_or(fallback.clone()) }
+    fallback.clone()
+}
+
+fn count(v: std.json.Value, key: str, fallback: u64) -> u64 {
+    if v.get_view(key) is .Some(x) { return x.as_u64().unwrap_or(fallback) }
+    fallback
+}
+
+pub fn answer(request: str) -> Vec<u8> needs { std.tasks.Tasks } fails { sculta_core.Bad } {
+    let v = std.json.Value.parse(request) catch { _ => fail sculta_core.Bad { msg: "the request is not valid JSON" } }
+    let output = text(v, "output", "inspect")
+    if output == "spec" { return std.bytes.of_str(sculta_core.language_help()) }
+    let s = sculta_core.Session.new()
+    s.run(text(v, "script", ""))?
+    let all = if v.get_view("all") is .Some(x) { x.as_bool().unwrap_or(true) } else { true }
+    let scene = if all { s.scene() } else { s.target() }
+    if output == "inspect" { return std.bytes.of_str(sculta_core.inspect_scene(scene)) }
+    if output == "lint" { return std.bytes.of_str(std.text.join(sculta_core.lint_scene(scene), "\n")) }
+    if output == "png" {
+        return sculta_core.render_png(scene, sculta_core.RenderOptions { width: count(v, "width", 640), height: count(v, "height", 480), samples: count(v, "samples", 0), view: text(v, "view", "camera") })?
     }
+    sculta_core.export_scene(scene, output)?
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } { provide { std.tasks.PoolTasks } {
+        let b = std.sys.Stdio.read_all_bytes(67108864)?
+        let r = std.text.from_utf8_lossy(b.view_of())
+        let out = answer(r) catch { sculta_core.Bad { msg } => { std.sys.Stdio.eprintln(msg); return 1 } }
+        std.sys.Stdio.write_out(out)?
+        0
+    } }
 }

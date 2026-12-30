@@ -1,0 +1,22 @@
+# Machined bracket: booleans, patterns, fillets and checks.
+units("mm")
+t = 8
+
+_plate = extrude2d(rect2d(120, 80, r=10), 0, t)
+_wall = extrude2d(rect2d(80, 56) | fillet2d(12, segs=10), 0, t, plane="yz") | move(-60, 0, 28)
+bracket = _plate
+  | add(_wall)
+  | cut(cyl(4.5, 40), at=[(x, y, 0) for x in [-20, 45] for y in [-26, 26]])
+  | cut(cyl(14, 40, axis=x, segs=64, at=(-56, 0, 34)))
+  | cut(extrude2d(slot2d(44, 12), -5, 20), at=(14, 0, 0))
+  | bevel(between(top, sides), 1, segs=3)
+  | mat("anodized", color=(0.16, 0.42, 0.62), metallic=0.75, roughness=0.32)
+
+def screw(d=8) = cyl(d * 0.8, d * 0.8, segs=48) | cut(cyl(d * 0.42, d, segs=6, at=(0, 0, d * 0.5)))
+  | bevel(top_rim, 0.5, segs=2) | add(cyl(d / 2 - 0.1, 14), at=(0, 0, -9.9))
+
+screws = inst(screw(), at=[(x, y, t + 3.2) for x in [-20, 45] for y in [-26, 26]])
+  | mat("steel", color=(0.80, 0.81, 0.83), metallic=1.0, roughness=0.22)
+
+assert connected(bracket)
+assert section_loops(bracket, 4) == 6, "four holes, one slot"

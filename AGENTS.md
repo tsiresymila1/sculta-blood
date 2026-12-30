@@ -1,48 +1,36 @@
 # AGENTS.md — sculta-blood
 
 ## Projet
-Moteur 3D paramétrique (style Sculta) en **Blood**.
-- Cœur pur Blood : `src/` (math/mesh/geom/export/pipe/scene/render/gpu) + `main.blood` (CLI unique).
-- Realtime : `shim.c` + `wgpu_shim.c` (SDL3 + wgpu-native), intégré au CLI `view`.
+Modeleur 3D paramétrique (langage Sculta-Pipe) en **Blood**.
+- `core/` : bibliothèque Blood pure, un seul namespace `sculta_core`, sans FFI ni accès fichier.
+- `desktop/` : CLI (`src/main.blood`), MCP (`src/mcp.blood`), GPU (`src/gpu.blood` + `shim.c`, `wgpu_shim.c`).
+- `wasm/` : entrée WASI + `sculta.mjs`.
+- `examples/*.sculta` : exécutés par `scripts/test_exports.py`.
 
-## Commandes (valider avant commit)
+## Valider avant commit
 ```bash
 export PATH="$HOME/.local/blood:$PATH"
-blood check
-blood lint
-blood test
-blood build --release
+blood check && blood lint && blood test && blood build --release
+python3 scripts/test_exports.py ./sculta_blood
+bash scripts/build_wasm.sh && node scripts/test_wasm.mjs   # si core/ ou wasm/ change
 ```
 
-## Tester le CLI
+## Essayer
 ```bash
 ./sculta_blood help
-./sculta_blood eval "box(2,2,2) | cut(box(1,1,4))"
-./sculta_blood inspect "sphere(1,16,12)"
-./sculta_blood export "box(4,2,0.4)" /tmp/demo.obj
-./sculta_blood render "box(2,1,1) | rotatez(25) | rotatex(20)" /tmp/demo.ppm
+./sculta_blood spec
+./sculta_blood inspect "box(2,2,2) | cut(box(1,1,4))"
+./sculta_blood render examples/bracket.sculta /tmp/a.png --scene
+./sculta_blood gpu examples/bracket.sculta /tmp/b.png --scene
+./sculta_blood view examples/gears.sculta --scene
 ```
-
-## Tester le realtime (GPU)
-```bash
-./realtime/scripts/fetch_wgpu.sh
-mkdir -p vendor && cp -R realtime/vendor/wgpu-macos-aarch64 vendor/   # macOS arm64
-blood build --release
-./sculta_blood view "box(2,1,1) | rotatez(25)"
-# ou avec un OBJ arbitraire (core -> realtime)
-./sculta_blood export "sphere(1,16,12)" /tmp/demo.obj
-./sculta_blood view /tmp/demo.obj
-```
-Contrôles : flèches = rotation, espace = pause auto-spin, ESC = quitter.
 
 ## Conventions
-- Blood pré-alpha (v0.0.26). Pas de `let mut`, utiliser `let` mutable + `push/mut` selon règles Blood.
-- Garder le cœur (`src/`) pur Blood/testé ; FFI uniquement dans `shim.c/wgpu_shim.c` + `src/gpu.blood`.
-- Ne pas committer `vendor/` ni binaires (`sculta_blood`, `.ppm`, `.obj` générés).
-- Après modification : `blood check && blood lint && blood test && blood build --release`.
-
-## Layout
-- `src/math|mesh|geom|export|pipe|scene|render|gpu.blood` — modules.
-- `main.blood` — CLI unique.
-- `shim.c` / `wgpu_shim.c` — FFI SDL3/wgpu-native.
-- `realtime/scripts/fetch_wgpu.sh` — téléchargement libs wgpu.
+- Erreurs utilisateur : `fail Bad { msg }`, avec la cause et si possible le remède. Jamais d'opération ignorée en silence.
+- Toute opération sur solide renvoie un maillage qui passe `is_closed_oriented`, ou échoue.
+- Tolérances relatives à la taille du modèle (`Mesh.diag()`), jamais absolues.
+- Nouvelle fonction du langage : l'ajouter dans `eval.blood`, dans `FUNCTIONS` (suggestions) et dans `language_help()` (`report.blood`).
+- L'éclairage existe en double : `shading.blood`/`render.blood` et le WGSL de `wgpu_shim.c`. Modifier les deux.
+- `font.blood` est généré par `scripts/gen_font.py`.
+- Blood : `let` est mutable, pas d'imports, `v[i]` emprunte, `blood guide traps` en cas de refus.
+- Ne pas committer `vendor/`, `dist/` ni les binaires.

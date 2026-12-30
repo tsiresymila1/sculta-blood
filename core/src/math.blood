@@ -1,69 +1,4 @@
-namespace sculta_core.math
-
-pub fn abs_f64(x: f64) -> f64 {
-    if x < 0.0 { 0.0 - x } else { x }
-}
-
-pub fn sqrt_f64(x: f64) -> f64 {
-    if x <= 0.0 {
-        return 0.0
-    }
-    loop (g: f64 = x, i: u64 = 0) {
-        if i >= 32 {
-            break g
-        }
-        let next = (g + x / g) / 2.0
-        if abs_f64(next - g) < 0.000000000001 {
-            break next
-        }
-        continue(next, i + 1)
-    }
-}
-
-pub fn min_f64(a: f64, b: f64) -> f64 {
-    if a < b { a } else { b }
-}
-
-pub fn max_f64(a: f64, b: f64) -> f64 {
-    if a > b { a } else { b }
-}
-
-pub fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
-    if x < lo { lo } else if x > hi { hi } else { x }
-}
-
-pub fn pi() -> f64 {
-    3.141592653589793
-}
-
-pub fn sin_f64(x: f64) -> f64 {
-    // Taylor series around nearest multiple of 2*pi, good enough for geometry.
-    let two_pi = 2.0 * pi()
-    let mut_x = x - (floor_f64(x / two_pi) * two_pi)
-    // map to [-pi, pi]
-    let v = if mut_x > pi() { mut_x - two_pi } else { mut_x }
-    let x2 = v * v
-    let x3 = v * x2
-    let x5 = x3 * x2
-    let x7 = x5 * x2
-    let x9 = x7 * x2
-    let x11 = x9 * x2
-    let x13 = x11 * x2
-    let x15 = x13 * x2
-    let x17 = x15 * x2
-    let x19 = x17 * x2
-    v - x3 / 6.0 + x5 / 120.0 - x7 / 5040.0 + x9 / 362880.0 - x11 / 39916800.0 + x13 / 6227020800.0 - x15 / 1307674368000.0 + x17 / 355687428096000.0 - x19 / 121645100408832000.0
-}
-
-pub fn cos_f64(x: f64) -> f64 {
-    sin_f64(x + pi() / 2.0)
-}
-
-pub fn floor_f64(x: f64) -> f64 {
-    let i = x.to_i64()
-    let fi = i.to_f64()
-    if x < fi { (i - 1).to_f64() } else { fi }
-}
+namespace sculta_core
 
 @derive(Copy)
 pub struct Vec3 {
@@ -72,54 +7,87 @@ pub struct Vec3 {
     z: f64
 }
 
-pub fn Vec3.new(x: f64, y: f64, z: f64) -> Vec3 {
-    Vec3 { x, y, z }
+@derive(Copy)
+pub struct Vec2 {
+    x: f64
+    y: f64
 }
 
-pub fn Vec3.zero() -> Vec3 {
-    Vec3 { x: 0.0, y: 0.0, z: 0.0 }
-}
+pub fn v3(x: f64, y: f64, z: f64) -> Vec3 { Vec3 { x, y, z } }
+pub fn v2(x: f64, y: f64) -> Vec2 { Vec2 { x, y } }
 
-pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 {
-    Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
-}
-
-pub fn Vec3.sub(a: Vec3, b: Vec3) -> Vec3 {
-    Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
-}
-
-pub fn Vec3.scale(a: Vec3, s: f64) -> Vec3 {
-    Vec3 { x: a.x * s, y: a.y * s, z: a.z * s }
-}
-
-pub fn Vec3.dot(a: Vec3, b: Vec3) -> f64 {
-    a.x * b.x + a.y * b.y + a.z * b.z
-}
-
+pub fn Vec3.new(x: f64, y: f64, z: f64) -> Vec3 { Vec3 { x, y, z } }
+pub fn Vec3.zero() -> Vec3 { Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+pub fn Vec3.sub(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+pub fn Vec3.scale(a: Vec3, s: f64) -> Vec3 { Vec3 { x: a.x * s, y: a.y * s, z: a.z * s } }
+pub fn Vec3.mul(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x * b.x, y: a.y * b.y, z: a.z * b.z } }
+pub fn Vec3.neg(a: Vec3) -> Vec3 { Vec3 { x: -a.x, y: -a.y, z: -a.z } }
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
 pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 {
-    Vec3 {
-        x: a.y * b.z - a.z * b.y
-        y: a.z * b.x - a.x * b.z
-        z: a.x * b.y - a.y * b.x
-    }
+    Vec3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
 }
-
-pub fn Vec3.len(a: Vec3) -> f64 {
-    sqrt_f64(a.dot(a))
-}
+pub fn Vec3.len(a: Vec3) -> f64 { a.dot(a).sqrt() }
+pub fn Vec3.dist(a: Vec3, b: Vec3) -> f64 { a.sub(b).len() }
+pub fn Vec3.lerp(a: Vec3, b: Vec3, t: f64) -> Vec3 { a.add(b.sub(a).scale(t)) }
 
 pub fn Vec3.norm(a: Vec3) -> Vec3 {
     let l = a.len()
-    if l <= 0.0000000001 {
-        Vec3.zero()
-    } else {
-        a.scale(1.0 / l)
-    }
+    if l <= 1e-300 { Vec3.zero() } else { a.scale(1.0 / l) }
 }
 
-pub fn Vec3.neg(a: Vec3) -> Vec3 {
-    Vec3 { x: 0.0 - a.x, y: 0.0 - a.y, z: 0.0 - a.z }
+pub fn Vec3.is_finite(a: Vec3) -> bool {
+    std.f64.is_finite(a.x) && std.f64.is_finite(a.y) && std.f64.is_finite(a.z)
 }
+
+// Component by axis index: 0 = x, 1 = y, 2 = z.
+pub fn Vec3.at(a: Vec3, axis: u64) -> f64 {
+    if axis == 0 { a.x } else if axis == 1 { a.y } else { a.z }
+}
+
+pub fn unit_axis(axis: u64) -> Vec3 {
+    if axis == 0 { v3(1.0, 0.0, 0.0) } else if axis == 1 { v3(0.0, 1.0, 0.0) } else { v3(0.0, 0.0, 1.0) }
+}
+
+pub fn Vec3.main_axis(a: Vec3) -> u64 {
+    let x = a.x.abs()
+    let y = a.y.abs()
+    let z = a.z.abs()
+    if x >= y && x >= z { 0 } else if y >= z { 1 } else { 2 }
+}
+
+// Any unit vector perpendicular to `a`.
+pub fn Vec3.perp(a: Vec3) -> Vec3 {
+    let axis = if a.x.abs() < 0.6 * a.len() { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0) }
+    a.cross(axis).norm()
+}
+
+// Rodrigues rotation around a unit axis.
+pub fn Vec3.rotate(v: Vec3, axis: Vec3, angle: f64) -> Vec3 {
+    let c = cos_deg_exact(angle)
+    let s = cos_deg_exact(angle - std.f64.HALF_PI)
+    v.scale(c).add(axis.cross(v).scale(s)).add(axis.scale(axis.dot(v) * (1.0 - c)))
+}
+
+// Cosine that returns exact 0 and ±1 at quarter turns, so 90° rotations keep
+// axis-aligned faces axis-aligned.
+fn cos_deg_exact(angle: f64) -> f64 {
+    let c = angle.cos()
+    if c.abs() < 1e-15 { 0.0 } else if (c.abs() - 1.0).abs() < 1e-15 { std.f64.signum(c) } else { c }
+}
+
+pub fn Vec2.add(a: Vec2, b: Vec2) -> Vec2 { Vec2 { x: a.x + b.x, y: a.y + b.y } }
+pub fn Vec2.sub(a: Vec2, b: Vec2) -> Vec2 { Vec2 { x: a.x - b.x, y: a.y - b.y } }
+pub fn Vec2.scale(a: Vec2, s: f64) -> Vec2 { Vec2 { x: a.x * s, y: a.y * s } }
+pub fn Vec2.dot(a: Vec2, b: Vec2) -> f64 { a.x * b.x + a.y * b.y }
+pub fn Vec2.cross(a: Vec2, b: Vec2) -> f64 { a.x * b.y - a.y * b.x }
+pub fn Vec2.len(a: Vec2) -> f64 { a.dot(a).sqrt() }
+pub fn Vec2.norm(a: Vec2) -> Vec2 {
+    let l = a.len()
+    if l <= 1e-300 { v2(0.0, 0.0) } else { a.scale(1.0 / l) }
+}
+
+pub fn orient2(a: Vec2, b: Vec2, c: Vec2) -> f64 { b.sub(a).cross(c.sub(a)) }
 
 @derive(Copy)
 pub struct Aabb {
@@ -127,104 +95,46 @@ pub struct Aabb {
     max: Vec3
 }
 
-pub fn Aabb.empty() -> Aabb {
-    Aabb {
-        min: Vec3.new(1000000000.0, 1000000000.0, 1000000000.0)
-        max: Vec3.new(0.0 - 1000000000.0, 0.0 - 1000000000.0, 0.0 - 1000000000.0)
-    }
-}
-
-pub fn Aabb.from_points(move min: Vec3, move max: Vec3) -> Aabb {
-    Aabb { min, max }
-}
+pub fn Aabb.empty() -> Aabb { Aabb { min: v3(1e300, 1e300, 1e300), max: v3(-1e300, -1e300, -1e300) } }
 
 pub fn Aabb.include_point(b: Aabb, p: Vec3) -> Aabb {
     Aabb {
-        min: Vec3.new(min_f64(b.min.x, p.x), min_f64(b.min.y, p.y), min_f64(b.min.z, p.z))
-        max: Vec3.new(max_f64(b.max.x, p.x), max_f64(b.max.y, p.y), max_f64(b.max.z, p.z))
+        min: v3(std.f64.min(b.min.x, p.x), std.f64.min(b.min.y, p.y), std.f64.min(b.min.z, p.z))
+        max: v3(std.f64.max(b.max.x, p.x), std.f64.max(b.max.y, p.y), std.f64.max(b.max.z, p.z))
     }
 }
 
-pub fn Aabb.center(b: Aabb) -> Vec3 {
-    Vec3.new((b.min.x + b.max.x) / 2.0, (b.min.y + b.max.y) / 2.0, (b.min.z + b.max.z) / 2.0)
+pub fn Aabb.join(a: Aabb, b: Aabb) -> Aabb { a.include_point(b.min).include_point(b.max) }
+pub fn Aabb.center(b: Aabb) -> Vec3 { b.min.lerp(b.max, 0.5) }
+pub fn Aabb.size(b: Aabb) -> Vec3 { b.max.sub(b.min) }
+pub fn Aabb.is_empty(b: Aabb) -> bool { b.min.x > b.max.x }
+
+pub fn Aabb.overlaps(a: Aabb, b: Aabb, eps: f64) -> bool {
+    a.min.x <= b.max.x + eps && b.min.x <= a.max.x + eps &&
+        a.min.y <= b.max.y + eps && b.min.y <= a.max.y + eps &&
+        a.min.z <= b.max.z + eps && b.min.z <= a.max.z + eps
 }
 
-pub fn Aabb.size(b: Aabb) -> Vec3 {
-    b.max.sub(b.min)
-}
+pub fn deg_to_rad(d: f64) -> f64 { d * std.f64.PI / 180.0 }
 
-@derive(Copy)
-pub struct Ray {
-    origin: Vec3
-    dir: Vec3
-}
-
-pub fn Ray.new(move origin: Vec3, dir: Vec3) -> Ray {
-    Ray { origin, dir: dir.norm() }
-}
-
-pub fn Ray.at(r: Ray, t: f64) -> Vec3 {
-    r.origin.add(r.dir.scale(t))
-}
-
-test "sqrt" {
-    let v = sqrt_f64(9.0)
-    assert abs_f64(v - 3.0) < 0.000001
+pub fn order_f64(a: f64, b: f64) -> std.Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
 }
 
 test "vec3 ops" {
-    let a = Vec3.new(1.0, 2.0, 3.0)
-    let b = Vec3.new(4.0, 5.0, 6.0)
-    let c = a.add(b)
-    assert c.x == 5.0
-    assert c.y == 7.0
-    assert c.z == 9.0
-    let d = a.cross(b)
-    assert abs_f64(d.x - (0.0 - 3.0)) < 0.000001
-    assert abs_f64(d.y - 6.0) < 0.000001
-    assert abs_f64(d.z - (0.0 - 3.0)) < 0.000001
+    let c = v3(1.0, 2.0, 3.0).cross(v3(4.0, 5.0, 6.0))
+    assert c.x == -3.0 && c.y == 6.0 && c.z == -3.0
+    assert (v3(3.0, 4.0, 0.0).len() - 5.0).abs() < 1e-12
 }
 
-test "aabb include" {
-    let b = Aabb.empty()
-    let b2 = b.include_point(Vec3.new(1.0, 2.0, 3.0))
-    let b3 = b2.include_point(Vec3.new(-1.0, 4.0, 0.0))
-    assert b3.min.x == 0.0 - 1.0
-    assert b3.max.y == 4.0
+test "quarter turns are exact" {
+    let r = v3(1.0, 0.0, 0.0).rotate(v3(0.0, 0.0, 1.0), deg_to_rad(90.0))
+    assert r.x == 0.0 && r.y == 1.0
 }
 
-test "ray at" {
-    let r = Ray.new(Vec3.new(0.0, 0.0, 0.0), Vec3.new(1.0, 0.0, 0.0))
-    let p = r.at(5.0)
-    assert abs_f64(p.x - 5.0) < 0.000001
-    assert abs_f64(p.y) < 0.000001
-}
-
-pub fn deg_to_rad(d: f64) -> f64 {
-    d * pi() / 180.0
-}
-
-pub fn Vec3.rotate_x(v: Vec3, angle: f64) -> Vec3 {
-    let c = cos_f64(angle)
-    let s = sin_f64(angle)
-    Vec3.new(v.x, v.y * c - v.z * s, v.y * s + v.z * c)
-}
-
-pub fn Vec3.rotate_y(v: Vec3, angle: f64) -> Vec3 {
-    let c = cos_f64(angle)
-    let s = sin_f64(angle)
-    Vec3.new(v.x * c + v.z * s, v.y, (0.0 - v.x) * s + v.z * c)
-}
-
-pub fn Vec3.rotate_z(v: Vec3, angle: f64) -> Vec3 {
-    let c = cos_f64(angle)
-    let s = sin_f64(angle)
-    Vec3.new(v.x * c - v.y * s, v.x * s + v.y * c, v.z)
-}
-
-test "rotate z 90" {
-    let v = Vec3.new(1.0, 0.0, 0.0)
-    let r = v.rotate_z(deg_to_rad(90.0))
-    assert abs_f64(r.x) < 0.01
-    assert abs_f64(r.y - 1.0) < 0.01
+test "aabb include and overlap" {
+    let b = Aabb.empty().include_point(v3(1.0, 2.0, 3.0)).include_point(v3(-1.0, 4.0, 0.0))
+    assert b.min.x == -1.0 && b.max.y == 4.0
+    assert b.overlaps(b, 0.0)
+    assert !b.overlaps(Aabb { min: v3(5.0, 5.0, 5.0), max: v3(6.0, 6.0, 6.0) }, 0.1)
 }

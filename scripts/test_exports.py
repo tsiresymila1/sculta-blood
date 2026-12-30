@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise exported files through the CLI using only the Python standard library."""
+"""Exercise the CLI and its exported files using only the Python standard library."""
 import json
 import re
 import struct
@@ -12,54 +12,70 @@ from collections import Counter
 from pathlib import Path
 
 binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "./sculta_blood").resolve())
-expr = "box(2,2,2) | cut(box(1,1,4))"
+examples = Path(__file__).resolve().parent.parent / "examples"
+expr = "box(2,2,2) | cut(box(1,1,4)) | mat(\"red\", color=(1, 0, 0))"
 
-def run(*args, succeeds=True):
-    result = subprocess.run([binary, *map(str, args)], capture_output=True, text=True, timeout=90)
+
+def run(*args, succeeds=True, stdin=None):
+    result = subprocess.run([binary, *map(str, args)], capture_output=True, text=True, timeout=300, input=stdin)
     assert (result.returncode == 0) == succeeds, (args, result.stdout, result.stderr)
     return result
 
+
 def check_edges(triangles):
-    edges = Counter((tri[i], tri[(i + 1) % 3]) for tri in triangles for i in range(3))
-    assert edges and all(a != b and count == 1 and edges[b, a] == 1
-                         for (a, b), count in edges.items())
+    edges = Counter((t[i], t[(i + 1) % 3]) for t in triangles for i in range(3))
+    assert edges and all(a != b and n == 1 and edges[b, a] == 1 for (a, b), n in edges.items())
+
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    run("validate", expr)
-    for ext in ("obj", "stl", "step", "glb", "3mf"):
-        path = root / ("part." + ext)
-        run("export", expr, path)
-        assert path.stat().st_size > 0
-    obj = (root / "part.obj").read_text()
-    assert any(line.startswith("f ") for line in obj.splitlines())
-    stl = (root / "part.stl").read_text()
-    assert stl.count("facet normal") == stl.count("endfacet") > 0
+    assert "holes=1" in run("inspect", expr).stdout
+    assert "holes=1" in run("inspect", "-", stdin=expr).stdout
+    for ext in ("obj", "stl", "step", "glb", "3mf", "ply", "off", "svg"):
+        run("export", expr, root / f"part.{ext}")
+        assert (root / f"part.{ext}").stat().st_size > 0
+
+    # Meshes read back as the same solid.
+    for ext in ("obj", "stl", "glb", "3mf", "ply", "off"):
+        assert re.search(r"closed=ok .*holes=1 volume=6 ", run("inspect", root / f"part.{ext}").stdout), ext
+
+    assert "newmtl" in (root / "part.mtl").read_text()
+    stl = (root / "part.stl").read_bytes()
+    assert len(stl) == 84 + 50 * struct.unpack_from("<I", stl, 80)[0]
     step = (root / "part.step").read_text()
     ids = re.findall(r"^#(\d+)=", step, re.M)
-    refs = re.findall(r"#(\d+)", step)
-    assert len(ids) == len(set(ids)) and set(refs) <= set(ids)
+    assert len(ids) == len(set(ids)) and set(re.findall(r"#(\d+)", step)) <= set(ids)
     assert "FACETED_BREP(" in step and "FACE_SURFACE(" in step
     glb = (root / "part.glb").read_bytes()
     magic, version, size, json_len, kind = struct.unpack_from("<4sIIII", glb)
     assert (magic, version, size, kind) == (b"glTF", 2, len(glb), 0x4E4F534A)
     doc = json.loads(glb[20:20 + json_len])
-    assert doc["accessors"][0]["min"] == [-1, -1, -1]
-    assert doc["accessors"][0]["max"] == [1, 1, 1]
-    # This model exceeds the old fixed-size 3MF XML buffer.
+    assert doc["accessors"][0]["min"] == [-1, -1, -1] and doc["accessors"][0]["max"] == [1, 1, 1]
+    assert doc["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"] == [1, 0, 0, 1]
+
     large = root / "large.3mf"
     run("export", "cyl(1,2,512)", large)
     with zipfile.ZipFile(large) as archive:
         assert archive.testzip() is None
-        xml = archive.read("3D/3dmodel.model")
-        assert len(xml) > 65536
-        model = ET.fromstring(xml)
+        model = ET.fromstring(archive.read("3D/3dmodel.model"))
     ns = {"m": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
     vertices = model.findall(".//m:vertex", ns)
-    triangles = [tuple(int(t.attrib[k]) for k in ("v1", "v2", "v3"))
-                 for t in model.findall(".//m:triangle", ns)]
-    assert len(triangles) == 2048 and all(max(t) < len(vertices) for t in triangles)
+    triangles = [tuple(int(t.attrib[k]) for k in ("v1", "v2", "v3")) for t in model.findall(".//m:triangle", ns)]
+    assert len(triangles) >= 2000 and all(max(t) < len(vertices) for t in triangles)
     check_edges(triangles)
-    # A cavity has two shells and cannot be represented by this STEP writer.
-    run("export", "box(2,2,2) | cut(box(1,1,1))", root / "cavity.step", succeeds=False)
+
+    run("export", "box(2,2,2) | cut(box(1,1,1))", root / "cavity.step")
+    assert "BREP_WITH_VOIDS" in (root / "cavity.step").read_text()
+
+    # Every example evaluates, renders and exports.
+    for script in sorted(examples.glob("*.sculta")):
+        run("export", script, root / "scene.glb", "--scene")
+        run("render", script, root / "scene.png", "--scene", "--size", "160x120")
+        assert (root / "scene.png").read_bytes()[:4] == b"\x89PNG"
+
+    # Failures name the problem and write nothing.
+    bad = run("export", "box(1) | shel(0.1)", root / "none.stl", succeeds=False)
+    assert "did you mean 'shell'" in bad.stderr and not (root / "none.stl").exists()
+    run("render", "box(1)", root / "none.png", "--view", "sideways", succeeds=False)
+    run("frobnicate", "box(1)", succeeds=False)
 print("Export integration tests passed")

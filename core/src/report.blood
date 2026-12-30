@@ -1,0 +1,106 @@
+namespace sculta_core
+
+fn short(x: f64) -> str { trim_num((x * 1000000.0).round() / 1000000.0 + 0.0) }
+fn short3(p: Vec3) -> str { "(${short(p.x)}, ${short(p.y)}, ${short(p.z)})" }
+
+// One line per part: topology checks, volume and size.
+pub fn inspect_scene(s: Scene) -> str {
+    let out = ""
+    for it in s.items {
+        let m = weld_mesh(it.mesh)
+        let why = manifold_error(m)
+        let b = m.bounds()
+        let (_ids, n) = shells(m)
+        // V - E + F = 2 * shells - 2 * genus, with E = 3F / 2.
+        let genus = (2 * n.to_i64() - m.positions.len().to_i64() + (m.tris.len() / 2).to_i64()) / 2
+        out.push("${it.name}: ${if why.is_empty() { "closed=ok" } else { "closed=NO (${why})" }} vertices=${m.positions.len()} faces=${m.tris.len()} shells=${n}${if why.is_empty() { " holes=${genus}" } else { "" }} volume=${short(m.volume())} area=${short(m.surface_area())} size=${short3(b.size())} min=${short3(b.min)} max=${short3(b.max)}")
+        let used: Vec<u64> = []
+        for t in m.tris { if !used.contains(t.mat) { used.push(t.mat) } }
+        let names: Vec<str> = []
+        for i in used { if i > 0 { names.push(s.materials[i].name.clone()) } }
+        if !names.is_empty() { out.push(" materials=${std.text.join(names, ",")}") }
+        if !it.group.is_empty() { out.push(" group=${it.group}") }
+        out.push("\n")
+    }
+    if out.is_empty() { "no parts\n" } else { out }
+}
+
+// Likely mistakes: open parts, thin walls, overlaps and floating parts.
+pub fn lint_scene(s: Scene) -> Vec<str> {
+    let out: Vec<str> = []
+    let floor = s.bounds().min.z
+    let tol = 1e-4 * std.f64.max(s.bounds().size().len(), 1e-300)
+    for i in 0..s.items.len() {
+        let it = s.items[i]
+        let why = manifold_error(weld_mesh(it.mesh))
+        if !why.is_empty() { out.push("${it.name}: not a closed solid: ${why}"); continue }
+        if has_self_intersections(weld_mesh(it.mesh)) { out.push("${it.name}: surfaces cross each other") }
+        let n = outer_shells(it.mesh)
+        if n > 1 { out.push("${it.name}: made of ${n} separate bodies") }
+        let wall = thinnest_wall(it.mesh)
+        if wall < 0.01 * it.mesh.diag() { out.push("${it.name}: thin wall of ${short(wall)}") }
+        let supported = it.mesh.bounds().min.z <= floor + tol
+        for j in 0..s.items.len() {
+            if i == j { continue }
+            let o = s.items[j]
+            if !it.mesh.bounds().overlaps(o.mesh.bounds(), tol) { continue }
+            let v = overlap_volume(it.mesh, o.mesh)
+            if j > i && v > 1e-6 * it.mesh.volume() { out.push("${it.name} and ${o.name}: overlap by volume ${short(v)}") }
+            if v > 0.0 || clearance(it.mesh, o.mesh) <= tol { supported = true }
+        }
+        if !supported { out.push("${it.name}: floats above the floor and touches no other part") }
+    }
+    out
+}
+
+pub fn language_help() -> str {
+    "sculta-blood script language (Sculta-Pipe compatible subset)
+
+  name = expression            parts are named solids; names starting with _ stay local
+  a | op(...) | op(...)        pipelines may continue on lines starting with |
+  def f(r, h=2) = cyl(r, h)    macros; # starts a comment
+  [expr for i in range(n) if i % 2 == 0], a if c else b, xs[0], \"t\" + 1
+  Numbers may carry a unit: 5mm, 2in. units(\"mm\") sets the scene unit (default m).
+  Z is up. Angles of rot() are degrees; sin() and friends take radians.
+
+Primitives (all accept at=(x,y,z) or a list, rot=(x,y,z), z0=, axis=x|y|z)
+  box(x, y, z)  cyl(r, h, segs=32)  cone(r0, r1, h)  sphere(r)  ellipsoid(rx, ry, rz)
+  capsule(r, h)  icosphere(r, subdiv=1)  torus(R, r)  pipe(ro, ri, h)
+  gear(teeth, module=1, h=1, pressure_angle=20, bore=0)  thread(r0, r1, pitch, turns)
+  revolve([(r, z), ...], segs=32)  loft([(z, profile), ...])  hull(points or solids)
+  tube(path, r=0.08, closed=false)  arc_tube(center, rx, rz, start, end, r)
+  sweep(profile, path, scale_end=1, twist=0, closed=false)
+  text3d(\"TEXT\", height=0.5, depth=0.1)  facets(points, faces)  load(\"part.stl\")
+Profiles
+  rect2d(w, h, r=0)  circle2d(r)  ellipse2d(rx, ry)  slot2d(length, width)  regpoly2d(n, r)
+  text2d(\"TEXT\", size)  fillet2d(r)  chamfer2d(d)  offset2d(d, join=\"miter\")
+  union2d(b)  cut2d(b)  intersect2d(b)  extrude2d(z0, z1, holes=, plane=\"xy\"|\"xz\"|\"yz\")
+Paths
+  bezier(points, segs=24)  nurbs(points, degree=3, segs=32, weights=)
+Solids
+  add(b, at=)  cut(b, at=)  intersect(b)  smooth_add(b, r)  smooth_cut(b, r)  smooth_intersect(b, r)
+  bevel(edges, w, segs=1)  shell(t, open_top=true)  solidify(t, offset=-1)
+  extrude(faces, d)  inset(faces, amount, depth)  subsurf(levels, crease=false)
+  move(x, y, z)  rot(x, y, z)  scale(x, y, z)  align(axis, min|center|max, value)  align_z0(z)
+  on(base, gap=0)  mirror(axis)  array(n, (dx, dy, dz))  radial(n, r=0, axis=z)
+  deform(\"twist\"|\"bend\"|\"taper\", axis=z, angle=, factor=)  bisect(normal, offset)
+  repair()  remesh(voxel_size)  inst(at=, rot=, scale=)  group(\"path\")  smooth(angle)  flat()
+  mat(name, color=(r,g,b), metallic=0, roughness=0.5, alpha=1, emissive=, transmission=0,
+      ior=1.5, faces=, pattern=\"wood\"|\"checker\", scale=1)  color(r, g, b)
+Edges: vertical horizontal top_rim bottom_rim outer_rim sharp sharp:40 seam between(a, b) on(face) all
+Faces: top bottom front back left right sides all
+Checks and settings
+  assert expr, \"message\"  volume(p)  size_x(p)  section_loops(p, z)  section_area(p, z)
+  clearance(a, b)  grounded(p)  connected(p)  slide_clear(a, b, dir=, dist=)
+  swing_clear(a, b, origin=, axis=, deg=)  units(\"mm\")  camera(eye, target, fov=35)
+  sun(dir, color=, intensity=1)  checkpoint(name)  rollback(name)  undo()  del(name)
+"
+}
+
+test "reports" {
+    let s = run_ok("a = box(2, 2, 2) | cut(cyl(0.5, 3))\nb = box(1, 1, 1, at=(0, 0, 9))\nc = box(1, 1, 1, at=(1, 0, 0))")?.scene()
+    let t = inspect_scene(s)
+    assert t.contains("a: closed=ok") && t.contains("holes=1") && t.contains("size=(2, 2, 2)")
+    let l = std.text.join(lint_scene(s), "\n")
+    assert l.contains("b: floats") && l.contains("a and c: overlap")
+}

@@ -27,8 +27,9 @@ binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "./sculta_blood").resolv
 # Cylinder volume is the tessellated polygon volume (inscribed n-gon), not pi*r^2.
 CASES = [
     ("box(4,2,0.4)", 3.2, 12),
-    ("box(2,2,2) | cut(box(0.6,0.6,4))", 7.28, 192),
-    ("cyl(1,2,32)", 6.242890304516104, 128),
+    ("box(2,2,2) | cut(box(0.6,0.6,4))", 7.28, 24),
+    ("box(2,2,2) | cut(box(1,1,1))", 7.0, 24),
+    ("cyl(1,2,32)", 6.242890304516104, 124),
 ]
 
 def count(shape, kind):

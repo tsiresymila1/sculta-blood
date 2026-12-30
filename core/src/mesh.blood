@@ -1,236 +1,133 @@
-namespace sculta_core.mesh
+namespace sculta_core
+
+// Failure carried by every modeling operation: a message for the user.
+pub struct Bad { msg: str }
+
+@derive(Copy)
+pub struct Tri {
+    a: u64
+    b: u64
+    c: u64
+    // Material index in the scene; 0 is the default material.
+    mat: u64
+}
 
 pub struct Mesh {
-    positions: Vec<sculta_core.math.Vec3>
-    indices: Vec<u64>
+    positions: Vec<Vec3>
+    tris: Vec<Tri>
 }
 
-pub fn Mesh.empty() -> Mesh {
-    Mesh { positions: [], indices: [] }
+pub fn Mesh.empty() -> Mesh { Mesh { positions: [], tris: [] } }
+
+pub fn Mesh.vertex(mut m: Mesh, p: Vec3) -> u64 {
+    m.positions.push(p)
+    m.positions.len() - 1
 }
 
-pub fn Mesh.add_vertex(move m: Mesh, v: sculta_core.math.Vec3) -> Mesh {
-    let positions = m.positions
-    let indices = m.indices
-    let p = positions
-    p.push(v)
-    Mesh { positions: p, indices }
+pub fn Mesh.face(mut m: Mesh, a: u64, b: u64, c: u64) { m.tris.push(Tri { a, b, c, mat: 0 }) }
+
+pub fn Mesh.quad(mut m: Mesh, a: u64, b: u64, c: u64, d: u64) {
+    m.face(a, b, c)
+    m.face(a, c, d)
 }
 
-pub fn Mesh.add_triangle(move m: Mesh, a: u64, b: u64, c: u64) -> Mesh {
-    let positions = m.positions
-    let indices = m.indices
-    let idx = indices
-    idx.push(a)
-    idx.push(b)
-    idx.push(c)
-    Mesh { positions, indices: idx }
+pub fn Mesh.vertex_count(m: Mesh) -> u64 { m.positions.len() }
+pub fn Mesh.triangle_count(m: Mesh) -> u64 { m.tris.len() }
+
+pub fn Mesh.bounds(m: Mesh) -> Aabb {
+    let b = Aabb.empty()
+    for t in m.tris {
+        b = b.include_point(m.positions[t.a]).include_point(m.positions[t.b]).include_point(m.positions[t.c])
+    }
+    b
 }
 
-pub fn Mesh.vertex_count(m: Mesh) -> u64 {
-    m.positions.len()
+// Length scale of the mesh; tolerances are relative to it.
+pub fn Mesh.diag(m: Mesh) -> f64 {
+    if m.tris.is_empty() { 0.0 } else { m.bounds().size().len() }
 }
 
-pub fn Mesh.triangle_count(m: Mesh) -> u64 {
-    m.indices.len() / 3
+pub fn Mesh.normal(m: Mesh, t: Tri) -> Vec3 {
+    let p = m.positions[t.a]
+    m.positions[t.b].sub(p).cross(m.positions[t.c].sub(p))
 }
 
-pub fn Mesh.bounds(m: Mesh) -> sculta_core.math.Aabb {
-    let b = sculta_core.math.Aabb.empty()
-    let n = m.positions.len()
-    loop (i: u64 = 0, bb: sculta_core.math.Aabb = b) {
-        if i >= n {
-            break bb
-        }
-        let p = m.positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-        continue(i + 1, bb.include_point(p))
+// Column-major affine map: x*cx + y*cy + z*cz + t. Mirrors flip the winding.
+@derive(Copy)
+pub struct Affine { cx: Vec3, cy: Vec3, cz: Vec3, t: Vec3 }
+
+pub fn Affine.apply(a: Affine, p: Vec3) -> Vec3 {
+    a.cx.scale(p.x).add(a.cy.scale(p.y)).add(a.cz.scale(p.z)).add(a.t)
+}
+
+pub fn Affine.scaling(s: Vec3) -> Affine {
+    Affine { cx: v3(s.x, 0.0, 0.0), cy: v3(0.0, s.y, 0.0), cz: v3(0.0, 0.0, s.z), t: Vec3.zero() }
+}
+
+pub fn Affine.rotation(axis: Vec3, angle: f64) -> Affine {
+    Affine {
+        cx: unit_axis(0).rotate(axis, angle)
+        cy: unit_axis(1).rotate(axis, angle)
+        cz: unit_axis(2).rotate(axis, angle)
+        t: Vec3.zero()
     }
 }
 
-pub fn Mesh.translate(move m: Mesh, delta: sculta_core.math.Vec3) -> Mesh {
-    let positions = m.positions
-    let indices = m.indices
-    let n = positions.len()
-    let out: Vec<sculta_core.math.Vec3> = []
-    loop (i: u64 = 0) {
-        if i >= n {
-            break
-        }
-        let p = positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-        out.push(p.add(delta))
-        continue(i + 1)
+pub fn Mesh.transform(m: Mesh, a: Affine) -> Mesh {
+    let out = m.clone()
+    for i in 0..out.positions.len() { out.positions[i] = a.apply(m.positions[i]) }
+    if a.cx.cross(a.cy).dot(a.cz) < 0.0 { out.flip() }
+    out
+}
+
+pub fn Mesh.flip(mut m: Mesh) {
+    for i in 0..m.tris.len() {
+        let t = m.tris[i]
+        m.tris[i] = Tri { a: t.a, b: t.c, c: t.b, mat: t.mat }
     }
-    Mesh { positions: out, indices }
 }
 
-pub fn Mesh.scale(move m: Mesh, s: f64) -> Mesh {
-    let positions = m.positions
-    let indices = m.indices
-    let n = positions.len()
-    let out: Vec<sculta_core.math.Vec3> = []
-    loop (i: u64 = 0) {
-        if i >= n {
-            break
-        }
-        let p = positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-        out.push(p.scale(s))
-        continue(i + 1)
-    }
-    Mesh { positions: out, indices }
+pub fn Mesh.translate(m: Mesh, d: Vec3) -> Mesh {
+    let out = m.clone()
+    for i in 0..out.positions.len() { out.positions[i] = m.positions[i].add(d) }
+    out
 }
 
-pub fn Mesh.merge(move a: Mesh, move b: Mesh) -> Mesh {
-    let base = a.positions.len()
-    let positions = a.positions
-    let indices = a.indices
-    let bn = b.positions.len()
-    loop (i: u64 = 0) {
-        if i >= bn {
-            break
-        }
-        let p = b.positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-        positions.push(p)
-        continue(i + 1)
-    }
-    let in_n = b.indices.len()
-    loop (j: u64 = 0) {
-        if j >= in_n {
-            break
-        }
-        let idx = b.indices.get(j) catch { NotFound {} => 0 }
-        indices.push(idx + base)
-        continue(j + 1)
-    }
-    Mesh { positions, indices }
+pub fn Mesh.scale(m: Mesh, s: f64) -> Mesh { m.transform(Affine.scaling(v3(s, s, s))) }
+
+pub fn Mesh.rotate(m: Mesh, axis: u64, degrees: f64) -> Mesh {
+    m.transform(Affine.rotation(unit_axis(axis), deg_to_rad(degrees)))
 }
 
-test "mesh empty" {
-    let m = Mesh.empty()
-    assert m.vertex_count() == 0
-    assert m.triangle_count() == 0
+// Append another mesh without a boolean union.
+pub fn Mesh.append(mut m: Mesh, other: Mesh) {
+    let base = m.positions.len()
+    for p in other.positions { m.positions.push(p) }
+    for t in other.tris { m.tris.push(Tri { a: t.a + base, b: t.b + base, c: t.c + base, mat: t.mat }) }
 }
 
-test "mesh add triangle" {
-    let m = Mesh.empty()
-    let m2 = m.add_vertex(sculta_core.math.Vec3.new(0.0, 0.0, 0.0))
-    let m3 = m2.add_vertex(sculta_core.math.Vec3.new(1.0, 0.0, 0.0))
-    let m4 = m3.add_vertex(sculta_core.math.Vec3.new(0.0, 1.0, 0.0))
-    let m5 = m4.add_triangle(0, 1, 2)
-    assert m5.vertex_count() == 3
-    assert m5.triangle_count() == 1
+pub fn Mesh.set_material(mut m: Mesh, mat: u64) {
+    for i in 0..m.tris.len() { m.tris[i].mat = mat }
 }
 
-test "mesh merge" {
-    let a = Mesh.empty()
-    let a2 = a.add_vertex(sculta_core.math.Vec3.new(0.0, 0.0, 0.0))
-    let a3 = a2.add_vertex(sculta_core.math.Vec3.new(1.0, 0.0, 0.0))
-    let a4 = a3.add_vertex(sculta_core.math.Vec3.new(0.0, 1.0, 0.0))
-    let a5 = a4.add_triangle(0, 1, 2)
-    let b = Mesh.empty()
-    let b2 = b.add_vertex(sculta_core.math.Vec3.new(0.0, 0.0, 1.0))
-    let b3 = b2.add_vertex(sculta_core.math.Vec3.new(1.0, 0.0, 1.0))
-    let b4 = b3.add_vertex(sculta_core.math.Vec3.new(0.0, 1.0, 1.0))
-    let b5 = b4.add_triangle(0, 1, 2)
-    let m = a5.merge(move b5)
-    assert m.vertex_count() == 6
-    assert m.triangle_count() == 2
-}
-
-test "mesh bounds and translate" {
-    let m = Mesh.empty()
-    let m2 = m.add_vertex(sculta_core.math.Vec3.new(-1.0, 0.0, 0.0))
-    let m3 = m2.add_vertex(sculta_core.math.Vec3.new(2.0, 3.0, 1.0))
-    let m4 = m3.translate(sculta_core.math.Vec3.new(1.0, 0.0, 0.0))
-    let b = m4.bounds()
-    assert b.min.x == 0.0
-    assert b.max.x == 3.0
-}
-
-pub fn Mesh.rotate_x(move m: Mesh, angle_deg: f64) -> Mesh {
-    let positions = m.positions
-    let indices = m.indices
-    let n = positions.len()
-    let a = sculta_core.math.deg_to_rad(angle_deg)
-    let out: Vec<sculta_core.math.Vec3> = []
-    loop (i: u64 = 0) {
-        if i >= n { break }
-        let p = positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-        out.push(p.rotate_x(a))
-        continue(i + 1)
-    }
-    Mesh { positions: out, indices }
-}
-
-pub fn Mesh.rotate_y(move m: Mesh, angle_deg: f64) -> Mesh {
-    let positions = m.positions
-    let indices = m.indices
-    let n = positions.len()
-    let a = sculta_core.math.deg_to_rad(angle_deg)
-    let out: Vec<sculta_core.math.Vec3> = []
-    loop (i: u64 = 0) {
-        if i >= n { break }
-        let p = positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-        out.push(p.rotate_y(a))
-        continue(i + 1)
-    }
-    Mesh { positions: out, indices }
-}
-
-pub fn Mesh.rotate_z(move m: Mesh, angle_deg: f64) -> Mesh {
-    let positions = m.positions
-    let indices = m.indices
-    let n = positions.len()
-    let a = sculta_core.math.deg_to_rad(angle_deg)
-    let out: Vec<sculta_core.math.Vec3> = []
-    loop (i: u64 = 0) {
-        if i >= n { break }
-        let p = positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-        out.push(p.rotate_z(a))
-        continue(i + 1)
-    }
-    Mesh { positions: out, indices }
-}
-
-test "mesh rotate" {
-    let m = Mesh.empty()
-    let m2 = m.add_vertex(sculta_core.math.Vec3.new(1.0, 0.0, 0.0))
-    let m3 = m2.rotate_z(90.0)
-    let p = m3.positions.get(0) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-    assert sculta_core.math.abs_f64(p.x) < 0.01
-    assert sculta_core.math.abs_f64(p.y - 1.0) < 0.01
-}
-
+// Signed volume; positive for an outward-oriented closed mesh.
 pub fn Mesh.volume(m: Mesh) -> f64 {
-    let tn = m.triangle_count()
-    let v = loop (t: u64 = 0, acc: f64 = 0.0) {
-        if t >= tn { break acc }
-        let i0 = m.indices.get(t * 3) catch { NotFound {} => 0 }
-        let i1 = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
-        let i2 = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
-        let p0 = m.positions.get(i0) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-        let p1 = m.positions.get(i1) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-        let p2 = m.positions.get(i2) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-        let sv = p0.dot(p1.cross(p2)) / 6.0
-        continue(t + 1, acc + sv)
+    if m.tris.is_empty() { return 0.0 }
+    let o = m.positions[m.tris[0].a]
+    let total: f64 = 0.0
+    for t in m.tris {
+        total = total + m.positions[t.a].sub(o).dot(m.positions[t.b].sub(o).cross(m.positions[t.c].sub(o)))
     }
-    sculta_core.math.abs_f64(v)
+    total / 6.0
 }
 
 pub fn Mesh.surface_area(m: Mesh) -> f64 {
-    let tn = m.triangle_count()
-    loop (t: u64 = 0, acc: f64 = 0.0) {
-        if t >= tn { break acc }
-        let i0 = m.indices.get(t * 3) catch { NotFound {} => 0 }
-        let i1 = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
-        let i2 = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
-        let p0 = m.positions.get(i0) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-        let p1 = m.positions.get(i1) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-        let p2 = m.positions.get(i2) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-        let a = p1.sub(p0).cross(p2.sub(p0)).len() * 0.5
-        continue(t + 1, acc + a)
-    }
+    let total: f64 = 0.0
+    for t in m.tris { total = total + m.normal(t).len() * 0.5 }
+    total
 }
 
-pub fn point_plane_side(p: sculta_core.math.Vec3, plane_p: sculta_core.math.Vec3, plane_n: sculta_core.math.Vec3) -> f64 {
-    p.sub(plane_p).dot(plane_n)
+test "mirror keeps outward orientation" {
+    let m = box_mesh(1.0, 2.0, 3.0).transform(Affine.scaling(v3(-1.0, 1.0, 1.0)))
+    assert (m.volume() - 6.0).abs() < 1e-9
 }

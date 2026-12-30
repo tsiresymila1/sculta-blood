@@ -1,352 +1,423 @@
-namespace sculta_core.geom
+namespace sculta_core
 
-pub fn box_mesh(w: f64, h: f64, d: f64) -> sculta_core.mesh.Mesh {
-    let hx = w / 2.0
-    let hy = h / 2.0
-    let hz = d / 2.0
-    let m = sculta_core.mesh.Mesh.empty()
-    // 8 vertices of a box
-    let m2 = m.add_vertex(sculta_core.math.Vec3.new(0.0 - hx, 0.0 - hy, 0.0 - hz))
-    let m3 = m2.add_vertex(sculta_core.math.Vec3.new(hx, 0.0 - hy, 0.0 - hz))
-    let m4 = m3.add_vertex(sculta_core.math.Vec3.new(hx, hy, 0.0 - hz))
-    let m5 = m4.add_vertex(sculta_core.math.Vec3.new(0.0 - hx, hy, 0.0 - hz))
-    let m6 = m5.add_vertex(sculta_core.math.Vec3.new(0.0 - hx, 0.0 - hy, hz))
-    let m7 = m6.add_vertex(sculta_core.math.Vec3.new(hx, 0.0 - hy, hz))
-    let m8 = m7.add_vertex(sculta_core.math.Vec3.new(hx, hy, hz))
-    let m9 = m8.add_vertex(sculta_core.math.Vec3.new(0.0 - hx, hy, hz))
-    // faces (two triangles each)
-    let m10 = m9.add_triangle(0, 2, 1)
-    let m11 = m10.add_triangle(0, 3, 2)
-    let m12 = m11.add_triangle(4, 5, 6)
-    let m13 = m12.add_triangle(4, 6, 7)
-    let m14 = m13.add_triangle(0, 5, 4)
-    let m15 = m14.add_triangle(0, 1, 5)
-    let m16 = m15.add_triangle(2, 7, 6)
-    let m17 = m16.add_triangle(2, 3, 7)
-    let m18 = m17.add_triangle(0, 7, 3)
-    let m19 = m18.add_triangle(0, 4, 7)
-    let m20 = m19.add_triangle(1, 6, 5)
-    m20.add_triangle(1, 2, 6)
+pub fn box_mesh(w: f64, h: f64, d: f64) -> Mesh {
+    let m = Mesh.empty()
+    for z in [-0.5f64, 0.5] {
+        for q in rect_loop(w, h) { let _ = m.vertex(v3(q.x, q.y, z * d)) }
+    }
+    m.quad(3, 2, 1, 0)
+    m.quad(4, 5, 6, 7)
+    m.quad(0, 1, 5, 4)
+    m.quad(1, 2, 6, 5)
+    m.quad(2, 3, 7, 6)
+    m.quad(3, 0, 4, 7)
+    m
 }
 
-pub fn cyl_mesh(radius: f64, height: f64, segments: u64) -> sculta_core.mesh.Mesh {
-    let hz = height / 2.0
-    let m = sculta_core.mesh.Mesh.empty()
-    let two_pi = 2.0 * sculta_core.math.pi()
-    let segs = if segments < 3 { 3 } else { segments }
-    // bottom center = 0, top center = 1, then side ring vertices
-    let m2 = m.add_vertex(sculta_core.math.Vec3.new(0.0, 0.0, 0.0 - hz))
-    let m3 = m2.add_vertex(sculta_core.math.Vec3.new(0.0, 0.0, hz))
-    // build rings
-    let m4 = loop (i: u64 = 0, cur: sculta_core.mesh.Mesh = m3) {
-        if i >= segs {
-            break cur
+// Closed surface through equal-size rings. Rings turn counter-clockwise seen
+// from the end they advance to. Ends are capped unless the rings loop.
+pub fn skin(rings: Vec<Vec<Vec3>>, closed: bool) -> Mesh {
+    let m = Mesh.empty()
+    let n = rings[0].len()
+    for r in rings { for p in r { let _ = m.vertex(p) } }
+    let last = rings.len() - 1
+    for j in 0..rings.len() {
+        if j == last && !closed { break }
+        let k = (j + 1) % rings.len()
+        for i in 0..n {
+            let e = (i + 1) % n
+            m.quad(j * n + i, j * n + e, k * n + e, k * n + i)
         }
-        let t = (i.to_f64() / segs.to_f64()) * two_pi
-        let x = radius * sculta_core.math.cos_f64(t)
-        let y = radius * sculta_core.math.sin_f64(t)
-        let cur2 = cur.add_vertex(sculta_core.math.Vec3.new(x, y, 0.0 - hz))
-        let cur3 = cur2.add_vertex(sculta_core.math.Vec3.new(x, y, hz))
-        continue(i + 1, cur3)
     }
-    // side + caps
-    loop (i: u64 = 0, cur: sculta_core.mesh.Mesh = m4) {
-        if i >= segs {
-            break cur
-        }
-        let next = (i + 1) % segs
-        let b0 = 2 + i * 2
-        let t0 = b0 + 1
-        let b1 = 2 + next * 2
-        let t1 = b1 + 1
-        // side quad
-        let c1 = cur.add_triangle(b0, b1, t1)
-        let c2 = c1.add_triangle(b0, t1, t0)
-        // bottom cap (center 0)
-        let c3 = c2.add_triangle(0, b1, b0)
-        // top cap (center 1)
-        let c4 = c3.add_triangle(1, t0, t1)
-        continue(i + 1, c4)
+    if !closed {
+        cap(mut m, rings[0], 0, true)
+        cap(mut m, rings[last], last * n, false)
+    }
+    m
+}
+
+// Triangulate a planar ring whose vertices start at `base`.
+fn cap(mut m: Mesh, ring: Vec<Vec3>, base: u64, reverse: bool) {
+    let n = Vec3.zero()
+    for i in 1..ring.len() - 1 { n = n.add(ring[i].sub(ring[0]).cross(ring[i + 1].sub(ring[0]))) }
+    let flat: Vec<Vec2> = []
+    for p in ring { flat.push(project2(p, n)) }
+    for t in triangulate([flat]) {
+        if reverse { m.face(base + t[2], base + t[1], base + t[0]) } else { m.face(base + t[0], base + t[1], base + t[2]) }
     }
 }
 
-pub fn sphere_mesh(radius: f64, segments: u64, rings: u64) -> sculta_core.mesh.Mesh {
-    let segs = if segments < 3 { 3 } else { segments }
-    let rgs = if rings < 2 { 2 } else { rings }
-    let pi = sculta_core.math.pi()
-    let m = sculta_core.mesh.Mesh.empty()
-    // generate vertices
-    let m2 = loop (r: u64 = 0, cur: sculta_core.mesh.Mesh = m) {
-        if r > rgs {
-            break cur
+pub fn circle_points(r: f64, segs: u64) -> Vec<Vec2> { arc_points(v2(0.0, 0.0), r, 0.0, std.f64.TAU, segs, false) }
+
+// Points on an arc; `ends` adds the final point.
+pub fn arc_points(c: Vec2, r: f64, from: f64, to: f64, segs: u64, ends: bool) -> Vec<Vec2> {
+    let out: Vec<Vec2> = []
+    for i in 0..(if ends { segs + 1 } else { segs }) {
+        let a = from + (to - from) * i.to_f64() / segs.to_f64()
+        out.push(v2(c.x + r * exact(a.cos()), c.y + r * exact(a.sin())))
+    }
+    out
+}
+
+fn exact(x: f64) -> f64 { if x.abs() < 1e-15 { 0.0 } else { x } }
+
+pub fn cone_mesh(r0: f64, r1: f64, h: f64, segs: u64) -> Mesh {
+    revolve_mesh([v2(0.0, -h / 2.0), v2(r0, -h / 2.0), v2(r1, h / 2.0), v2(0.0, h / 2.0)], segs)
+}
+
+pub fn cyl_mesh(r: f64, h: f64, segs: u64) -> Mesh { cone_mesh(r, r, h, segs) }
+
+pub fn sphere_mesh(r: f64, segs: u64, rings: u64) -> Mesh {
+    let prof: Vec<Vec2> = []
+    for i in 0..=rings {
+        let a = std.f64.PI * (i.to_f64() / rings.to_f64() - 0.5)
+        prof.push(v2(if i == 0 || i == rings { 0.0 } else { r * a.cos() }, r * a.sin()))
+    }
+    revolve_mesh(prof, segs)
+}
+
+// Lathe a profile of (radius, z) around Z. An open profile closes along the
+// axis; repeat the first point for a hollow ring.
+pub fn revolve_mesh(profile: Vec<Vec2>, segs: u64) -> Mesh {
+    let prof: Vec<Vec2> = []
+    for p in profile { if prof.is_empty() || p.sub(prof[prof.len() - 1]).len() > 1e-12 { prof.push(p) } }
+    let ring = prof.len() > 3 && prof[0].sub(prof[prof.len() - 1]).len() <= 1e-12
+    if ring { prof.truncate(prof.len() - 1) } else {
+        let open = prof.clone()
+        prof = []
+        if open[0].x > 0.0 { prof.push(v2(0.0, open[0].y)) }
+        for p in open { prof.push(p) }
+        if open[open.len() - 1].x > 0.0 { prof.push(v2(0.0, open[open.len() - 1].y)) }
+    }
+    let m = Mesh.empty()
+    let start: Vec<u64> = []
+    let unit = circle_points(1.0, segs)
+    for p in prof {
+        start.push(m.positions.len())
+        if p.x <= 0.0 { let _ = m.vertex(v3(0.0, 0.0, p.y)) } else {
+            for u in unit { let _ = m.vertex(v3(u.x * p.x, u.y * p.x, p.y)) }
         }
-        let phi = pi * (r.to_f64() / rgs.to_f64())
-        let y = radius * sculta_core.math.cos_f64(phi)
-        let rr = radius * sculta_core.math.sin_f64(phi)
-        let cur2 = loop (s: u64 = 0, cur3: sculta_core.mesh.Mesh = cur) {
-            if s >= segs {
-                break cur3
+    }
+    for j in 0..prof.len() {
+        let k = (j + 1) % prof.len()
+        if k == 0 && !ring { break }
+        let axis0 = prof[j].x <= 0.0
+        let axis1 = prof[k].x <= 0.0
+        if axis0 && axis1 { continue }
+        for i in 0..segs {
+            let e = (i + 1) % segs
+            if axis0 { m.face(start[j], start[k] + e, start[k] + i) }
+            else if axis1 { m.face(start[j] + i, start[j] + e, start[k]) }
+            else { m.quad(start[j] + i, start[j] + e, start[k] + e, start[k] + i) }
+        }
+    }
+    if m.volume() < 0.0 { m.flip() }
+    m
+}
+
+pub fn icosphere_mesh(r: f64, levels: u64) -> Mesh {
+    let g = (1.0 + 5.0f64.sqrt()) / 2.0
+    let m = Mesh.empty()
+    let corners: Vec<(f64, f64, f64)> = [(-1.0, g, 0.0), (1.0, g, 0.0), (-1.0, -g, 0.0), (1.0, -g, 0.0), (0.0, -1.0, g), (0.0, 1.0, g), (0.0, -1.0, -g), (0.0, 1.0, -g), (g, 0.0, -1.0), (g, 0.0, 1.0), (-g, 0.0, -1.0), (-g, 0.0, 1.0)]
+    for p in corners { let _ = m.vertex(v3(p.0, p.1, p.2)) }
+    let faces: Vec<(u64, u64, u64)> = [(0, 11, 5), (0, 5, 1), (0, 1, 7), (0, 7, 10), (0, 10, 11), (1, 5, 9), (5, 11, 4), (11, 10, 2), (10, 7, 6), (7, 1, 8), (3, 9, 4), (3, 4, 2), (3, 2, 6), (3, 6, 8), (3, 8, 9), (4, 9, 5), (2, 4, 11), (6, 2, 10), (8, 6, 7), (9, 8, 1)]
+    for t in faces { m.face(t.0, t.1, t.2) }
+    for _l in 0..levels { m = split_midpoints(m) }
+    for i in 0..m.positions.len() { m.positions[i] = m.positions[i].norm().scale(r) }
+    m
+}
+
+// Split every triangle in four at its edge midpoints.
+pub fn split_midpoints(m: Mesh) -> Mesh {
+    let out = Mesh { positions: m.positions.clone(), tris: [] }
+    let mid: Map<(u64, u64), u64> = Map.new()
+    for t in m.tris {
+        let q: Vec<u64> = []
+        for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] {
+            let k = edge_key(e.0, e.1)
+            let id = mid.lookup(k).unwrap_or(out.positions.len())
+            if id == out.positions.len() { out.positions.push(m.positions[e.0].lerp(m.positions[e.1], 0.5)); mid.insert(k, id) }
+            q.push(id)
+        }
+        out.tris.push(Tri { a: t.a, b: q[0], c: q[2], mat: t.mat })
+        out.tris.push(Tri { a: q[0], b: t.b, c: q[1], mat: t.mat })
+        out.tris.push(Tri { a: q[2], b: q[1], c: t.c, mat: t.mat })
+        out.tris.push(Tri { a: q[0], b: q[1], c: q[2], mat: t.mat })
+    }
+    out
+}
+
+pub fn torus_mesh(big: f64, small: f64, segs: u64, rings: u64) -> Mesh {
+    let prof = arc_points(v2(big, 0.0), small, 0.0, std.f64.TAU, rings, false)
+    prof.push(prof[0])
+    revolve_mesh(prof, segs)
+}
+
+// Sweep a counter-clockwise profile along a path with a parallel-transported
+// frame. Corners are mitred so the section keeps its width.
+pub fn sweep_mesh(profile: Vec<Vec2>, path: Vec<Vec3>, scale_end: f64, twist: f64, closed: bool) -> Mesh fails { Bad } {
+    let pts: Vec<Vec3> = []
+    for p in path { if pts.is_empty() || p.dist(pts[pts.len() - 1]) > 1e-9 { pts.push(p) } }
+    if closed && pts.len() > 2 && pts[0].dist(pts[pts.len() - 1]) <= 1e-9 { pts.truncate(pts.len() - 1) }
+    let n = pts.len()
+    if n < 2 || (closed && n < 3) { fail Bad { msg: "a path needs at least two distinct points (three when closed)" } }
+    if profile.len() < 3 { fail Bad { msg: "a profile needs at least three points" } }
+    let dirs: Vec<Vec3> = []
+    for i in 0..n { dirs.push(pts[(i + 1) % n].sub(pts[i]).norm()) }
+    let d = dirs[0]
+    // Horizontal X axis first, so profiles stand upright on flat paths.
+    let up = if d.z.abs() > 0.999 { v3(0.0, 1.0, 0.0) } else { v3(0.0, 0.0, 1.0) }
+    let x = up.cross(d).norm().neg()
+    let first_x = x
+    let rings: Vec<Vec<Vec3>> = []
+    let xs: Vec<Vec3> = []
+    let count = if closed { n + 1 } else { n }
+    for i in 0..count {
+        if i > 0 && (i < n - 1 || closed) {
+            let next = dirs[i % n]
+            x = transport(x, d, next)
+            d = next
+        }
+        xs.push(x)
+    }
+    // A closed path can come back rotated: spread the difference.
+    let drift: f64 = 0.0
+    if closed { drift = std.f64.atan2(xs[n].cross(first_x).dot(dirs[0]), xs[n].dot(first_x)) }
+    for i in 0..n {
+        let before = if i > 0 { dirs[i - 1] } else if closed { dirs[n - 1] } else { dirs[0] }
+        let after = if i < n - 1 || closed { dirs[i] } else { dirs[n - 2] }
+        let f = i.to_f64() / (if closed { n } else { n - 1 }).to_f64()
+        let s = 1.0 + (scale_end - 1.0) * f
+        let ax = xs[i].rotate(after, deg_to_rad(twist) * f + drift * f)
+        let ay = after.cross(ax)
+        let bend = before.add(after)
+        if bend.len() < 0.05 { fail Bad { msg: "the path folds back on itself at point ${i}" } }
+        let miter = bend.norm()
+        let ring: Vec<Vec3> = []
+        for q in profile {
+            let off = ax.scale(q.x * s).add(ay.scale(q.y * s))
+            // Slide along the outgoing direction onto the mitre plane.
+            ring.push(pts[i].add(off).sub(after.scale(off.dot(miter) / after.dot(miter))))
+        }
+        rings.push(ring)
+    }
+    let m = skin(rings, closed)
+    if m.volume() < 0.0 { m.flip() }
+    m
+}
+
+fn transport(x: Vec3, from: Vec3, to: Vec3) -> Vec3 {
+    let axis = from.cross(to)
+    let s = axis.len()
+    if s < 1e-12 { return x }
+    let r = x.rotate(axis.scale(1.0 / s), std.f64.atan2(s, from.dot(to)))
+    r.sub(to.scale(r.dot(to))).norm()
+}
+
+pub fn tube_mesh(path: Vec<Vec3>, r: f64, segs: u64, closed: bool) -> Mesh fails { Bad } {
+    sweep_mesh(circle_points(r, segs), path, 1.0, 0.0, closed)?
+}
+
+pub fn arc_tube_mesh(center: Vec3, rx: f64, rz: f64, start: f64, end: f64, r: f64, segs: u64) -> Mesh fails { Bad } {
+    let full = (end - start).abs() >= 360.0 - 1e-9
+    let path: Vec<Vec3> = []
+    let n: u64 = 32
+    for i in 0..(if full { n } else { n + 1 }) {
+        let a = deg_to_rad(start + (end - start) * i.to_f64() / n.to_f64())
+        path.push(center.add(v3(rx * a.cos(), 0.0, rz * a.sin())))
+    }
+    tube_mesh(path, r, segs, full)?
+}
+
+// Connect profiles at increasing heights. Unequal profiles are resampled.
+pub fn loft_mesh(sections: Vec<(f64, Vec<Vec2>)>, segs: u64) -> Mesh fails { Bad } {
+    if sections.len() < 2 { fail Bad { msg: "loft needs at least two sections" } }
+    let same = true
+    for s in sections {
+        if s.1.len() < 3 { fail Bad { msg: "each loft section needs at least three points" } }
+        if s.1.len() != sections[0].1.len() { same = false }
+    }
+    let rings: Vec<Vec<Vec3>> = []
+    for i in 0..sections.len() {
+        if i > 0 && sections[i].0 <= sections[i - 1].0 { fail Bad { msg: "loft sections must have increasing z" } }
+        let loop2 = ccw(sections[i].1)
+        let pts = if same { loop2 } else { resample(loop2, segs) }
+        let ring: Vec<Vec3> = []
+        for p in pts { ring.push(v3(p.x, p.y, sections[i].0)) }
+        rings.push(ring)
+    }
+    skin(rings, false)
+}
+
+// Even points along the perimeter, starting where the loop crosses +X.
+fn resample(pts: Vec<Vec2>, n: u64) -> Vec<Vec2> {
+    let c = v2(0.0, 0.0)
+    for p in pts { c = c.add(p.scale(1.0 / pts.len().to_f64())) }
+    let out: Vec<Vec2> = []
+    // Cast rays from the centroid: keeps the rings aligned without twist.
+    for i in 0..n {
+        let a = std.f64.TAU * i.to_f64() / n.to_f64()
+        let d = v2(a.cos(), a.sin())
+        let best: f64 = 0.0
+        for k in 0..pts.len() {
+            let p = pts[k].sub(c)
+            let e = pts[(k + 1) % pts.len()].sub(c).sub(p)
+            let den = d.cross(e)
+            if den.abs() > 1e-300 {
+                let t = p.cross(e) / den
+                let u = p.cross(d) / den
+                if u >= -1e-9 && u <= 1.0 + 1e-9 && t > best { best = t }
             }
-            let theta = 2.0 * pi * (s.to_f64() / segs.to_f64())
-            let x = rr * sculta_core.math.cos_f64(theta)
-            let z = rr * sculta_core.math.sin_f64(theta)
-            let cur4 = cur3.add_vertex(sculta_core.math.Vec3.new(x, y, z))
-            continue(s + 1, cur4)
         }
-        continue(r + 1, cur2)
+        out.push(c.add(d.scale(best)))
     }
-    // indices
-    loop (r: u64 = 0, cur: sculta_core.mesh.Mesh = m2) {
-        if r >= rgs {
-            break cur
+    out
+}
+
+pub fn bezier_points(ctrl: Vec<Vec3>, segs: u64) -> Vec<Vec3> {
+    let out: Vec<Vec3> = []
+    for i in 0..=segs {
+        let t = i.to_f64() / segs.to_f64()
+        let q = ctrl.clone()
+        let n = q.len()
+        while n > 1 {
+            for k in 0..n - 1 { q[k] = q[k].lerp(q[k + 1], t) }
+            n = n - 1
         }
-        let cur2 = loop (s: u64 = 0, cur3: sculta_core.mesh.Mesh = cur) {
-            if s >= segs {
-                break cur3
-            }
-            let next = (s + 1) % segs
-            let a = r * segs + s
-            let b = r * segs + next
-            let c = (r + 1) * segs + s
-            let d = (r + 1) * segs + next
-            let c4 = if r > 0 { cur3.add_triangle(a, b, c) } else { cur3 }
-            let c5 = if r + 1 < rgs { c4.add_triangle(b, d, c) } else { c4 }
-            continue(s + 1, c5)
-        }
-        continue(r + 1, cur2)
+        out.push(q[0])
     }
+    out
 }
 
-test "box mesh counts" {
-    let m = box_mesh(4.0, 2.0, 0.4)
-    assert m.vertex_count() == 8
-    assert m.triangle_count() == 12
-}
+fn knot(i: u64, deg: u64, n: u64) -> f64 { if i <= deg { 0.0 } else { (std.num.min(i, n) - deg).to_f64() } }
 
-test "cyl mesh has triangles" {
-    let m = cyl_mesh(0.5, 1.0, 16)
-    assert m.vertex_count() == 34
-    assert m.triangle_count() == 64
-}
-
-test "sphere mesh bounds" {
-    let m = sphere_mesh(1.0, 12, 8)
-    let b = m.bounds()
-    assert b.max.y > 0.9
-    assert b.min.y < (0.0 - 0.9)
-}
-
-// Revolve a closed (r,z) profile around the Z axis. profile stores flat pairs
-// [r0, z0, r1, z1, ...]; r == 0 marks an axis apex. The profile must describe
-// a closed solid cross-section (bottom -> outer -> top -> inner -> bottom).
-// Tessellated flat ground plane at z with ~2*cells triangles per side.
-pub fn grid_mesh(half: f64, cells: u64, z: f64) -> sculta_core.mesh.Mesh {
-    let n = if cells < 1 { 1 } else { cells }
-    let m = sculta_core.mesh.Mesh.empty()
-    let rows = loop (j: u64 = 0, cur: sculta_core.mesh.Mesh = m) {
-        if j > n { break cur }
-        let y = 0.0 - half + (2.0 * half) * (j.to_f64() / n.to_f64())
-        let next = loop (i: u64 = 0, row: sculta_core.mesh.Mesh = cur) {
-            if i > n { break row }
-            let x = 0.0 - half + (2.0 * half) * (i.to_f64() / n.to_f64())
-            continue(i + 1, row.add_vertex(sculta_core.math.Vec3.new(x, y, z)))
-        }
-        continue(j + 1, next)
-    }
-    let cols = n + 1
-    let filled = loop (j: u64 = 0, cur: sculta_core.mesh.Mesh = rows) {
-        if j >= n { break cur }
-        let next = loop (i: u64 = 0, row: sculta_core.mesh.Mesh = cur) {
-            if i >= n { break row }
-            let a = j * cols + i
-            let b = a + 1
-            let c = a + cols + 1
-            let d = a + cols
-            let t1 = row.add_triangle(a, b, c)
-            continue(i + 1, t1.add_triangle(a, c, d))
-        }
-        continue(j + 1, next)
-    }
-    filled
-}
-
-pub fn lathe_mesh(profile: Vec<f64>, segments: u64) -> sculta_core.mesh.Mesh {
-    let segs = if segments < 3 { 3 } else { segments }
-    let pairs = profile.len() / 2
-    let two_pi = 2.0 * sculta_core.math.pi()
-    let starts: Vec<u64> = []
-    let rs: Vec<f64> = []
-    let zs: Vec<f64> = []
-    let base = sculta_core.mesh.Mesh.empty()
-    let built = loop (j: u64 = 0, cur: sculta_core.mesh.Mesh = base) {
-        if j >= pairs { break cur }
-        let r = profile.get(j * 2) catch { NotFound {} => 0.0 }
-        let z = profile.get(j * 2 + 1) catch { NotFound {} => 0.0 }
-        let start = cur.vertex_count()
-        starts.push(start)
-        rs.push(r)
-        zs.push(z)
-        let next = if r <= 0.0 {
-            cur.add_vertex(sculta_core.math.Vec3.new(0.0, 0.0, z))
-        } else {
-            loop (i: u64 = 0, ring: sculta_core.mesh.Mesh = cur) {
-                if i >= segs { break ring }
-                let a = two_pi * (i.to_f64() / segs.to_f64())
-                let p = sculta_core.math.Vec3.new(r * sculta_core.math.cos_f64(a), r * sculta_core.math.sin_f64(a), z)
-                continue(i + 1, ring.add_vertex(p))
+// Clamped uniform rational B-spline.
+pub fn nurbs_points(ctrl: Vec<Vec3>, weights: Vec<f64>, degree: u64, segs: u64) -> Vec<Vec3> {
+    let n = ctrl.len()
+    let deg = std.num.min(degree, n - 1)
+    let spans = n - deg
+    let out: Vec<Vec3> = []
+    for i in 0..=segs {
+        let t = spans.to_f64() * i.to_f64() / segs.to_f64()
+        let k = std.num.min(t.floor().to_u64(), spans - 1) + deg
+        let d: Vec<Vec3> = []
+        let w: Vec<f64> = []
+        for j in 0..=deg { let id = k - deg + j; w.push(weights[id]); d.push(ctrl[id].scale(weights[id])) }
+        for r in 1..=deg {
+            for s in 0..=deg - r {
+                let j = deg - s
+                let lo = knot(j + k - deg, deg, n)
+                let hi = knot(j + 1 + k - r, deg, n)
+                let a = (t - lo) / (hi - lo)
+                d[j] = d[j - 1].lerp(d[j], a)
+                w[j] = w[j - 1] * (1.0 - a) + w[j] * a
             }
         }
-        continue(j + 1, next)
+        out.push(d[deg].scale(1.0 / w[deg]))
     }
-    let faces = loop (j: u64 = 0, cur: sculta_core.mesh.Mesh = built) {
-        if j + 1 >= pairs { break cur }
-        let r0 = rs.get(j) catch { NotFound {} => 0.0 }
-        let r1 = rs.get(j + 1) catch { NotFound {} => 0.0 }
-        if r0 <= 0.0 && r1 <= 0.0 { continue(j + 1, cur) }
-        let inner = loop (i: u64 = 0, ring: sculta_core.mesh.Mesh = cur) {
-            if i >= segs { break ring }
-            let next_i = (i + 1) % segs
-            let v00 = lathe_vertex_id(starts, rs, segs, j, i)
-            let v01 = lathe_vertex_id(starts, rs, segs, j, next_i)
-            let v10 = lathe_vertex_id(starts, rs, segs, j + 1, i)
-            let v11 = lathe_vertex_id(starts, rs, segs, j + 1, next_i)
-            let c1 = if r0 <= 0.0 {
-                ring.add_triangle(v00, v11, v10)
-            } else if r1 <= 0.0 {
-                ring.add_triangle(v00, v01, v10)
-            } else {
-                let t1 = ring.add_triangle(v00, v01, v11)
-                t1.add_triangle(v00, v11, v10)
-            }
-            continue(i + 1, c1)
+    out
+}
+
+// Involute spur gear outline with tooth 0 centred on +X.
+pub fn gear_loop(teeth: u64, module: f64, pressure: f64) -> Vec<Vec2> {
+    let z = teeth.to_f64()
+    let rp = module * z / 2.0
+    let pa = deg_to_rad(pressure)
+    let rb = rp * pa.cos()
+    let ra = rp + module
+    let rr = std.f64.max(rp - 1.25 * module, rp * 0.2)
+    let half = std.f64.PI / (2.0 * z) + (pa.tan() - pa)
+    let out: Vec<Vec2> = []
+    let steps: u64 = 6
+    let from = std.f64.max(rb, rr)
+    for i in 0..teeth {
+        let mid = std.f64.TAU * i.to_f64() / z
+        out.push(polar(rr, mid - half))
+        for k in 0..=steps {
+            let r = from + (ra - from) * k.to_f64() / steps.to_f64()
+            if r > rr + 1e-9 { out.push(polar(r, mid - std.f64.max(half - involute(r, rb), 0.02 / z))) }
         }
-        continue(j + 1, inner)
-    }
-    faces
-}
-
-fn lathe_vertex_id(starts: Vec<u64>, rs: Vec<f64>, segs: u64, row: u64, i: u64) -> u64 {
-    let s = starts.get(row) catch { NotFound {} => 0 }
-    let r = rs.get(row) catch { NotFound {} => 0.0 }
-    if r <= 0.0 { s } else { s + (i % segs) }
-}
-
-// Closed tube swept along a circular arc in the XZ plane (for handles/rings).
-pub fn tube_arc_mesh(x0: f64, z0: f64, big_r: f64, tube_r: f64, start_deg: f64, end_deg: f64, arc_segments: u64, tube_segments: u64) -> sculta_core.mesh.Mesh {
-    let arc = if arc_segments < 2 { 2 } else { arc_segments }
-    let tube = if tube_segments < 3 { 3 } else { tube_segments }
-    let two_pi = 2.0 * sculta_core.math.pi()
-    let m = sculta_core.mesh.Mesh.empty()
-    let grid = loop (j: u64 = 0, cur: sculta_core.mesh.Mesh = m) {
-        if j > arc { break cur }
-        let frac = j.to_f64() / arc.to_f64()
-        let ad = start_deg + (end_deg - start_deg) * frac
-        let a = sculta_core.math.deg_to_rad(ad)
-        let ca = sculta_core.math.cos_f64(a)
-        let sa = sculta_core.math.sin_f64(a)
-        let cx = x0 + big_r * ca
-        let cz = z0 + big_r * sa
-        let ring = loop (i: u64 = 0, cm: sculta_core.mesh.Mesh = cur) {
-            if i >= tube { break cm }
-            let b = two_pi * (i.to_f64() / tube.to_f64())
-            let cb = sculta_core.math.cos_f64(b)
-            let sb = sculta_core.math.sin_f64(b)
-            let px = cx + tube_r * cb * ca
-            let py = tube_r * sb
-            let pz = cz + tube_r * cb * sa
-            continue(i + 1, cm.add_vertex(sculta_core.math.Vec3.new(px, py, pz)))
+        for k in 0..=steps {
+            let r = ra + (from - ra) * k.to_f64() / steps.to_f64()
+            if r > rr + 1e-9 { out.push(polar(r, mid + std.f64.max(half - involute(r, rb), 0.02 / z))) }
         }
-        continue(j + 1, ring)
+        out.push(polar(rr, mid + half))
     }
-    let body = loop (j: u64 = 0, cur: sculta_core.mesh.Mesh = grid) {
-        if j >= arc { break cur }
-        let row0 = j * tube
-        let row1 = (j + 1) * tube
-        let ring = loop (i: u64 = 0, cm: sculta_core.mesh.Mesh = cur) {
-            if i >= tube { break cm }
-            let ni = (i + 1) % tube
-            let a = row0 + i
-            let b = row0 + ni
-            let c = row1 + ni
-            let d = row1 + i
-            let t1 = cm.add_triangle(a, b, c)
-            continue(i + 1, t1.add_triangle(a, c, d))
+    out
+}
+
+fn involute(r: f64, rb: f64) -> f64 {
+    if r <= rb { return 0.0 }
+    let k = ((r / rb) * (r / rb) - 1.0).sqrt()
+    k - k.atan()
+}
+
+fn polar(r: f64, a: f64) -> Vec2 { v2(r * a.cos(), r * a.sin()) }
+
+// Screw thread: rows advance with the helix, so the crest follows vertices.
+pub fn thread_mesh(r0: f64, r1: f64, pitch: f64, turns: f64) -> Mesh {
+    let segs: u64 = 24
+    let rows = std.num.max((turns * segs.to_f64()).round().to_u64(), 2)
+    let rings: Vec<Vec<Vec3>> = []
+    for j in 0..=rows {
+        let ring: Vec<Vec3> = []
+        for i in 0..segs {
+            let k = (j + segs - i) % segs
+            let f = k.to_f64() / segs.to_f64()
+            // Trapezoid: root, flank, crest, flank.
+            let u = (f - 0.5).abs() * 2.0
+            let h = std.f64.clamp((0.85 - u) / 0.65, 0.0, 1.0)
+            let a = std.f64.TAU * i.to_f64() / segs.to_f64()
+            let r = r0 + (r1 - r0) * h
+            ring.push(v3(r * a.cos(), r * a.sin(), (j.to_f64() - rows.to_f64() / 2.0) * pitch / segs.to_f64()))
         }
-        continue(j + 1, ring)
+        rings.push(ring)
     }
-    // caps centered on the arc endpoints
-    let a0 = sculta_core.math.deg_to_rad(start_deg)
-    let a1 = sculta_core.math.deg_to_rad(end_deg)
-    let idx0 = body.vertex_count()
-    let b0 = body.add_vertex(sculta_core.math.Vec3.new(x0 + big_r * sculta_core.math.cos_f64(a0), 0.0, z0 + big_r * sculta_core.math.sin_f64(a0)))
-    let idx1 = b0.vertex_count()
-    let b1 = b0.add_vertex(sculta_core.math.Vec3.new(x0 + big_r * sculta_core.math.cos_f64(a1), 0.0, z0 + big_r * sculta_core.math.sin_f64(a1)))
-    let last = arc * tube
-    let capped = loop (i: u64 = 0, cm: sculta_core.mesh.Mesh = b1) {
-        if i >= tube { break cm }
-        let ni = (i + 1) % tube
-        let s1 = cm.add_triangle(idx0, ni, i)
-        let e1 = s1.add_triangle(idx1, last + i, last + ni)
-        continue(i + 1, e1)
+    skin(rings, false)
+}
+
+// Polyhedron from explicit corners and polygon faces.
+pub fn facets_mesh(points: Vec<Vec3>, faces: Vec<Vec<u64>>) -> Mesh fails { Bad } {
+    let m = Mesh { positions: points.clone(), tris: [] }
+    for f in faces {
+        if f.len() < 3 { fail Bad { msg: "each face needs at least three corners" } }
+        let n = Vec3.zero()
+        for i in f { if i >= points.len() { fail Bad { msg: "face index ${i} is out of range" } } }
+        for i in 1..f.len() - 1 { n = n.add(points[f[i]].sub(points[f[0]]).cross(points[f[i + 1]].sub(points[f[0]]))) }
+        let flat: Vec<Vec2> = []
+        for i in f { flat.push(project2(points[i], n)) }
+        for t in triangulate([flat]) { m.face(f[t[0]], f[t[1]], f[t[2]]) }
     }
-    capped
+    if m.volume() < 0.0 { m.flip() }
+    m
 }
 
-test "lathe cylinder volume and bounds" {
-    let prof: Vec<f64> = []
-    prof.push(0.0); prof.push(-1.0)
-    prof.push(1.0); prof.push(-1.0)
-    prof.push(1.0); prof.push(1.0)
-    prof.push(0.0); prof.push(1.0)
-    let m = lathe_mesh(prof, 32)
-    let b = m.bounds()
-    assert sculta_core.math.abs_f64(b.max.x - 1.0) < 0.02
-    assert sculta_core.math.abs_f64(b.min.z + 1.0) < 0.001
-    assert sculta_core.math.abs_f64(m.volume() - 6.2) < 0.1
+fn solid_near(m: Mesh, volume: f64, rel: f64) -> bool {
+    is_closed_oriented(m) && !has_self_intersections(m) && (m.volume() - volume).abs() <= rel * volume
 }
 
-test "tube arc is closed and bounded" {
-    let m = tube_arc_mesh(0.62, 0.80, 0.45, 0.06, -75.0, 75.0, 24, 10)
-    let b = m.bounds()
-    assert b.max.x > 1.0
-    assert b.min.x < 0.8
-    assert m.triangle_count() > 400
+test "primitives are closed solids of the right volume" {
+    let pi = std.f64.PI
+    assert solid_near(box_mesh(4.0, 2.0, 0.5), 4.0, 1e-9)
+    assert solid_near(cyl_mesh(1.0, 2.0, 64), 2.0 * pi, 0.01)
+    assert solid_near(cone_mesh(1.0, 0.0, 3.0, 64), pi, 0.01)
+    assert solid_near(cone_mesh(0.0, 1.0, 3.0, 64), pi, 0.01)
+    assert solid_near(sphere_mesh(1.0, 64, 32), 4.0 / 3.0 * pi, 0.01)
+    assert solid_near(icosphere_mesh(1.0, 4), 4.0 / 3.0 * pi, 0.01)
+    assert solid_near(torus_mesh(2.0, 0.5, 64, 32), pi * pi, 0.02)
+    assert solid_near(revolve_mesh([v2(5.0, 0.0), v2(10.0, 0.0), v2(10.0, 5.0), v2(5.0, 5.0), v2(5.0, 0.0)], 96), pi * 375.0, 0.01)
+    assert solid_near(thread_mesh(1.0, 1.2, 0.3, 4.0), pi * 1.2 * 1.2, 0.3)
 }
 
-test "grid mesh is flat with upward normals and expected triangle count" {
-    let g = grid_mesh(4.0, 8, 0.5)
-    let b = g.bounds()
-    assert sculta_core.math.abs_f64(b.min.z - 0.5) < 0.0001
-    assert sculta_core.math.abs_f64(b.max.x - 4.0) < 0.0001
-    assert g.triangle_count() == 128
-}
-
-test "lathe hollow cup is a closed valid solid" {
-    let p: Vec<f64> = []
-    p.push(0.0); p.push(0.0)
-    p.push(0.7); p.push(0.0)
-    p.push(1.0); p.push(0.5)
-    p.push(1.0); p.push(1.2)
-    p.push(0.88); p.push(1.2)
-    p.push(0.88); p.push(0.5)
-    p.push(0.65); p.push(0.15)
-    p.push(0.0); p.push(0.15)
-    let cup = lathe_mesh(p, 48)
-    assert sculta_core.bsp.valid_coordinates(cup)
-    assert sculta_core.bsp.is_closed_oriented(cup)
-    assert sculta_core.bsp.signed_solid_volume(cup) > 0.0
-    assert !sculta_core.bsp.has_self_intersections(cup)
-}
-
-test "tube arc handle is a closed valid solid" {
-    let h = tube_arc_mesh(1.0, 0.78, 0.42, 0.05, -90.0, 90.0, 24, 12)
-    assert sculta_core.bsp.valid_coordinates(h)
-    assert sculta_core.bsp.is_closed_oriented(h)
-    assert sculta_core.bsp.signed_solid_volume(h) > 0.0
-    assert !sculta_core.bsp.has_self_intersections(h)
-}
-
-test "grid plane has valid finite coordinates" {
-    let g = grid_mesh(8.0, 8, 0.0)
-    assert sculta_core.bsp.valid_coordinates(g)
+test "swept solids" {
+    let ell: Vec<Vec3> = [v3(0.0, 0.0, 0.0), v3(4.0, 0.0, 0.0), v3(4.0, 4.0, 0.0)]
+    let m = tube_mesh(ell, 0.5, 32, false) catch { Bad { .. } => Mesh.empty() }
+    assert solid_near(m, std.f64.PI * 0.25 * 8.0, 0.02)
+    let square: Vec<Vec3> = [v3(-2.0, -2.0, 0.0), v3(2.0, -2.0, 0.0), v3(2.0, 2.0, 0.0), v3(-2.0, 2.0, 0.0)]
+    let frame = tube_mesh(square, 0.3, 16, true) catch { Bad { .. } => Mesh.empty() }
+    assert is_closed_oriented(frame) && frame.volume() > 0.0
+    let handle = arc_tube_mesh(Vec3.zero(), 1.0, 0.8, -90.0, 90.0, 0.1, 16) catch { Bad { .. } => Mesh.empty() }
+    assert is_closed_oriented(handle) && handle.volume() > 0.0
+    let lofted = loft_mesh([(0.0, circle_points(1.0, 24)), (2.0, [v2(-1.0, -1.0), v2(1.0, -1.0), v2(1.0, 1.0), v2(-1.0, 1.0)])], 32) catch { Bad { .. } => Mesh.empty() }
+    assert is_closed_oriented(lofted) && lofted.volume() > 5.0
 }

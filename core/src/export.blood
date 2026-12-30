@@ -1,252 +1,460 @@
-namespace sculta_core.export
+namespace sculta_core
 
-pub fn fmt_i64(n: i64) -> str {
-    let s = ""
-    std.text.push_i64(mut s, n)
-    s
-}
+pub const EXPORT_FORMATS: str = "glb, obj, stl, 3mf, step, ply, off, svg"
 
-pub fn fmt_u64(n: u64) -> str {
-    let s = ""
-    std.text.push_u64(mut s, n)
-    s
-}
-
+// Fixed notation with nine decimals: accepted by every text format, STEP too.
 pub fn fmt_f64(x: f64) -> str {
-    let neg = x < 0.0
-    let v = if neg { 0.0 - x } else { x }
-    let whole = v.to_i64()
-    let fraction = ((v - whole.to_f64()) * 1000000000.0 + 0.5).to_i64()
-    let carry: i64 = if fraction >= 1000000000 { 1 } else { 0 }
-    let digits: i64 = if carry == 1 { 0 } else { fraction }
-    let out = ""
-    if neg && (whole != 0 || digits != 0) { out.push("-") }
-    std.text.push_i64(mut out, whole + carry)
+    let v = x.abs()
+    let whole = v.floor()
+    let frac = ((v - whole) * 1000000000.0 + 0.5).floor().to_u64()
+    let w = whole.to_u64()
+    if frac >= 1000000000 { w = w + 1; frac = 0 }
+    let out = if x < 0.0 && (w != 0 || frac != 0) { "-" } else { "" }
+    std.text.push_u64(mut out, w)
     out.push(".")
-    loop (divisor: i64 = 100000000, remainder: i64 = digits) {
-        if divisor == 0 { break }
-        let digit = remainder / divisor
-        std.text.push_i64(mut out, digit)
-        continue(divisor / 10, remainder % divisor)
+    // Leading zeros of the fraction, then drop trailing ones.
+    let digits = "${1000000000 + frac}"
+    let n: u64 = 10
+    while n > 2 && digits.byte(n - 1) == 48u8 { n = n - 1 }
+    out.push(digits[1..n])
+    out
+}
+
+fn xyz(p: Vec3, sep: str) -> str { "${fmt_f64(p.x)}${sep}${fmt_f64(p.y)}${sep}${fmt_f64(p.z)}" }
+
+pub fn json_text(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(34u8)
+    for b in std.bytes.of_str(s) {
+        if b == 34u8 || b == 92u8 { out.push_byte(92u8); out.push_byte(b) } else if b == 10u8 { out.push_str("\\n") } else if b < 32u8 {
+            out.push_str("\\u00")
+            out.push_byte(std.enc.hex_digit_lower((b >> 4).to_u64()))
+            out.push_byte(std.enc.hex_digit_lower((b & 15u8).to_u64()))
+        } else { out.push_byte(b) }
+    }
+    out.push_byte(34u8)
+    out.to_str() catch { std.Malformed { .. } => "\"\"" }
+}
+
+fn xml_text(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+
+// Closed solid ready for print and CAD formats.
+pub fn prepare_solid(it: Item) -> Mesh fails { Bad } {
+    let m = weld_mesh(it.mesh)
+    let why = manifold_error(m)
+    if !why.is_empty() { fail Bad { msg: "part '${it.name}' is not a closed solid: ${why}" } }
+    if m.volume() <= 0.0 { fail Bad { msg: "part '${it.name}' has no positive volume" } }
+    m
+}
+
+pub fn export_scene(s: Scene, format: str) -> Vec<u8> fails { Bad } {
+    if s.items.is_empty() { fail Bad { msg: "nothing to export: the script defines no part" } }
+    for it in s.items { if !valid_coordinates(it.mesh) { fail Bad { msg: "part '${it.name}' has invalid coordinates" } } }
+    if format == "glb" { return export_glb(s) }
+    if format == "obj" { return std.bytes.of_str(export_obj(s, "")) }
+    if format == "stl" { return export_stl(s)? }
+    if format == "3mf" { return export_3mf(s)? }
+    if format == "step" || format == "stp" { return std.bytes.of_str(export_step(s)?) }
+    if format == "ply" { return export_ply(s) }
+    if format == "off" { return std.bytes.of_str(export_off(s)) }
+    if format == "svg" { return std.bytes.of_str(draw_svg(s)) }
+    fail Bad { msg: "unknown export format '${format}' (${EXPORT_FORMATS})" }
+}
+
+pub fn export_obj(s: Scene, mtl: str) -> str {
+    let out = "# sculta-blood\n# up: Z\n"
+    if !mtl.is_empty() { out.push("mtllib ${mtl}\n") }
+    let base: u64 = 1
+    for it in s.items {
+        out.push("o ${it.name.replace(" ", "_")}\n")
+        for p in it.mesh.positions { out.push("v "); out.push(xyz(p, " ")); out.push("\n") }
+        let mat: u64 = 0
+        for t in it.mesh.tris {
+            if t.mat != mat { mat = t.mat; out.push("usemtl m${mat}\n") }
+            out.push("f ")
+            std.text.push_u64(mut out, t.a + base)
+            out.push(" ")
+            std.text.push_u64(mut out, t.b + base)
+            out.push(" ")
+            std.text.push_u64(mut out, t.c + base)
+            out.push("\n")
+        }
+        base = base + it.mesh.positions.len()
     }
     out
 }
 
-pub fn mesh_to_obj(m: sculta_core.mesh.Mesh) -> str {
+pub fn export_mtl(s: Scene) -> str {
+    let out = "# sculta-blood\n"
+    for i in 0..s.materials.len() {
+        let m = s.materials[i]
+        out.push("newmtl m${i}\n# ${m.name}\nKd ${xyz(m.color, " ")}\nd ${fmt_f64(m.alpha)}\nPm ${fmt_f64(m.metallic)}\nPr ${fmt_f64(m.roughness)}\nKe ${xyz(m.emissive, " ")}\nNi ${fmt_f64(m.ior)}\n")
+    }
+    out
+}
+
+fn push_f32(mut out: Vec<u8>, x: f64) { out.push_u32_le(x.to_f32().to_bits()) }
+
+fn export_stl(s: Scene) -> Vec<u8> fails { Bad } {
+    let out: Vec<u8> = []
+    out.push_bytes("sculta-blood")
+    while out.len() < 80 { out.push(0u8) }
+    out.push_u32_le(s.triangle_count().to_u32())
+    let n: u64 = 0
+    for it in s.items {
+        let m = prepare_solid(it)?
+        n = n + m.tris.len()
+        for t in m.tris {
+            for p in [m.normal(t).norm(), m.positions[t.a], m.positions[t.b], m.positions[t.c]] { push_f32(mut out, p.x); push_f32(mut out, p.y); push_f32(mut out, p.z) }
+            out.push_u16_le(0u16)
+        }
+    }
+    out.put_u32_le(80, n.to_u32())
+    out
+}
+
+fn export_ply(s: Scene) -> Vec<u8> {
+    let m = s.merged()
+    let out: Vec<u8> = []
+    out.push_bytes("ply\nformat binary_little_endian 1.0\ncomment sculta-blood\nelement vertex ${m.positions.len()}\nproperty float x\nproperty float y\nproperty float z\nelement face ${m.tris.len()}\nproperty list uchar int vertex_indices\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n")
+    for p in m.positions { push_f32(mut out, p.x); push_f32(mut out, p.y); push_f32(mut out, p.z) }
+    for t in m.tris {
+        out.push(3u8)
+        for i in [t.a, t.b, t.c] { out.push_u32_le(i.to_u32()) }
+        let c = s.materials[t.mat].color
+        out.push(to_byte(c.x))
+        out.push(to_byte(c.y))
+        out.push(to_byte(c.z))
+    }
+    out
+}
+
+fn export_off(s: Scene) -> str {
+    let m = s.merged()
+    let out = "OFF\n${m.positions.len()} ${m.tris.len()} 0\n"
+    for p in m.positions { out.push(xyz(p, " ")); out.push("\n") }
+    for t in m.tris { let c = s.materials[t.mat].color; out.push("3 ${t.a} ${t.b} ${t.c} ${to_byte(c.x)} ${to_byte(c.y)} ${to_byte(c.z)}\n") }
+    out
+}
+
+// Binary glTF: Y-up, meters, one mesh per part and one primitive per material.
+fn export_glb(s: Scene) -> Vec<u8> {
+    let bin: Vec<u8> = []
+    let views: Vec<str> = []
+    let accessors: Vec<str> = []
+    let meshes: Vec<str> = []
+    let nodes: Vec<str> = []
+    let used: Vec<u64> = []
+    // Group path -> child node ids; "" is the scene root.
+    let groups: Map<str, Vec<u64>> = Map.new()
+    let paths: Vec<str> = [""]
+    groups.insert("", [])
+    for it in s.items {
+        let normals = corner_normals(it.mesh, it.smooth)
+        let prims: Vec<str> = []
+        let mats: Vec<u64> = []
+        for t in it.mesh.tris { if !mats.contains(t.mat) { mats.push(t.mat) } }
+        for mat in mats {
+            // Vertices split where normals differ.
+            let ids: Map<(u64, i64, i64, i64), u32> = Map.new()
+            let pos: Vec<u8> = []
+            let nor: Vec<u8> = []
+            let idx: Vec<u8> = []
+            let box = Aabb.empty()
+            let count: u64 = 0
+            for i in 0..it.mesh.tris.len() {
+                let t = it.mesh.tris[i]
+                if t.mat != mat { continue }
+                for k in 0..3 {
+                    let v = [t.a, t.b, t.c][k]
+                    let n = normals[i * 3 + k]
+                    let key = (v, (n.x * 1000.0).round().to_i64(), (n.y * 1000.0).round().to_i64(), (n.z * 1000.0).round().to_i64())
+                    let id = ids.lookup(key).unwrap_or(ids.len().to_u32())
+                    if id.to_u64() == ids.len() {
+                        ids.insert(key, id)
+                        let p = it.mesh.positions[v].scale(s.unit)
+                        let q = v3(p.x.to_f32().to_f64(), p.z.to_f32().to_f64(), (0.0 - p.y).to_f32().to_f64())
+                        box = box.include_point(q)
+                        push_f32(mut pos, q.x)
+                        push_f32(mut pos, q.y)
+                        push_f32(mut pos, q.z)
+                        push_f32(mut nor, n.x)
+                        push_f32(mut nor, n.z)
+                        push_f32(mut nor, 0.0 - n.y)
+                    }
+                    idx.push_u32_le(id)
+                    count = count + 1
+                }
+            }
+            let at = accessors.len()
+            for part in [pos.view_of(), nor.view_of(), idx.view_of()] {
+                views.push("{\"buffer\":0,\"byteOffset\":${bin.len()},\"byteLength\":${part.len()},\"target\":${if views.len() % 3 == 2 { 34963u64 } else { 34962 }}}")
+                bin.push_bytes(part)
+            }
+            accessors.push("{\"bufferView\":${at},\"componentType\":5126,\"count\":${ids.len()},\"type\":\"VEC3\",\"min\":[${box.min.x},${box.min.y},${box.min.z}],\"max\":[${box.max.x},${box.max.y},${box.max.z}]}")
+            accessors.push("{\"bufferView\":${at + 1},\"componentType\":5126,\"count\":${ids.len()},\"type\":\"VEC3\"}")
+            accessors.push("{\"bufferView\":${at + 2},\"componentType\":5125,\"count\":${count},\"type\":\"SCALAR\"}")
+            if !used.contains(mat) { used.push(mat) }
+            let slot: u64 = 0
+            while used[slot] != mat { slot = slot + 1 }
+            prims.push("{\"attributes\":{\"POSITION\":${at},\"NORMAL\":${at + 1}},\"indices\":${at + 2},\"material\":${slot}}")
+        }
+        // Create missing parents along the group path.
+        let path = ""
+        for name in it.group.split("/") {
+            if name.is_empty() { continue }
+            let next = if path.is_empty() { name.clone() } else { "${path}/${name}" }
+            if !groups.contains(next) { groups.insert(next.clone(), []); paths.push(next.clone()) }
+            path = next
+        }
+        let kids: Vec<u64> = groups.lookup(path).unwrap_or([])
+        kids.push(nodes.len())
+        groups.insert(path, kids)
+        nodes.push("{\"name\":${json_text(it.name)},\"mesh\":${meshes.len()}}")
+        meshes.push("{\"name\":${json_text(it.name)},\"primitives\":[${std.text.join(prims, ",")}]}")
+    }
+    // Deepest groups first, so children exist before their parent.
+    let k = paths.len()
+    while k > 1 {
+        k = k - 1
+        let p = paths[k].clone()
+        let segs = p.split("/")
+        let parent = if segs.len() == 1 { "" } else { p[0..p.len() - segs[segs.len() - 1].len() - 1].clone() }
+        let list: Vec<u64> = groups.lookup(parent).unwrap_or([])
+        list.push(nodes.len())
+        nodes.push("{\"name\":${json_text(segs[segs.len() - 1])},\"children\":[${id_list(groups.lookup(p).unwrap_or([]))}]}")
+        groups.insert(parent, list)
+    }
+    let mats: Vec<str> = []
+    let ext = ""
+    for i in used {
+        let m = s.materials[i]
+        let c = m.color.linear()
+        let e = m.emissive.linear()
+        let more: Vec<str> = []
+        if m.transmission > 0.0 { more.push("\"KHR_materials_transmission\":{\"transmissionFactor\":${m.transmission}}") }
+        if m.ior != 1.5 { more.push("\"KHR_materials_ior\":{\"ior\":${m.ior}}") }
+        if m.emissive_strength != 1.0 { more.push("\"KHR_materials_emissive_strength\":{\"emissiveStrength\":${m.emissive_strength}}") }
+        for x in more { let key = x.split(":")[0].clone(); if !ext.contains(key) { if !ext.is_empty() { ext.push(",") }; ext.push(key) } }
+        mats.push("{\"name\":${json_text(m.name)},\"pbrMetallicRoughness\":{\"baseColorFactor\":[${c.x},${c.y},${c.z},${m.alpha}],\"metallicFactor\":${m.metallic},\"roughnessFactor\":${m.roughness}},\"emissiveFactor\":[${e.x},${e.y},${e.z}],\"doubleSided\":${m.double_sided}${if m.alpha < 1.0 { ",\"alphaMode\":\"BLEND\"" } else { "" }}${if more.is_empty() { "" } else { ",\"extensions\":{${std.text.join(more, ",")}}" }}}")
+    }
+    let json = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"sculta-blood\"},${if ext.is_empty() { "" } else { "\"extensionsUsed\":[${ext}]," }}\"scene\":0,\"scenes\":[{\"nodes\":[${id_list(groups.lookup("").unwrap_or([]))}]}],\"nodes\":[${std.text.join(nodes, ",")}],\"meshes\":[${std.text.join(meshes, ",")}],\"materials\":[${std.text.join(mats, ",")}],\"accessors\":[${std.text.join(accessors, ",")}],\"bufferViews\":[${std.text.join(views, ",")}],\"buffers\":[{\"byteLength\":${bin.len()}}]}"
+    while json.len() % 4 != 0 { json.push(" ") }
+    let out: Vec<u8> = []
+    out.push_bytes("glTF")
+    out.push_u32_le(2u32)
+    out.push_u32_le((28 + json.len() + bin.len()).to_u32())
+    out.push_u32_le(json.len().to_u32())
+    out.push_bytes("JSON")
+    out.push_bytes(json)
+    out.push_u32_le(bin.len().to_u32())
+    out.push_bytes("BIN")
+    out.push(0u8)
+    out.push_bytes(bin)
+    out
+}
+
+fn id_list(ids: Vec<u64>) -> str {
     let out = ""
-    out.push("# sculta-blood OBJ export\n")
-    let n = m.positions.len()
-    loop (i: u64 = 0) {
-        if i >= n { break }
-        let p = m.positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-        out.push("v ")
-        out.push(fmt_f64(p.x))
-        out.push(" ")
-        out.push(fmt_f64(p.y))
-        out.push(" ")
-        out.push(fmt_f64(p.z))
-        out.push("\n")
-        continue(i + 1)
+    for i in 0..ids.len() { if i > 0 { out.push(",") }; std.text.push_u64(mut out, ids[i]) }
+    out
+}
+
+pub struct ZipFile { name: str, data: Vec<u8> }
+
+// Uncompressed ZIP archive.
+pub fn zip_store(files: Vec<ZipFile>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let dir: Vec<u8> = []
+    for f in files {
+        let at = out.len().to_u32()
+        let common: Vec<u8> = []
+        common.push_u16_le(20u16)
+        common.push_u16_le(0u16)
+        common.push_u16_le(0u16)
+        common.push_u16_le(0u16)
+        common.push_u16_le(33u16)
+        common.push_u32_le(crc32(f.data))
+        common.push_u32_le(f.data.len().to_u32())
+        common.push_u32_le(f.data.len().to_u32())
+        common.push_u16_le(f.name.len().to_u16())
+        common.push_u16_le(0u16)
+        out.push_u32_le(67324752u32)
+        out.push_bytes(common)
+        out.push_bytes(f.name)
+        out.push_bytes(f.data)
+        dir.push_u32_le(33639248u32)
+        dir.push_u16_le(20u16)
+        dir.push_bytes(common)
+        for _i in 0..5 { dir.push_u16_le(0u16) }
+        dir.push_u32_le(at)
+        dir.push_bytes(f.name)
     }
-    let tn = m.triangle_count()
-    loop (t: u64 = 0) {
-        if t >= tn { break }
-        let i0 = m.indices.get(t * 3) catch { NotFound {} => 0 }
-        let i1 = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
-        let i2 = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
-        out.push("f ")
-        out.push(fmt_u64(i0 + 1))
-        out.push(" ")
-        out.push(fmt_u64(i1 + 1))
-        out.push(" ")
-        out.push(fmt_u64(i2 + 1))
-        out.push("\n")
-        continue(t + 1)
+    let start = out.len().to_u32()
+    out.push_bytes(dir)
+    out.push_u32_le(101010256u32)
+    out.push_u32_le(0u32)
+    out.push_u16_le(files.len().to_u16())
+    out.push_u16_le(files.len().to_u16())
+    out.push_u32_le(dir.len().to_u32())
+    out.push_u32_le(start)
+    out.push_u16_le(0u16)
+    out
+}
+
+pub fn unit_name(k: f64) -> str {
+    if k == 0.001 { "millimeter" } else if k == 0.01 { "centimeter" } else if k == 0.000001 { "micron" } else if k == 0.0254 { "inch" } else if k == 0.3048 { "foot" } else { "meter" }
+}
+
+fn hex_color(c: Vec3, alpha: f64) -> str {
+    let out = "#"
+    for x in [c.x, c.y, c.z, alpha] {
+        let b = to_byte(x).to_u64()
+        out.push_byte(std.enc.hex_digit_upper(b / 16) & 127u8)
+        out.push_byte(std.enc.hex_digit_upper(b % 16) & 127u8)
     }
     out
 }
 
-pub fn mesh_to_stl_ascii(name: str, m: sculta_core.mesh.Mesh) -> str {
+fn export_3mf(s: Scene) -> Vec<u8> fails { Bad } {
+    let x = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<model unit=\"${unit_name(s.unit)}\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\"><resources><basematerials id=\"1\">"
+    for m in s.materials { x.push("<base name=\"${xml_text(m.name)}\" displaycolor=\"${hex_color(m.color, m.alpha)}\"/>") }
+    x.push("</basematerials>")
+    let build = ""
+    for i in 0..s.items.len() {
+        let m = prepare_solid(s.items[i])?
+        x.push("<object id=\"${i + 2}\" type=\"model\" name=\"${xml_text(s.items[i].name)}\" pid=\"1\" pindex=\"${m.tris[0].mat}\"><mesh><vertices>")
+        for p in m.positions { x.push("<vertex x=\"${fmt_f64(p.x)}\" y=\"${fmt_f64(p.y)}\" z=\"${fmt_f64(p.z)}\"/>") }
+        x.push("</vertices><triangles>")
+        for t in m.tris { x.push("<triangle v1=\"${t.a}\" v2=\"${t.b}\" v3=\"${t.c}\" pid=\"1\" p1=\"${t.mat}\"/>") }
+        x.push("</triangles></mesh></object>")
+        build.push("<item objectid=\"${i + 2}\"/>")
+    }
+    x.push("</resources><build>${build}</build></model>")
+    let types = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"model\" ContentType=\"application/vnd.ms-package.3dmanufacturing-3dmodel+xml\"/></Types>"
+    let rels = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Target=\"/3D/3dmodel.model\" Id=\"rel0\" Type=\"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel\"/></Relationships>"
+    zip_store([
+        ZipFile { name: "[Content_Types].xml", data: std.bytes.of_str(types) },
+        ZipFile { name: "_rels/.rels", data: std.bytes.of_str(rels) },
+        ZipFile { name: "3D/3dmodel.model", data: std.bytes.of_str(x) }
+    ])
+}
+
+fn step_text(s: str) -> str { "'${s.replace("\\", "\\\\").replace("'", "''")}'" }
+
+struct Step { out: str, id: u64 }
+
+fn Step.add(mut s: Step, body: str) -> u64 {
+    s.id = s.id + 1
+    s.out.push("#")
+    std.text.push_u64(mut s.out, s.id)
+    s.out.push("=")
+    s.out.push(body)
+    s.out.push(";\n")
+    s.id
+}
+
+fn refs(ids: Vec<u64>) -> str {
     let out = ""
-    out.push("solid ")
-    out.push(name)
-    out.push("\n")
-    let tn = m.triangle_count()
-    loop (t: u64 = 0) {
-        if t >= tn { break }
-        let i0 = m.indices.get(t * 3) catch { NotFound {} => 0 }
-        let i1 = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
-        let i2 = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
-        let p0 = m.positions.get(i0) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-        let p1 = m.positions.get(i1) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-        let p2 = m.positions.get(i2) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-        let e1 = p1.sub(p0)
-        let e2 = p2.sub(p0)
-        let n = e1.cross(e2).norm()
-        out.push("  facet normal ")
-        out.push(fmt_f64(n.x))
-        out.push(" ")
-        out.push(fmt_f64(n.y))
-        out.push(" ")
-        out.push(fmt_f64(n.z))
-        out.push("\n")
-        out.push("    outer loop\n")
-        out.push("      vertex ")
-        out.push(fmt_f64(p0.x)); out.push(" "); out.push(fmt_f64(p0.y)); out.push(" "); out.push(fmt_f64(p0.z)); out.push("\n")
-        out.push("      vertex ")
-        out.push(fmt_f64(p1.x)); out.push(" "); out.push(fmt_f64(p1.y)); out.push(" "); out.push(fmt_f64(p1.z)); out.push("\n")
-        out.push("      vertex ")
-        out.push(fmt_f64(p2.x)); out.push(" "); out.push(fmt_f64(p2.y)); out.push(" "); out.push(fmt_f64(p2.z)); out.push("\n")
-        out.push("    endloop\n")
-        out.push("  endfacet\n")
-        continue(t + 1)
-    }
-    out.push("endsolid ")
-    out.push(name)
-    out.push("\n")
+    for i in 0..ids.len() { if i > 0 { out.push(",") }; out.push("#"); std.text.push_u64(mut out, ids[i]) }
     out
 }
 
-test "fmt f64" {
-    let s = fmt_f64(1.5)
-    assert s.starts_with("1.5")
-}
-
-test "obj export contains faces" {
-    let m = sculta_core.geom.box_mesh(1.0, 1.0, 1.0)
-    let obj = mesh_to_obj(m)
-    assert obj.contains("v ")
-    assert obj.contains("f 1 3 2")
-}
-
-test "stl export contains solid" {
-    let m = sculta_core.geom.box_mesh(1.0, 1.0, 1.0)
-    let stl = mesh_to_stl_ascii("box", m)
-    assert stl.contains("solid box")
-    assert stl.contains("facet normal")
-    assert stl.contains("endsolid box")
-}
-
-pub fn prepare_surface(m: sculta_core.mesh.Mesh) -> sculta_core.mesh.Mesh fails { std.Malformed } {
-    if !sculta_core.bsp.valid_coordinates(m) { fail std.Malformed { at: 0 } }
-    let surface = sculta_core.bsp.weld_mesh(m)
-    if surface.triangle_count() == 0 { fail std.Malformed { at: 0 } }
-    surface
-}
-
-pub fn prepare_solid(m: sculta_core.mesh.Mesh) -> sculta_core.mesh.Mesh fails { std.Malformed } {
-    if !sculta_core.bsp.valid_coordinates(m) { fail std.Malformed { at: 0 } }
-    let solid = sculta_core.bsp.weld_mesh(m)
-    if !sculta_core.bsp.is_closed_oriented(solid) || sculta_core.bsp.signed_solid_volume(solid) <= 0.0 || sculta_core.bsp.has_self_intersections(solid) { fail std.Malformed { at: 0 } }
-    solid
-}
-
-fn step_string(s: str) -> str {
-    let out = "'"
-    loop (i: u64 = 0) {
-        if i >= s.len() { break }
-        let ch = s[i..i+1]
-        if ch == "'" { out.push("''") }
-        else if ch == "\\" { out.push("\\\\") }
-        else { out.push(ch) }
-        continue(i + 1)
+// AP214 faceted B-rep: one solid per outer shell, cavities as voids.
+fn export_step(s: Scene) -> str fails { Bad } {
+    let w = Step { out: "", id: 0 }
+    // Imperial units are written in millimeters.
+    let metric = s.unit == 1.0 || s.unit == 0.001 || s.unit == 0.01 || s.unit == 0.000001
+    let k = if metric { 1.0 } else { s.unit * 1000.0 }
+    let prefix = if s.unit == 1.0 { "$" } else if s.unit == 0.01 { ".CENTI." } else if s.unit == 0.000001 { ".MICRO." } else { ".MILLI." }
+    let app = w.add("APPLICATION_CONTEXT('automotive_design')")
+    let _ = w.add("APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#${app})")
+    let pc = w.add("PRODUCT_CONTEXT('',#${app},'mechanical')")
+    let dc = w.add("PRODUCT_DEFINITION_CONTEXT('part definition',#${app},'design')")
+    let len = w.add("(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(${prefix},.METRE.))")
+    let ang = w.add("(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($$,.RADIAN.))")
+    let sol = w.add("(NAMED_UNIT(*) SOLID_ANGLE_UNIT() SI_UNIT($$,.STERADIAN.))")
+    let tol = w.add("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.000001),#${len},'distance_accuracy_value','')")
+    let ctx = w.add("(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#${tol})) GLOBAL_UNIT_ASSIGNED_CONTEXT((#${len},#${ang},#${sol})) REPRESENTATION_CONTEXT('',''))")
+    let o = w.add("CARTESIAN_POINT('',(0.,0.,0.))")
+    let dz = w.add("DIRECTION('',(0.,0.,1.))")
+    let dx = w.add("DIRECTION('',(1.,0.,0.))")
+    let axes = w.add("AXIS2_PLACEMENT_3D('',#${o},#${dz},#${dx})")
+    for it in s.items {
+        let m = prepare_solid(it)?.scale(k)
+        let points: Vec<u64> = []
+        for p in m.positions { points.push(w.add("CARTESIAN_POINT('',(${xyz(p, ",")}))")) }
+        let (ids, n) = shells(m)
+        let outer: Vec<u64> = []
+        let holes: Vec<(u64, u64)> = []
+        let pieces: Vec<Mesh> = []
+        for _i in 0..n { pieces.push(Mesh { positions: m.positions.clone(), tris: [] }) }
+        for i in 0..m.tris.len() { pieces[ids[i]].tris.push(m.tris[i]) }
+        for i in 0..n {
+            if pieces[i].volume() > 0.0 { outer.push(i); continue }
+            // The smallest enclosing outer shell owns the cavity.
+            let best: f64 = 1e300
+            let owner: u64 = 0
+            for j in 0..n {
+                let v = pieces[j].volume()
+                if v > 0.0 && v < best && winding_number(pieces[j], m.positions[pieces[i].tris[0].a]) > 0.5 { best = v; owner = j }
+            }
+            holes.push((i, owner))
+        }
+        let shell_of = Vec.filled<u64>(n, 0)
+        for i in 0..n {
+            let faces: Vec<u64> = []
+            for t in pieces[i].tris {
+                // Void shells are written facing outward, then reversed.
+                let t2 = if pieces[i].volume() > 0.0 { t } else { Tri { a: t.a, b: t.c, c: t.b, mat: t.mat } }
+                let nrm = m.normal(t2).norm()
+                let tan = m.positions[t2.b].sub(m.positions[t2.a]).norm()
+                let l = w.add("POLY_LOOP('',(#${points[t2.a]},#${points[t2.b]},#${points[t2.c]}))")
+                let b = w.add("FACE_OUTER_BOUND('',#${l},.T.)")
+                let d1 = w.add("DIRECTION('',(${xyz(nrm, ",")}))")
+                let d2 = w.add("DIRECTION('',(${xyz(tan, ",")}))")
+                let ax = w.add("AXIS2_PLACEMENT_3D('',#${points[t2.a]},#${d1},#${d2})")
+                let pl = w.add("PLANE('',#${ax})")
+                faces.push(w.add("FACE_SURFACE('',(#${b}),#${pl},.T.)"))
+            }
+            shell_of[i] = w.add("CLOSED_SHELL('',(${refs(faces)}))")
+        }
+        let solids: Vec<u64> = [axes]
+        for i in outer {
+            let voids: Vec<u64> = []
+            for h in holes { if h.1 == i { voids.push(w.add("ORIENTED_CLOSED_SHELL('',*,#${shell_of[h.0]},.F.)")) } }
+            solids.push(if voids.is_empty() { w.add("FACETED_BREP(${step_text(it.name)},#${shell_of[i]})") } else { w.add("BREP_WITH_VOIDS(${step_text(it.name)},#${shell_of[i]},(${refs(voids)}))") })
+        }
+        let rep = w.add("FACETED_BREP_SHAPE_REPRESENTATION('',(${refs(solids)}),#${ctx})")
+        let pr = w.add("PRODUCT(${step_text(it.name)},${step_text(it.name)},'',(#${pc}))")
+        let _ = w.add("PRODUCT_RELATED_PRODUCT_CATEGORY('part',$$,(#${pr}))")
+        let fm = w.add("PRODUCT_DEFINITION_FORMATION('','',#${pr})")
+        let df = w.add("PRODUCT_DEFINITION('design','',#${fm},#${dc})")
+        let sh = w.add("PRODUCT_DEFINITION_SHAPE('','',#${df})")
+        let _ = w.add("SHAPE_DEFINITION_REPRESENTATION(#${sh},#${rep})")
     }
-    out.push("'")
-    out
+    "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('Faceted solid'),'2;1');\nFILE_NAME('model.step','',(''),(''),'sculta-blood','sculta-blood','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n${w.out}ENDSEC;\nEND-ISO-10303-21;\n"
 }
 
-fn step_id(mut out: str, id: u64) {
-    out.push("#")
-    std.text.push_u64(mut out, id)
+test "number format" {
+    assert fmt_f64(1.5) == "1.5" && fmt_f64(-0.25) == "-0.25" && fmt_f64(2.0) == "2.0" && fmt_f64(0.0000000001) == "0.0"
+    assert fmt_f64(0.123456789) == "0.123456789" && fmt_f64(1.9999999999) == "2.0"
 }
 
-fn step_vec(mut out: str, v: sculta_core.math.Vec3) {
-    out.push("(")
-    out.push(fmt_f64(v.x)); out.push(","); out.push(fmt_f64(v.y)); out.push(","); out.push(fmt_f64(v.z))
-    out.push(")")
-}
-
-// Faceted B-rep for one connected, closed shell. Cavities require a separate
-// BREP_WITH_VOIDS representation and are rejected until that is supported.
-pub fn mesh_to_step(name: str, input: sculta_core.mesh.Mesh) -> str fails { std.Malformed } {
-    let m = prepare_solid(input)?
-    if !sculta_core.bsp.is_single_shell(m) { fail std.Malformed { at: 0 } }
-    let out = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('Faceted solid'),'2;1');\n"
-    out.push("FILE_NAME('model.step','',(''),(''),'sculta-blood','sculta-blood','');\n")
-    out.push("FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n")
-    out.push("#1=APPLICATION_CONTEXT('automotive_design');\n")
-    out.push("#2=APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#1);\n")
-    out.push("#3=PRODUCT_CONTEXT('',#1,'mechanical');\n#4=PRODUCT(")
-    out.push(step_string(name)); out.push(","); out.push(step_string(name))
-    out.push(",'',(#3));\n#5=PRODUCT_DEFINITION_FORMATION('','',#4);\n")
-    out.push("#6=PRODUCT_DEFINITION_CONTEXT('part definition',#1,'design');\n")
-    out.push("#7=PRODUCT_DEFINITION('design','',#5,#6);\n")
-    out.push("#8=PRODUCT_DEFINITION_SHAPE('','',#7);\n")
-    out.push("#9=SHAPE_DEFINITION_REPRESENTATION(#8,#22);\n")
-    out.push("#21=FACETED_BREP('solid',#20);\n#22=FACETED_BREP_SHAPE_REPRESENTATION('',(#31,#21),#30);\n")
-    out.push("#30=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#38)) GLOBAL_UNIT_ASSIGNED_CONTEXT((#35,#36,#37)) REPRESENTATION_CONTEXT('',''));\n")
-    out.push("#31=AXIS2_PLACEMENT_3D('',#32,#33,#34);\n#32=CARTESIAN_POINT('',(0.,0.,0.));\n")
-    out.push("#33=DIRECTION('',(0.,0.,1.));\n#34=DIRECTION('',(1.,0.,0.));\n")
-    out.push("#35=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT($,.METRE.));\n")
-    out.push("#36=(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.));\n")
-    out.push("#37=(NAMED_UNIT(*) SOLID_ANGLE_UNIT() SI_UNIT($,.STERADIAN.));\n")
-    out.push("#38=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.000001),#35,'distance_accuracy_value','');\n")
-    let n = m.positions.len()
-    let tn = m.triangle_count()
-    out.push("#20=CLOSED_SHELL('',(")
-    loop (t: u64 = 0) {
-        if t >= tn { break }
-        if t > 0 { out.push(",") }
-        step_id(mut out, 100 + n + t * 7 + 6)
-        continue(t + 1)
+test "every mesh format reads back" {
+    let s = run_ok("units(\"mm\")\na = box(20, 10, 5) | cut(cyl(2, 20)) | mat(\"red\", color=(0.8, 0.1, 0.1))\nb = sphere(3, at=(30, 0, 0))")?.scene()
+    let v = s.merged().volume()
+    for f in ["glb", "obj", "stl", "3mf", "ply", "off"] {
+        let r = import_file("x.${f}", export_scene(s, f)?, 0.001)?
+        assert is_closed_oriented(r.mesh)
+        assert (r.mesh.volume() - v).abs() < 1e-3 * v
     }
-    out.push("));\n")
-    loop (i: u64 = 0) {
-        if i >= n { break }
-        let p = m.positions.get(i) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-        step_id(mut out, 100 + i); out.push("=CARTESIAN_POINT('',"); step_vec(mut out, p); out.push(");\n")
-        continue(i + 1)
-    }
-    loop (t: u64 = 0) {
-        if t >= tn { break }
-        let a = m.indices.get(t * 3) catch { NotFound {} => 0 }
-        let b = m.indices.get(t * 3 + 1) catch { NotFound {} => 0 }
-        let c = m.indices.get(t * 3 + 2) catch { NotFound {} => 0 }
-        let p = m.positions.get(a) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-        let q = m.positions.get(b) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-        let r = m.positions.get(c) catch { NotFound {} => sculta_core.math.Vec3.zero() }
-        let normal = q.sub(p).cross(r.sub(p)).norm()
-        let tangent = q.sub(p).norm()
-        let id = 100 + n + t * 7
-        step_id(mut out, id); out.push("=POLY_LOOP('',(")
-        step_id(mut out, 100 + a); out.push(","); step_id(mut out, 100 + b); out.push(","); step_id(mut out, 100 + c); out.push("));\n")
-        step_id(mut out, id + 1); out.push("=FACE_OUTER_BOUND('',"); step_id(mut out, id); out.push(",.T.);\n")
-        step_id(mut out, id + 2); out.push("=DIRECTION('',"); step_vec(mut out, normal); out.push(");\n")
-        step_id(mut out, id + 3); out.push("=DIRECTION('',"); step_vec(mut out, tangent); out.push(");\n")
-        step_id(mut out, id + 4); out.push("=AXIS2_PLACEMENT_3D('',"); step_id(mut out, 100 + a); out.push(",")
-        step_id(mut out, id + 2); out.push(","); step_id(mut out, id + 3); out.push(");\n")
-        step_id(mut out, id + 5); out.push("=PLANE('',"); step_id(mut out, id + 4); out.push(");\n")
-        step_id(mut out, id + 6); out.push("=FACE_SURFACE('',("); step_id(mut out, id + 1); out.push("),")
-        step_id(mut out, id + 5); out.push(",.T.);\n")
-        continue(t + 1)
-    }
-    out.push("ENDSEC;\nEND-ISO-10303-21;\n")
-    out
+    let g = import_file("x.glb", export_scene(s, "glb")?, 0.001)?
+    assert g.materials.len() == 2 && (g.materials[0].color.x - 0.8).abs() < 1e-3
 }
 
-test "step uses faceted shell and unique point references" {
-    let box = sculta_core.geom.box_mesh(2.0, 2.0, 2.0)
-    let step = mesh_to_step("test's box", box)?
-    assert step.contains("FACETED_BREP(")
-    assert step.contains("FACE_SURFACE(")
-    assert step.contains("POLY_LOOP(")
-    assert step.contains("test''s box")
-    assert step.contains("END-ISO-10303-21;")
-}
-
-test "surface export rejects invalid indices" {
-    let box = sculta_core.geom.box_mesh(1.0, 1.0, 1.0)
-    let invalid = box.add_triangle(0, 1, 9999)
-    let rejected = try { let _ = prepare_surface(invalid)?; false } catch { std.Malformed { .. } => true }
-    assert rejected
+test "step writes solids and voids" {
+    let s = run_ok("a = box(2) | cut(box(1))\nb = box(1, 1, 1, at=(5, 0, 0))")?.scene()
+    let t = std.text.from_utf8(export_scene(s, "step")?)?
+    assert t.contains("BREP_WITH_VOIDS") && t.contains("FACETED_BREP('b'") && t.contains("ORIENTED_CLOSED_SHELL")
 }
