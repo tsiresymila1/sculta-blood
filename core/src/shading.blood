@@ -1,0 +1,156 @@
+namespace sculta_core
+
+pub fn to_linear(c: f64) -> f64 { if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).pow(2.4) } }
+pub fn to_srgb(c: f64) -> f64 { if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.pow(1.0 / 2.4) - 0.055 } }
+pub fn Vec3.linear(c: Vec3) -> Vec3 { v3(to_linear(c.x), to_linear(c.y), to_linear(c.z)) }
+fn luma(c: Vec3) -> f64 { 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z }
+
+// Normals per triangle corner (three per face). Faces around a vertex blend
+// when they meet below `angle` degrees, weighted by corner angle and area so
+// large flat faces stay flat next to narrow bevels.
+pub fn corner_normals(m: Mesh, angle: f64) -> Vec<Vec3> {
+    let lim = deg_to_rad(angle).cos()
+    let face: Vec<Vec3> = []
+    let fans: Vec<Vec<(u64, f64)>> = []
+    for _p in m.positions { fans.push([]) }
+    for i in 0..m.tris.len() {
+        let t = m.tris[i]
+        let area = m.normal(t).len()
+        face.push(m.normal(t).norm())
+        for q in [[t.a, t.b, t.c], [t.b, t.c, t.a], [t.c, t.a, t.b]] {
+            let u = m.positions[q[1]].sub(m.positions[q[0]]).norm()
+            let v = m.positions[q[2]].sub(m.positions[q[0]]).norm()
+            fans[q[0]].push((i, std.f64.clamp(u.dot(v), -1.0, 1.0).acos() * area))
+        }
+    }
+    let out: Vec<Vec3> = []
+    for i in 0..m.tris.len() {
+        let t = m.tris[i]
+        for v in [t.a, t.b, t.c] {
+            let n = Vec3.zero()
+            for q in fans[v] { if face[q.0].dot(face[i]) >= lim { n = n.add(face[q.0].scale(q.1)) } }
+            let k = n.norm()
+            out.push(if angle <= 0.0 || k.dot(face[i]) < 0.1 { face[i] } else { k })
+        }
+    }
+    out
+}
+
+fn fract(x: f64) -> f64 { x - x.floor() }
+
+// Brightness of a procedural pattern at a point.
+fn pattern_at(m: Material, p: Vec3, n: Vec3) -> f64 {
+    if m.pattern == "wood" {
+        // Planks along X with grain and dark seams.
+        let q = p.scale(m.pattern_scale)
+        let v = q.y / 1.65
+        let plank = v.floor()
+        let edge = (v - plank - 0.5).abs()
+        let seam = if edge > 0.488 { 0.42 } else if edge > 0.470 { (edge - 0.470) / 0.018 * 0.32 } else { 0.0 }
+        let off = (plank * 12.9898).sin() * 3.1
+        let g1 = ((q.y + off) * 17.0 + (q.x * 1.3 + plank * 2.1).sin() * 1.6).sin()
+        let g2 = (q.x * 0.9 + q.y * 4.3 + off).sin()
+        let g3 = ((q.x * 0.35 + q.y * 1.1 + off * 0.2) * 6.0).sin()
+        return (0.84 + 0.14 * g1 + 0.06 * g2 * g3 - seam) * (1.0 + 0.055 * (plank * 2.7 + 0.6).sin())
+    }
+    if m.pattern == "checker" {
+        // Offset along the normal keeps flat faces off the cell borders.
+        let q = p.sub(n.scale(1e-6)).scale(m.pattern_scale)
+        let k = (q.x + 1e-7).floor() + (q.y + 1e-7).floor() + (q.z + 1e-7).floor()
+        return if fract(k * 0.5) > 0.25 { 0.55 } else { 1.0 }
+    }
+    1.0
+}
+
+// Equirectangular radiance map, or a built-in photo studio when empty.
+pub struct Environment { width: u64 = 0, height: u64 = 0, data: Vec<Vec3> = [] }
+
+// `c` is a unit vector.
+fn soft_box(d: Vec3, c: Vec3, size: f64, blur: f64) -> f64 {
+    let k = std.f64.clamp((d.dot(c) - (1.0 - size)) / blur, 0.0, 1.0)
+    k * k * (3.0 - 2.0 * k)
+}
+
+pub fn Environment.sample(e: Environment, d: Vec3) -> Vec3 {
+    if e.width == 0 {
+        let up = d.z * 0.5 + 0.5
+        let base = v3(0.13, 0.13, 0.14).lerp(v3(0.34, 0.37, 0.43), up)
+        let key = soft_box(d, v3(-0.572077554, -0.476731295, 0.667423812), 0.10, 0.06) * 3.2
+        let rim = soft_box(d, v3(0.795046392, 0.496903995, 0.347832796), 0.06, 0.04) * 2.2
+        let top = soft_box(d, v3(0.099503719, 0.000000000, 0.995037190), 0.05, 0.04) * 1.6
+        return base.add(v3(1.0, 0.97, 0.92).scale(key)).add(v3(0.85, 0.92, 1.0).scale(rim)).add(v3(1.0, 1.0, 1.0).scale(top))
+    }
+    let u = fract(std.f64.atan2(d.y, d.x) / std.f64.TAU + 0.5)
+    let v = std.f64.clamp(d.z, -1.0, 1.0).acos() / std.f64.PI
+    let x = std.num.min((u * e.width.to_f64()).to_u64(), e.width - 1)
+    let y = std.num.min((v * e.height.to_f64()).to_u64(), e.height - 1)
+    e.data[y * e.width + x]
+}
+
+// Radiance .hdr (RGBE), flat or run-length encoded.
+pub fn parse_hdr(b: Vec<u8>) -> Environment fails { Bad } {
+    let bad = Bad { msg: "not a valid Radiance .hdr file" }
+    let i: u64 = 0
+    let size = ""
+    while size.is_empty() {
+        let s = i
+        while i < b.len() && b[i] != 10u8 { i = i + 1 }
+        if i >= b.len() || s == 0 && !(b.len() > 2 && b[0] == 35u8 && b[1] == 63u8) { fail bad }
+        let line = std.text.from_utf8_lossy(b[s..i])
+        i = i + 1
+        if line.starts_with("-Y ") { size = line }
+    }
+    let f = size.trim().split(" ")
+    if f.len() != 4 || f[2] != "+X" { fail bad }
+    let h = std.num.parse_u64(f[1]) catch { _ => fail bad }
+    let w = std.num.parse_u64(f[3]) catch { _ => fail bad }
+    if w == 0 || h == 0 || w > 16384 || h > 8192 { fail bad }
+    let e = Environment { width: w, height: h, data: [] }
+    for _y in 0..h {
+        if i + 4 > b.len() { fail bad }
+        let row = Vec.filled<u8>(w * 4, 0u8)
+        if b[i] == 2u8 && b[i + 1] == 2u8 && w >= 8 && w < 32768 {
+            i = i + 4
+            for c in 0..4 {
+                let x: u64 = 0
+                while x < w {
+                    if i + 1 >= b.len() { fail bad }
+                    let n = b[i].to_u64()
+                    i = i + 1
+                    if n > 128 {
+                        if x + n - 128 > w { fail bad }
+                        for _k in 0..n - 128 { row[x * 4 + c] = b[i]; x = x + 1 }
+                        i = i + 1
+                    } else {
+                        if n == 0 || x + n > w || i + n > b.len() { fail bad }
+                        for _k in 0..n { row[x * 4 + c] = b[i]; i = i + 1; x = x + 1 }
+                    }
+                }
+            }
+        } else {
+            if i + w * 4 > b.len() { fail bad }
+            for k in 0..w * 4 { row[k] = b[i + k] }
+            i = i + w * 4
+        }
+        for x in 0..w {
+            let k = if row[x * 4 + 3] == 0u8 { 0.0 } else { 2.0f64.pow(row[x * 4 + 3].to_f64() - 136.0) }
+            e.data.push(v3(row[x * 4].to_f64(), row[x * 4 + 1].to_f64(), row[x * 4 + 2].to_f64()).scale(k))
+        }
+    }
+    e
+}
+
+test "corner normals split at creases" {
+    let b = corner_normals(box_mesh(1.0, 1.0, 1.0), 35.0)
+    for n in b { assert n.x.abs() + n.y.abs() + n.z.abs() < 1.0001 }
+    let s = sphere_mesh(1.0, 32, 16)
+    let k = corner_normals(s, 35.0)
+    for i in 0..s.tris.len() { assert k[i * 3].dot(s.positions[s.tris[i].a]) > 0.98 }
+}
+
+test "hdr parsing" {
+    let b: Vec<u8> = std.bytes.of_str("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 2\n")
+    for x in [128u8, 128u8, 128u8, 129u8, 0u8, 0u8, 0u8, 0u8] { b.push(x) }
+    let e = parse_hdr(b)?
+    assert e.width == 2 && (e.data[0].x - 1.0).abs() < 1e-9 && e.data[1].x == 0.0
+}

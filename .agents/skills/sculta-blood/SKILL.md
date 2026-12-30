@@ -1,28 +1,17 @@
 ---
 name: sculta-blood
-description: Work on the sculta-blood project (Blood parametric 3D engine). Use when editing, testing, or running sculta-blood commands.
+description: Work on the sculta-blood project (Blood parametric 3D modeler), or model and render 3D parts with its CLI. Use when editing, testing, or running sculta-blood.
 ---
 
 # sculta-blood
 
-Single CLI Blood project (`sculta_blood`).
+Read `AGENTS.md` first: layout, validation commands and conventions.
 
-## Validate
-```bash
-export PATH="$HOME/.local/blood:$PATH"
-blood check && blood lint && blood test && blood build --release
-```
+## Model something
+1. `./sculta_blood spec` prints the script language.
+2. Write a `.sculta` file; name the parts, prefix helpers with `_`.
+3. `./sculta_blood inspect file.sculta`, then `lint file.sculta`.
+4. `./sculta_blood render file.sculta out.png --scene` and look at the image.
+5. `./sculta_blood export file.sculta out.glb --scene` (or stl, 3mf, step, obj, ply, off, svg).
 
-## Run
-```bash
-./sculta_blood help
-./sculta_blood inspect "box(2,2,2) | cut(box(1,1,4))"
-./sculta_blood export "box(1,2,3)" /tmp/out.obj
-./sculta_blood render "box(2,1,1) | rotatez(25)" /tmp/out.ppm
-./sculta_blood view /tmp/out.obj   # realtime GPU (needs SDL3+wgpu-native)
-```
-
-## Notes
-- Core is pure Blood in `src/`; keep tested.
-- FFI lives in `shim.c`, `wgpu_shim.c`, `src/gpu.blood`.
-- Do not commit `vendor/` or generated binaries.
+Without `--scene` only the last part is used.

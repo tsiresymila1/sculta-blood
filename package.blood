@@ -1,6 +1,6 @@
 Package {
     name: "sculta_blood"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "sculta_blood.main"
     deps: [
         Dep { name: "sculta_desktop", source: .Path { path: "desktop" }, allow_ffi: true }

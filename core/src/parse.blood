@@ -1,0 +1,417 @@
+namespace sculta_core
+
+// Lexer and parser for the pipeline language.
+
+enum Tok { Num { v: f64 }, Text { s: str }, Name { s: str }, Sym { s: str }, Line, End }
+
+struct Lexed { toks: Vec<Tok>, lines: Vec<u64> }
+
+pub enum Node {
+    Num { v: f64 }
+    // A number with a length suffix, in meters.
+    Length { m: f64 }
+    Text { s: str }
+    Name { s: str }
+    List { items: Vec<Node> }
+    // body, clauses
+    Comp { body: Vec<Node>, clauses: Vec<Clause> }
+    Call { name: str, args: Vec<Arg>, line: u64 }
+    // lhs, call
+    Pipe { parts: Vec<Node> }
+    // two operands; three for "if": condition, then, else
+    Op { op: str, args: Vec<Node> }
+}
+
+pub struct Arg { name: str, value: Node }
+
+pub struct Clause { vars: Vec<str>, over: Node, tests: Vec<Node> }
+
+pub struct Param { name: str, fallback: Option<Node> }
+
+pub enum Stmt {
+    Def { name: str, params: Vec<Param>, body: Node }
+    Set { name: str, value: Node }
+    Assert { cond: Node, msg: str, text: str }
+    Eval { value: Node }
+}
+
+pub struct Line { stmt: Stmt, line: u64 }
+
+fn is_letter(b: u8) -> bool { (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 }
+fn is_digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+
+fn at_line(line: u64, msg: str) -> Bad { Bad { msg: "line ${line}: ${msg}" } }
+
+fn lex(src: str) -> Lexed fails { Bad } {
+    let b = std.bytes.of_str(src)
+    let n = b.len()
+    let out = Lexed { toks: [], lines: [] }
+    let i: u64 = 0
+    let line: u64 = 1
+    let depth: u64 = 0
+    while i < n {
+        let c = b[i]
+        if c == 10u8 {
+            if depth == 0 { out.toks.push(Tok.Line); out.lines.push(line) }
+            line = line + 1
+            i = i + 1
+        } else if c == 32u8 || c == 9u8 || c == 13u8 {
+            i = i + 1
+        } else if c == 35u8 {
+            while i < n && b[i] != 10u8 { i = i + 1 }
+        } else if c == 59u8 {
+            out.toks.push(Tok.Line)
+            out.lines.push(line)
+            i = i + 1
+        } else if is_digit(c) || (c == 46u8 && i + 1 < n && is_digit(b[i + 1])) {
+            let s = i
+            while i < n && (is_digit(b[i]) || b[i] == 46u8) { i = i + 1 }
+            if i < n && (b[i] == 101u8 || b[i] == 69u8) {
+                let k = i + 1
+                if k < n && (b[k] == 43u8 || b[k] == 45u8) { k = k + 1 }
+                if k < n && is_digit(b[k]) { i = k; while i < n && is_digit(b[i]) { i = i + 1 } }
+            }
+            let v = std.num.parse_f64(src[s..i]) catch { std.Malformed { .. } => fail at_line(line, "bad number '${src[s..i]}'") }
+            out.toks.push(Tok.Num { v })
+            out.lines.push(line)
+        } else if is_letter(c) {
+            let s = i
+            while i < n && (is_letter(b[i]) || is_digit(b[i])) { i = i + 1 }
+            out.toks.push(Tok.Name { s: src[s..i].clone() })
+            out.lines.push(line)
+        } else if c == 34u8 || c == 39u8 {
+            let s = i + 1
+            i = s
+            while i < n && b[i] != c && b[i] != 10u8 { i = i + 1 }
+            if i >= n || b[i] != c { fail at_line(line, "unterminated string") }
+            out.toks.push(Tok.Text { s: src[s..i].clone() })
+            out.lines.push(line)
+            i = i + 1
+        } else {
+            let two = if i + 1 < n && b[i + 1] < 128u8 && c < 128u8 { src[i..i + 2].clone() } else { "" }
+            let sym = if two == "==" || two == "!=" || two == "<=" || two == ">=" || two == "//" { two } else if c < 128u8 { src[i..i + 1].clone() } else { "" }
+            if !"()[],|=+-*/%<>:.".contains(sym) && sym.len() != 2 || sym.is_empty() { fail at_line(line, "unexpected character") }
+            if sym == "(" || sym == "[" { depth = depth + 1 }
+            if (sym == ")" || sym == "]") && depth > 0 { depth = depth - 1 }
+            i = i + sym.len()
+            out.toks.push(Tok.Sym { s: sym })
+            out.lines.push(line)
+        }
+    }
+    out.toks.push(Tok.Line)
+    out.lines.push(line)
+    out.toks.push(Tok.End)
+    out.lines.push(line)
+    out
+}
+
+struct Parser { lx: Lexed, i: u64, depth: u64 }
+
+fn Parser.line(p: Parser) -> u64 { p.lx.lines[p.i] }
+fn Parser.is_sym(p: Parser, s: str) -> bool { if p.lx.toks[p.i] is .Sym { s: t } { t == s } else { false } }
+fn Parser.is_word(p: Parser, s: str) -> bool { if p.lx.toks[p.i] is .Name { s: t } { t == s } else { false } }
+
+fn Parser.take(mut p: Parser, s: str) -> bool {
+    if p.is_sym(s) { p.i = p.i + 1; return true }
+    false
+}
+
+fn Parser.show(p: Parser) -> str {
+    match p.lx.toks[p.i] {
+        .Num { v } => "${v}"
+        .Text { s } => "\"${s}\""
+        .Name { s } => "'${s}'"
+        .Sym { s } => "'${s}'"
+        .Line => "end of line"
+        .End => "end of script"
+    }
+}
+
+fn Parser.expect(mut p: Parser, s: str) fails { Bad } {
+    if !p.take(s) { fail at_line(p.line(), "expected '${s}', found ${p.show()}") }
+}
+
+fn Parser.name(mut p: Parser) -> str fails { Bad } {
+    if p.lx.toks[p.i] is .Name { s } {
+        let r = s.clone()
+        p.i = p.i + 1
+        return r
+    }
+    fail at_line(p.line(), "expected a name, found ${p.show()}")
+}
+
+fn Parser.skip_lines(mut p: Parser) { while p.lx.toks[p.i] is .Line { p.i = p.i + 1 } }
+
+// A pipeline may continue on the next line when that line starts with '|'.
+fn Parser.at_pipe(mut p: Parser) -> bool {
+    let k = p.i
+    while p.lx.toks[k] is .Line { k = k + 1 }
+    if p.lx.toks[k] is .Sym { s } { if s == "|" { p.i = k; return true } }
+    false
+}
+
+pub fn parse_script(src: str) -> Vec<Line> fails { Bad } {
+    let p = Parser { lx: lex(src)?, i: 0, depth: 0 }
+    let out: Vec<Line> = []
+    p.skip_lines()
+    while !(p.lx.toks[p.i] is .End) {
+        let line = p.line()
+        out.push(Line { stmt: p.statement()?, line })
+        if !(p.lx.toks[p.i] is .Line) { fail at_line(p.line(), "unexpected ${p.show()}") }
+        p.skip_lines()
+        if out.len() > 4096 { fail at_line(line, "script has more than 4096 statements") }
+    }
+    out
+}
+
+fn Parser.statement(mut p: Parser) -> Stmt fails { Bad } {
+    if p.is_word("def") {
+        p.i = p.i + 1
+        let name = p.name()?
+        p.expect("(")?
+        let params: Vec<Param> = []
+        while !p.is_sym(")") {
+            let n = p.name()?
+            let fallback: Option<Node> = if p.take("=") { .Some(p.expr()?) } else { .None }
+            params.push(Param { name: n, fallback })
+            if !p.take(",") { break }
+        }
+        p.expect(")")?
+        p.expect("=")?
+        return Stmt.Def { name, params, body: p.expr()? }
+    }
+    if p.is_word("assert") {
+        p.i = p.i + 1
+        let from = p.i
+        let cond = p.expr()?
+        let text = ""
+        for k in from..p.i { text.push(tok_text(p.lx.toks[k])) }
+        let msg = ""
+        if p.take(",") {
+            if p.lx.toks[p.i] is .Text { s } { msg = s.clone() } else { fail at_line(p.line(), "assert message must be a string") }
+            p.i = p.i + 1
+        }
+        return Stmt.Assert { cond, msg, text }
+    }
+    if p.lx.toks[p.i] is .Name { s } {
+        if p.lx.toks[p.i + 1] is .Sym { s: e } {
+            if e == "=" {
+                let name = s.clone()
+                p.i = p.i + 2
+                return Stmt.Set { name, value: p.expr()? }
+            }
+        }
+    }
+    Stmt.Eval { value: p.expr()? }
+}
+
+fn tok_text(t: Tok) -> str {
+    match t {
+        .Num { v } => trim_num(v)
+        .Text { s } => "\"${s}\""
+        .Name { s } => s.clone()
+        .Sym { s } => if s == "," { ", " } else if "()[].:".contains(s) { s.clone() } else { " ${s} " }
+        .Line => ""
+        .End => ""
+    }
+}
+
+// Shortest plain text for a number: 3 rather than 3.0.
+pub fn trim_num(v: f64) -> str {
+    let s = "${v}"
+    if s.ends_with(".0") { s[0..s.len() - 2].clone() } else { s }
+}
+
+fn Parser.expr(mut p: Parser) -> Node fails { Bad } {
+    p.depth = p.depth + 1
+    if p.depth > 100 { fail at_line(p.line(), "expression is nested too deeply") }
+    let first = p.pipe()?
+    let out = first
+    if p.is_word("if") {
+        p.i = p.i + 1
+        let cond = p.binary(0)?
+        if !p.is_word("else") { fail at_line(p.line(), "expected 'else', found ${p.show()}") }
+        p.i = p.i + 1
+        let other = p.expr()?
+        let args: Vec<Node> = []
+        args.push(cond)
+        args.push(out)
+        args.push(other)
+        out = Node.Op { op: "if", args }
+    }
+    p.depth = p.depth - 1
+    out
+}
+
+fn Parser.pipe(mut p: Parser) -> Node fails { Bad } {
+    let first = p.binary(0)?
+    if !p.at_pipe() { return first }
+    let parts: Vec<Node> = []
+    parts.push(first)
+    while p.at_pipe() {
+        p.i = p.i + 1
+        p.skip_lines()
+        let line = p.line()
+        let name = p.name()?
+        if !p.is_sym("(") { fail at_line(line, "expected '(' after operator '${name}'") }
+        parts.push(p.call(name, line)?)
+    }
+    Node.Pipe { parts }
+}
+
+// Binding levels: or, and, not, comparisons, + -, * / // %.
+fn Parser.operator(p: Parser, level: u64) -> str {
+    match p.lx.toks[p.i] {
+        .Name { s } => if (level == 0 && s == "or") || (level == 1 && s == "and") { s.clone() } else { "" }
+        .Sym { s } => {
+            let hit = if level == 3 { s == "==" || s == "!=" || s == "<" || s == "<=" || s == ">" || s == ">=" } else if level == 4 { s == "+" || s == "-" } else if level == 5 { s == "*" || s == "/" || s == "//" || s == "%" } else { false }
+            if hit { s.clone() } else { "" }
+        }
+        _ => ""
+    }
+}
+
+fn Parser.binary(mut p: Parser, level: u64) -> Node fails { Bad } {
+    if level == 2 {
+        if p.is_word("not") {
+            p.i = p.i + 1
+            let args: Vec<Node> = []
+            args.push(p.binary(2)?)
+            return Node.Op { op: "not", args }
+        }
+        return p.binary(3)?
+    }
+    if level == 6 { return p.unary()? }
+    let left = p.binary(level + 1)?
+    while !p.operator(level).is_empty() {
+        let op = p.operator(level)
+        p.i = p.i + 1
+        let args: Vec<Node> = []
+        args.push(left)
+        args.push(p.binary(level + 1)?)
+        left = Node.Op { op, args }
+    }
+    left
+}
+
+fn Parser.unary(mut p: Parser) -> Node fails { Bad } {
+    if p.take("+") { return p.unary()? }
+    if p.take("-") {
+        p.depth = p.depth + 1
+        if p.depth > 100 { fail at_line(p.line(), "expression is nested too deeply") }
+        let args: Vec<Node> = []
+        args.push(p.unary()?)
+        p.depth = p.depth - 1
+        return Node.Op { op: "neg", args }
+    }
+    let out = p.atom()?
+    while p.take("[") {
+        let args: Vec<Node> = []
+        args.push(out)
+        args.push(p.expr()?)
+        p.expect("]")?
+        out = Node.Op { op: "index", args }
+    }
+    if p.is_sym(".") { fail at_line(p.line(), "methods are not supported: write 'part | op(...)' instead of 'part.op(...)'") }
+    out
+}
+
+fn length_unit(s: str) -> f64 {
+    if s == "mm" { 0.001 } else if s == "cm" { 0.01 } else if s == "m" { 1.0 } else if s == "um" { 0.000001 } else if s == "in" { 0.0254 } else if s == "ft" { 0.3048 } else { 0.0 }
+}
+
+fn Parser.atom(mut p: Parser) -> Node fails { Bad } {
+    let line = p.line()
+    if p.lx.toks[p.i] is .Num { v } {
+        let x = v
+        p.i = p.i + 1
+        // 5mm, 2.5in
+        if p.lx.toks[p.i] is .Name { s } {
+            let k = length_unit(s)
+            if k > 0.0 { p.i = p.i + 1; return Node.Length { m: x * k } }
+        }
+        return Node.Num { v: x }
+    }
+    if p.lx.toks[p.i] is .Text { s } {
+        let r = Node.Text { s: s.clone() }
+        p.i = p.i + 1
+        return r
+    }
+    if p.lx.toks[p.i] is .Name { s } {
+        let name = s.clone()
+        p.i = p.i + 1
+        if p.is_sym("(") { return p.call(name, line)? }
+        // Selector with an angle: sharp:40
+        if name == "sharp" && p.take(":") {
+            if p.lx.toks[p.i] is .Num { v } { let r = Node.Text { s: "sharp:${v}" }; p.i = p.i + 1; return r }
+            fail at_line(line, "sharp: needs an angle in degrees")
+        }
+        return Node.Name { s: name }
+    }
+    if p.take("(") {
+        if p.take(")") { return Node.List { items: [] } }
+        let first = p.expr()?
+        if p.take(")") { return first }
+        let items: Vec<Node> = []
+        items.push(first)
+        while p.take(",") { if p.is_sym(")") { break }; items.push(p.expr()?) }
+        p.expect(")")?
+        return Node.List { items }
+    }
+    if p.take("[") {
+        let items: Vec<Node> = []
+        if p.take("]") { return Node.List { items } }
+        let first = p.expr()?
+        if p.is_word("for") {
+            let clauses: Vec<Clause> = []
+            while p.is_word("for") {
+                p.i = p.i + 1
+                let vars: Vec<str> = []
+                let paren = p.take("(")
+                vars.push(p.name()?)
+                while p.take(",") { vars.push(p.name()?) }
+                if paren { p.expect(")")? }
+                if !p.is_word("in") { fail at_line(p.line(), "expected 'in', found ${p.show()}") }
+                p.i = p.i + 1
+                let over = p.pipe()?
+                let tests: Vec<Node> = []
+                while p.is_word("if") { p.i = p.i + 1; tests.push(p.binary(0)?) }
+                clauses.push(Clause { vars, over, tests })
+            }
+            p.expect("]")?
+            let body: Vec<Node> = []
+            body.push(first)
+            return Node.Comp { body, clauses }
+        }
+        items.push(first)
+        while p.take(",") { if p.is_sym("]") { break }; items.push(p.expr()?) }
+        p.expect("]")?
+        return Node.List { items }
+    }
+    fail at_line(line, "unexpected ${p.show()}")
+}
+
+fn Parser.call(mut p: Parser, name: str, line: u64) -> Node fails { Bad } {
+    p.expect("(")?
+    let args: Vec<Arg> = []
+    while !p.is_sym(")") {
+        let key = ""
+        if p.lx.toks[p.i] is .Name { s } {
+            if p.lx.toks[p.i + 1] is .Sym { s: e } { if e == "=" { key = s.clone() } }
+        }
+        if !key.is_empty() { p.i = p.i + 2 }
+        args.push(Arg { name: key, value: p.expr()? })
+        if !p.take(",") { break }
+    }
+    p.expect(")")?
+    Node.Call { name: name.clone(), args, line }
+}
+
+test "parser accepts pipelines and reports lines" {
+    let ok = parse_script("a = box(1, 2, 3)  # note\n  | cut(cyl(0.2, 5), at=[(i, 0, 0) for i in range(3) if i > 0])\n\nassert volume(a) > 1, \"big\"\n")?
+    assert ok.len() == 2 && ok[1].line == 4
+    let msg = ""
+    let bad: Vec<Line> = parse_script("a = 1\nb = box(1,,2)") catch { Bad { msg: m } => { msg = m; [] } }
+    assert bad.is_empty()
+    assert msg.starts_with("line 2:")
+}

@@ -1,0 +1,19 @@
+# Meshing spur gears on a base.
+units("mm")
+m = 2
+z1 = 14
+z2 = 28
+h = 8
+
+pinion = gear(z1, module=m, h=h, bore=4, z0=6)
+  | bevel(on(top), 0.4)
+  | mat("steel", color=(0.72, 0.74, 0.78), metallic=1.0, roughness=0.28)
+wheel = gear(z2, module=m, h=h, bore=5, z0=6)
+  | cut(cyl(5, 30), at=[(16 * cos(a), 16 * sin(a), 0) for a in [i * pi / 3 for i in range(6)]])
+  | rot(0, 0, 180 / z2)
+  | move(m * (z1 + z2) / 2, 0, 0)
+  | mat("brass", color=(0.88, 0.68, 0.30), metallic=1.0, roughness=0.25)
+_pads = [circle2d(18), circle2d(32, at=(42, 0))]
+base = extrude2d(_pads[0] | union2d(rect2d(42, 30, at=(21, 0))) | union2d(_pads[1]), 0, 5)
+  | add(cyl(3.9, 16, z0=0)) | add(cyl(4.9, 16, z0=0, at=(42, 0, 0)))
+  | mat("cast", color=(0.20, 0.22, 0.25), metallic=0.1, roughness=0.6)

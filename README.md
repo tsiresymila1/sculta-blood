@@ -1,108 +1,99 @@
 # sculta-blood
 
-Moteur 3D paramétrique (style [Sculta](https://sculta3d.com)) écrit en [Blood](https://blood-lang.org/) — noyau pur Blood (natif, sans GC) + viewer offline + rendu temps réel SDL3/wgpu-native.
+Modeleur 3D paramétrique piloté par script, écrit en [Blood](https://blood-lang.org/) : noyau de solides, rendu CPU/GPU, serveur MCP et module WASM. Le langage suit **Sculta-Pipe**, celui de [Sculta](https://github.com/wrong-nebula/sculta). Projet indépendant.
 
-> Expérimental / pré-alpha (Blood 0.0.26).
+![Galerie](docs/gallery.png)
 
-## Ce que fait le projet
+> Blood 0.0.26 est pré-alpha : attendez-vous à des changements.
 
-- **Noyau géométrie (pur Blood, f64)** : `Vec3/Aabb/Ray`, mesh (positions+indices), primitives `box/cyl/sphere`, lathe/revolve, tube sweep, grilles planes, transforms (`move/scale/rotate`), merge. Tolérances explicites (plan/weld/ray/enveloppe de coordonnées) dans `core/src/bsp.blood` avec tests.
-- **CSG / validation** : différence/union/intersection, prédicats d'orientation exacts, volume signé, coquille fermée/orientée, rejet des solides non-manifold/self-intersecting/cavité pour les exports solides.
-- **DSL pipe (Sculta-like)** : `box(4,2,0.4) | move(0,0,0) | rotatez(25) | cut(box(1,1,4))`.
-- **Export** : OBJ, STL, **GLB (glTF 2.0)**, **3MF**, **STEP faceted B-Rep** (enveloppe `CLOSED_SHELL`/`FACE_SURFACE`/`PLANE` unique; les cavités multi-coquilles sont rejetées explicitement).
-- **Scène** : objets nommés + matériaux (couleur, rugosité, métal, texture procédurale).
-- **Viewer offline / image** : rendu logiciel rasterizer (z-buffer, normales lisses, GGX/PBR, shadow map PCF, tonemap) → **PNG** (ou PPM), **4-vues**. `tea` rend une scène tasse/soucoupe/thé/table réaliste.
-- **Temps réel (macOS validé)** : fenêtre/input SDL3 + **wgpu-native** (Metal) — surface/swapchain, pipeline WGSL PBR, mesh uploadé depuis Blood/core (`.obj`), depth buffer, input (flèches/space), present.
-- **Capture GPU hors écran** : `sculta_blood gpu <expr|tea> [file.png]` rend une frame via wgpu (headless, sans fenêtre) pour validation visuelle.
-- **MCP server** : `sculta_blood mcp` (stdio JSON-RPC).
-
-## Structure
+## Exemple
 
 ```text
-core/              # bibliothèque Blood partagée
-desktop/           # CLI natif et FFI SDL3/wgpu
-wasm/              # entrée WASI
-main.blood         # entrée de compatibilité
-scripts/           # construction WASM
+units("mm")
+plaque = extrude2d(rect2d(120, 80, r=10), 0, 8)
+  | cut(cyl(4.5, 40), at=[(x, y, 0) for x in [-45, 45] for y in [-26, 26]])
+  | bevel(between(top, sides), 1, segs=3)
+  | mat("anodisé", color=(0.16, 0.42, 0.62), metallic=0.75, roughness=0.32)
+assert section_loops(plaque, 4) == 5, "contour et quatre trous"
 ```
 
-## Prérequis
+```bash
+./sculta_blood inspect plaque.sculta                       # topologie, volume, dimensions
+./sculta_blood render plaque.sculta plaque.png             # aperçu CPU
+./sculta_blood render plaque.sculta final.png --samples 256  # path tracing
+./sculta_blood view plaque.sculta                          # fenêtre temps réel
+./sculta_blood export plaque.sculta plaque.step
+```
 
-- [Blood](https://blood-lang.org/) `0.0.26` (`blood` dans le PATH)
-- Clang 16+
-- Pour le temps réel : SDL3 + libs wgpu-native
+L'entrée est un fichier `.sculta`, un maillage, `-` (stdin) ou un script en texte : `"box(2,1,1) | cut(cyl(0.3,2))"`. Comme dans Sculta, la **dernière pièce** est utilisée par défaut ; `--scene` les prend toutes. `./sculta_blood spec` affiche la référence du langage, `help` les options. D'autres scripts sont dans [`examples/`](examples).
 
-## Build / test (cœur)
+## Fonctions
+
+- **Modélisation** : 20 primitives, profils 2D (congés, offset, booléens), lofts, balayages, lathe, filetages, engrenages, texte, enveloppe convexe, Bézier/NURBS.
+- **Opérations** : booléens francs ou lissés, `bevel` (chanfrein et congé), `shell`, `extrude`, `inset`, `deform`, `subsurf`, `mirror`, `array`, `radial`, `bisect`, `repair`, `remesh`.
+- **Script** : variables, macros `def`, listes en compréhension, unités, `assert`, contrôles de jeu et de collision. Un script en échec laisse la session intacte et indique la ligne et la cause.
+- **Rendu CPU** : lancer de rayons multithread. Aperçu sans bruit, ou path tracing avec `--samples` : verre, métaux, émission, éclairage `.hdr` avec `--env`, fond transparent, vues normées et planche 4 vues.
+- **Rendu GPU** : wgpu avec MSAA et ombres, même caméra et mêmes matériaux que le CPU ; fenêtre interactive (`view`) ou image (`gpu`).
+- **Export** : GLB (matériaux, groupes, normales), OBJ + MTL, STL, 3MF (couleurs), STEP, PLY, OFF, plan coté SVG.
+- **Import** avec `load("…")` : GLB, OBJ, STL, 3MF, PLY, OFF.
+- **Contrôle** : `lint` signale parois fines, chevauchements et pièces flottantes.
+
+## Construire et tester
+
+Prérequis : Blood 0.0.26, Clang 16+, SDL3 et wgpu-native.
 
 ```bash
-blood check
-blood lint
-blood test
-blood build --release
+./realtime/scripts/fetch_wgpu.sh
+mkdir -p desktop/vendor
+cp -R realtime/vendor/wgpu-macos-aarch64 desktop/vendor/   # exemple macOS arm64
+
+blood check && blood lint && blood test && blood build --release
 python3 scripts/test_exports.py ./sculta_blood
 ```
 
-## CLI
+`scripts/validate_step_ocp.py` relit les STEP avec OpenCascade (demande `cadquery-ocp`).
+
+## Agents : MCP
+
+```json
+{ "mcpServers": { "sculta": { "command": "/chemin/sculta_blood", "args": ["mcp", "--root", "/chemin/projet"] } } }
+```
+
+Outils : `eval`, `inspect`, `render` (renvoie l'image), `export`, `tx` (points de reprise). Les chemins hors de `--root` sont refusés ; les liens symboliques situés dans ce dossier sont suivis.
+
+## JavaScript : WASM
 
 ```bash
-./sculta_blood demo
-./sculta_blood eval "box(2,2,2) | cut(box(1,1,4))"
-./sculta_blood validate "box(2,2,2) | cut(box(1,1,4))"
-./sculta_blood obj "sphere(1, 12, 8)"
-./sculta_blood export "box(4,2,0.4)" out.obj
-./sculta_blood render "box(2,1,1) | rotatez(25) | rotatex(20)" out.ppm
-./sculta_blood scene
-./sculta_blood info
+bash scripts/build_wasm.sh && node scripts/test_wasm.mjs
 ```
 
-## Temps réel (SDL3 + wgpu-native)
-
-```bash
-# télécharger les libs wgpu-native (mac/linux/windows)
-./realtime/scripts/fetch_wgpu.sh
-mkdir -p desktop/vendor
-# Exemple macOS arm64
-cp -R realtime/vendor/wgpu-macos-aarch64 desktop/vendor/
-blood build --release
-./sculta_blood view "box(2,1,1) | rotatez(25)"
-# ou charger un maillage exporté par le core :
-./sculta_blood export "box(2,1,1) | rotatez(25)" /tmp/demo.obj
-./sculta_blood view /tmp/demo.obj
+```js
+import { loadSculta } from "./wasm/sculta.mjs";
+const sculta = await loadSculta(await fetch("sculta_blood.wasm"));
+const glb = sculta.exportMesh("a = box(1) | cut(cyl(0.2, 2))", "glb");
+const png = sculta.renderPng("a = box(1)", { width: 640, height: 480 });
 ```
 
-Sortie attendue :
-```text
-wgpu-native probe: ok
-wgpu surface: ok (GPU mesh pipeline, depth, input)
-```
-
-Contrôles : flèches gauche/droite (rotation), espace (stop auto-spin), ESC/quitter pour fermer.
+`load()` n'est pas disponible dans le module WASM.
 
 ## Architecture
 
-Le fichier `workspace.blood` regroupe les packages suivants.
+| Dossier | Rôle |
+|---|---|
+| `core/` | Bibliothèque en Blood pur : noyau (`solid`), géométrie, langage (`parse`, `eval`), rendu (`render`, `shading`), formats |
+| `desktop/` | CLI, serveur MCP, et FFI SDL3/wgpu (`shim.c`, `wgpu_shim.c`) |
+| `wasm/` | Entrée WASI et API JavaScript |
 
-- `core/` contient la géométrie, les booléens, les exports et le rendu logiciel en Blood pur.
-- `desktop/` contient le CLI, SDL3 et wgpu-native. Les sources FFI sont dans `desktop/shim.c` et `desktop/wgpu_shim.c`.
-- `wasm/` fournit une entrée WASI utilisant le même cœur.
-- La racine fournit un point d’entrée compatible avec le CLI historique.
+Les booléens créent chaque point d'intersection une seule fois et le partagent par index entre les triangles voisins : le résultat est fermé par construction. Les points plus proches que 10⁻⁸ de la taille du modèle sont confondus. Quand deux solides ne se touchent que par une arête ou un sommet, le second est décalé de quelques millionièmes pour obtenir un solide valide.
 
-Depuis la racine, `blood check`, `blood lint` et `blood test` couvrent le workspace. Construire le CLI avec `blood build --release`. Le script `scripts/build_wasm.sh` construit l’entrée WASI dans `dist/`.
+## Limites
 
-Pour le GPU, copier les bibliothèques téléchargées dans `desktop/vendor/`, par exemple sur macOS arm64 après `./realtime/scripts/fetch_wgpu.sh` avec `mkdir -p desktop/vendor && cp -R realtime/vendor/wgpu-macos-aarch64 desktop/vendor/`.
-
-## Géométrie et rendu
-
-Les opérations `cut`, `union` et `intersect` découpent les surfaces de solides fermés, y compris non convexes. Le résultat est soudé et ses arêtes orientées sont contrôlées. Les cas que le moteur ne peut pas fermer produisent une erreur. Le prédicat d’orientation utilise un filtre numérique et des expansions flottantes en cas de cancellation. Les intersections restent construites en `f64` avec des tolérances. Les coordonnées sont limitées à ±10⁹ et le découpage refuse les faces dépassant 65 536 fragments. `merge` concatène les maillages sans effectuer d’union volumique.
-
-`validate` contrôle la topologie, le volume orienté et les intersections de triangles non adjacents. Le contrôle géométrique utilise des tolérances et ignore les paires partageant un sommet. Le STEP exporte une représentation facettée avec une seule enveloppe fermée. Les cavités nécessitant plusieurs enveloppes sont refusées. Le 3MF utilise le mètre comme unité. Les tests Python vérifient les fichiers produits, notamment les références STEP, le ZIP 3MF et les bornes GLB.
-
-Le renderer GPU utilise GGX, la couleur, la rugosité et la métallicité par objet via `Scene.add_material`. Une passe de profondeur directionnelle produit une carte d’ombres filtrée sur 3 × 3 échantillons. `Scene.add_checker` ajoute une texture procédurale. Un éclairage ambiant du ciel et du sol approxime l’éclairage indirect. La commande `viewtex "box(2,1,1)" texture.bmp` charge une image BMP en projection triplanaire avec mipmaps. `gpu <expr|tea> [file.png]` capture une frame hors écran (wgpu/Metal) en PNG pour validation visuelle sans fenêtre.
-
-Le renderer logiciel (`render`/`tea`) utilise un rasterizer z-buffer, des normales lisses, GGX/PBR, une shadow map PCF bilinéaire, une texture bois procédurale et un tonemap ACES-like. Le rendu est produit au pixel près (pas de downscale SSAA) pour éviter le flou.
-
-Validation STEP indépendante (optionnelle) : `python3 scripts/validate_step_ocp.py ./sculta_blood` (requiert `cadquery-ocp`) lit les STEP exportés avec OpenCascade et vérifie solidité/volume/bornes. Le writer STEP reste faceted B-Rep (pas de surfaces analytiques).
+- Les surfaces sont facettées, y compris en STEP (pas de cylindre analytique).
+- Un congé dont le rayon dépasse les détails voisins est refusé. Sur `bevel(all)`, les coins sont l'intersection des congés d'arêtes, pas une sphère.
+- Les booléens lissés et `remesh` passent par une grille de voxels : les arêtes vives s'adoucissent.
+- Fenêtre `view` : macOS seulement. Sur GPU, le verre est une simple transparence.
+- Absents par rapport à Sculta : UV et textures image, `decimate`, `sheet`, `heightfield`, engrenages coniques et à vis, `pivot`, dialecte compact, import STEP/DXF/SVG, export USD/DAE/FBX.
 
 ## Licence
 
-À définir.
+[MIT](LICENSE).

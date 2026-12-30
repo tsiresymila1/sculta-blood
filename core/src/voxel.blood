@@ -1,0 +1,203 @@
+namespace sculta_core
+
+// Signed distance on a regular grid, used by smooth booleans and remeshing.
+struct Field {
+    n: [u64; 3]
+    origin: Vec3
+    h: f64
+    d: Vec<f64>
+}
+
+fn closest_distance(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> f64 {
+    let ab = b.sub(a)
+    let ac = c.sub(a)
+    let ap = p.sub(a)
+    let n = ab.cross(ac)
+    let nn = n.dot(n)
+    if nn > 0.0 {
+        let u = ab.cross(ap).dot(n)
+        let v = c.sub(b).cross(p.sub(b)).dot(n)
+        let w = a.sub(c).cross(p.sub(c)).dot(n)
+        if u >= 0.0 && v >= 0.0 && w >= 0.0 { return (ap.dot(n)).abs() / nn.sqrt() }
+    }
+    std.f64.min(segment_distance(p, a, b), std.f64.min(segment_distance(p, b, c), segment_distance(p, c, a)))
+}
+
+fn segment_distance(p: Vec3, a: Vec3, b: Vec3) -> f64 {
+    let d = b.sub(a)
+    let t = std.f64.clamp(p.sub(a).dot(d) / std.f64.max(d.dot(d), 1e-300), 0.0, 1.0)
+    p.dist(a.add(d.scale(t)))
+}
+
+// Exact near the surface (within `band`), signed `band` elsewhere.
+fn sample_mesh(m: Mesh, box: Aabb, h: f64, n: [u64; 3], band: f64) -> Field {
+    let f = Field { n: [n[0], n[1], n[2]], origin: box.min, h, d: Vec.filled<f64>(n[0] * n[1] * n[2], band) }
+    // Columns along z collect surface crossings for the sign.
+    let hits: Vec<Vec<f64>> = []
+    for _i in 0..n[0] * n[1] { hits.push([]) }
+    for t in m.tris {
+        let a = m.positions[t.a].sub(box.min)
+        let b = m.positions[t.b].sub(box.min)
+        let c = m.positions[t.c].sub(box.min)
+        let lo = Aabb { min: a, max: a }.include_point(b).include_point(c)
+        let (i0, i1) = (grid_low(lo.min.x - band, h), grid_high(lo.max.x + band, h, n[0]))
+        let (j0, j1) = (grid_low(lo.min.y - band, h), grid_high(lo.max.y + band, h, n[1]))
+        let (k0, k1) = (grid_low(lo.min.z - band, h), grid_high(lo.max.z + band, h, n[2]))
+        for j in j0..j1 {
+            for i in i0..i1 {
+                for k in k0..k1 {
+                    let id = (k * n[1] + j) * n[0] + i
+                    let d = closest_distance(v3(i.to_f64() * h, j.to_f64() * h, k.to_f64() * h), a, b, c)
+                    if d < f.d[id] { f.d[id] = d }
+                }
+                // A tiny shear keeps columns off edges and vertices.
+                let q = v2(i.to_f64() * h + h * 1.37e-5, j.to_f64() * h + h * 2.11e-5)
+                let u = orient2(v2(a.x, a.y), v2(b.x, b.y), q)
+                let v = orient2(v2(b.x, b.y), v2(c.x, c.y), q)
+                let w = orient2(v2(c.x, c.y), v2(a.x, a.y), q)
+                if (u > 0.0 && v > 0.0 && w > 0.0) || (u < 0.0 && v < 0.0 && w < 0.0) {
+                    hits[j * n[0] + i].push((v * a.z + w * b.z + u * c.z) / (u + v + w))
+                }
+            }
+        }
+    }
+    for j in 0..n[1] {
+        for i in 0..n[0] {
+            let col = hits[j * n[0] + i].view_of()
+            for k in 0..n[2] {
+                let above: u64 = 0
+                for z in col { if z > k.to_f64() * h { above = above + 1 } }
+                let id = (k * n[1] + j) * n[0] + i
+                if above % 2 == 1 { f.d[id] = -f.d[id] }
+            }
+        }
+    }
+    f
+}
+
+fn grid_low(x: f64, h: f64) -> u64 { std.f64.max((x / h).floor(), 0.0).to_u64() }
+fn grid_high(x: f64, h: f64, n: u64) -> u64 { std.num.min(std.f64.max((x / h).ceil(), 0.0).to_u64() + 1, n) }
+
+// Marching tetrahedra: always closed and manifold.
+fn polygonize(f: Field) -> Mesh {
+    let m = Mesh.empty()
+    let ids: Map<(u64, u64), u64> = Map.new()
+    let n = [f.n[0], f.n[1], f.n[2]]
+    let paths: Vec<[u64; 2]> = [[1, 3], [3, 2], [2, 6], [6, 4], [4, 5], [5, 1]]
+    for k in 0..n[2] - 1 {
+        for j in 0..n[1] - 1 {
+            for i in 0..n[0] - 1 {
+                let base = (k * n[1] + j) * n[0] + i
+                let neg: u64 = 0
+                for c in 0..8 { if f.d[corner(base, c, n[0], n[1])] < 0.0 { neg = neg + 1 } }
+                if neg == 0 || neg == 8 { continue }
+                for q in paths {
+                    let v = [base, corner(base, q[0], n[0], n[1]), corner(base, q[1], n[0], n[1]), corner(base, 7, n[0], n[1])]
+                    tetra(f, v[0], v[1], v[2], v[3], mut ids, mut m)
+                }
+            }
+        }
+    }
+    m
+}
+
+fn corner(base: u64, c: u64, nx: u64, ny: u64) -> u64 { base + c % 2 + (c / 2 % 2) * nx + (c / 4) * nx * ny }
+
+fn Field.point(f: Field, id: u64) -> Vec3 {
+    let nx = f.n[0]
+    let ny = f.n[1]
+    f.origin.add(v3((id % nx).to_f64(), (id / nx % ny).to_f64(), (id / nx / ny).to_f64()).scale(f.h))
+}
+
+fn cross_vertex(f: Field, a: u64, b: u64, mut ids: Map<(u64, u64), u64>, mut m: Mesh) -> u64 {
+    let k = edge_key(a, b)
+    if ids.lookup(k) is .Some(v) { return v }
+    let da = f.d[k.0]
+    let db = f.d[k.1]
+    // Stay off grid points so no triangle collapses.
+    let t = std.f64.clamp(da / (da - db), 0.02, 0.98)
+    let v = m.vertex(f.point(k.0).lerp(f.point(k.1), t))
+    ids.insert(k, v)
+    v
+}
+
+fn tetra(f: Field, a: u64, b: u64, c: u64, d: u64, mut ids: Map<(u64, u64), u64>, mut m: Mesh) {
+    let inside: Vec<u64> = []
+    let outside: Vec<u64> = []
+    for v in [a, b, c, d] { if f.d[v] < 0.0 { inside.push(v) } else { outside.push(v) } }
+    if inside.is_empty() || outside.is_empty() { return }
+    let away = f.point(outside[0]).sub(f.point(inside[0]))
+    let q: Vec<u64> = []
+    if inside.len() == 2 {
+        let around: Vec<(u64, u64)> = [(0, 0), (0, 1), (1, 1), (1, 0)]
+        for e in around { q.push(cross_vertex(f, inside[e.0], outside[e.1], mut ids, mut m)) }
+    } else if inside.len() == 1 {
+        for o in outside { q.push(cross_vertex(f, inside[0], o, mut ids, mut m)) }
+    } else {
+        for i in inside { q.push(cross_vertex(f, i, outside[0], mut ids, mut m)) }
+        away = f.point(outside[0]).sub(f.point(inside[0]).add(f.point(inside[1])).add(f.point(inside[2])).scale(1.0 / 3.0))
+    }
+    if inside.len() == 1 { away = f.point(outside[0]).add(f.point(outside[1])).add(f.point(outside[2])).scale(1.0 / 3.0).sub(f.point(inside[0])) }
+    if inside.len() == 2 { away = f.point(outside[0]).add(f.point(outside[1])).sub(f.point(inside[0])).sub(f.point(inside[1])) }
+    for i in 1..q.len() - 1 {
+        let n = m.positions[q[i]].sub(m.positions[q[0]]).cross(m.positions[q[i + 1]].sub(m.positions[q[0]]))
+        if n.dot(away) >= 0.0 { m.face(q[0], q[i], q[i + 1]) } else { m.face(q[0], q[i + 1], q[i]) }
+    }
+}
+
+fn grid_for(box: Aabb, h: f64) -> (Aabb, [u64; 3]) {
+    let pad = v3(1.0, 1.0, 1.0).scale(2.5 * h)
+    let b = Aabb { min: box.min.sub(pad), max: box.max.add(pad) }
+    let s = b.size()
+    (b, [(s.x / h).ceil().to_u64() + 1, (s.y / h).ceil().to_u64() + 1, (s.z / h).ceil().to_u64() + 1])
+}
+
+fn smooth_min(a: f64, b: f64, r: f64) -> f64 {
+    let k = std.f64.max(r - (a - b).abs(), 0.0) / r
+    std.f64.min(a, b) - k * k * r * 0.25
+}
+
+// Boolean blended over radius r. The result is resampled on a voxel grid, so
+// sharp edges elsewhere soften to about one voxel.
+pub fn smooth_boolean(a: Mesh, b: Mesh, op: BoolOp, r: f64, res: u64) -> Mesh fails { Bad } {
+    if r <= 0.0 { return boolean(a, b, op)? }
+    check_operand(a, "first solid")?
+    check_operand(b, "second solid")?
+    let whole = if op == .Union { a.bounds().join(b.bounds()) } else { a.bounds() }
+    let s = whole.size()
+    let h = std.f64.max(s.x, std.f64.max(s.y, s.z)) / res.to_f64()
+    let (box, n) = grid_for(Aabb { min: whole.min.sub(v3(r, r, r).scale(0.25)), max: whole.max.add(v3(r, r, r).scale(0.25)) }, h)
+    let band = r + 2.5 * h
+    let fa = sample_mesh(a, box, h, n, band)
+    let fb = sample_mesh(b, box, h, n, band)
+    for i in 0..fa.d.len() {
+        let x = fa.d[i]
+        let y = fb.d[i]
+        fa.d[i] = if op == .Union { smooth_min(x, y, r) } else if op == .Intersection { -smooth_min(-x, -y, r) } else { -smooth_min(-x, y, r) }
+    }
+    let out = polygonize(fa)
+    out.set_material(a.tris[0].mat)
+    out
+}
+
+pub fn remesh(m: Mesh, voxel: f64) -> Mesh fails { Bad } {
+    check_operand(m, "the solid")?
+    let h = if voxel > 0.0 { voxel } else { m.diag() / 28.0 }
+    let (box, n) = grid_for(m.bounds(), h)
+    if n[0] * n[1] * n[2] > 20000000 { fail Bad { msg: "voxel size ${h} is too small for this part" } }
+    let out = polygonize(sample_mesh(m, box, h, n, 2.5 * h))
+    out.set_material(m.tris[0].mat)
+    out
+}
+
+test "remesh and smooth union" {
+    let s = sphere_mesh(1.0, 16, 8)
+    let r = solid_or_empty(try remesh(s, 0.2))
+    assert is_closed_oriented(r) && (r.volume() - s.volume()).abs() < 0.2
+    let b = s.translate(v3(1.2, 0.0, 0.0))
+    let hard = solid_or_empty(try union_solid(s, b))
+    let soft = solid_or_empty(try smooth_boolean(s, b, .Union, 0.4, 18))
+    assert is_closed_oriented(soft) && soft.volume() > hard.volume()
+    let cut = solid_or_empty(try smooth_boolean(s, b, .Difference, 0.3, 18))
+    assert is_closed_oriented(cut) && cut.volume() < s.volume()
+}

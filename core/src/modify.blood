@@ -1,0 +1,610 @@
+namespace sculta_core
+
+// Face selector by outward direction: top, bottom, front, back, left, right,
+// sides, all.
+pub fn face_matches(sel: str, normal: Vec3) -> Option<bool> {
+    let n = normal.norm()
+    let lim: f64 = 0.7
+    if sel == "all" { return .Some(true) }
+    if sel == "top" { return .Some(n.z > lim) }
+    if sel == "bottom" { return .Some(n.z < -lim) }
+    if sel == "front" { return .Some(n.y < -lim) }
+    if sel == "back" { return .Some(n.y > lim) }
+    if sel == "left" { return .Some(n.x < -lim) }
+    if sel == "right" { return .Some(n.x > lim) }
+    if sel == "sides" { return .Some(n.z.abs() <= lim) }
+    .None
+}
+
+pub fn select_faces(m: Mesh, sel: str) -> Vec<u64> fails { Bad } {
+    let out: Vec<u64> = []
+    for i in 0..m.tris.len() {
+        let .Some(hit) = face_matches(sel, m.normal(m.tris[i])) else {
+            fail Bad { msg: "unknown face selector '${sel}' (top, bottom, front, back, left, right, sides, all)" }
+        }
+        if hit { out.push(i) }
+    }
+    if out.is_empty() { fail Bad { msg: "face selector '${sel}' matches nothing" } }
+    out
+}
+
+@derive(Copy)
+struct Edge {
+    a: u64
+    b: u64
+    // Unit normals of the faces left (holding a->b) and right of the edge.
+    n1: Vec3
+    n2: Vec3
+    // Angle between the normals, negative when concave, in degrees.
+    angle: f64
+}
+
+fn mesh_edges(m: Mesh) -> Vec<Edge> {
+    let out: Vec<Edge> = []
+    let .Some(he) = half_edges(m) else { return out }
+    for i in 0..m.tris.len() {
+        let t = m.tris[i]
+        for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] {
+            if e.0 > e.1 { continue }
+            let .Some(j) = he.lookup((e.1, e.0)) else { continue }
+            let n1 = m.normal(t).norm()
+            let n2 = m.normal(m.tris[j]).norm()
+            let d = m.positions[e.1].sub(m.positions[e.0]).norm()
+            let angle = std.f64.atan2(n1.cross(n2).dot(d), n1.dot(n2)) * 180.0 / std.f64.PI
+            out.push(Edge { a: e.0, b: e.1, n1, n2, angle })
+        }
+    }
+    out
+}
+
+fn edge_matches(m: Mesh, e: Edge, sel: str, box: Aabb) -> bool fails { Bad } {
+    let d = m.positions[e.b].sub(m.positions[e.a]).norm()
+    let limit: f64 = 30.0
+    if sel.starts_with("sharp:") {
+        let deg = std.num.parse_f64(sel[6..sel.len()].trim()) catch { std.Malformed { .. } => fail Bad { msg: "bad angle in edge selector '${sel}'" } }
+        return e.angle.abs() >= deg
+    }
+    if e.angle.abs() < limit { return false }
+    if sel == "sharp" || sel == "all" { return true }
+    if sel == "vertical" { return d.z.abs() > 0.99 }
+    if sel == "horizontal" { return d.z.abs() < 0.01 }
+    if sel == "seam" { return e.angle < 0.0 }
+    let tol = 1e-6 * box.size().len()
+    let za = m.positions[e.a].z
+    let zb = m.positions[e.b].z
+    let at_top = (za - box.max.z).abs() <= tol && (zb - box.max.z).abs() <= tol
+    let at_bottom = (za - box.min.z).abs() <= tol && (zb - box.min.z).abs() <= tol
+    if sel == "top_rim" { return at_top }
+    if sel == "bottom_rim" { return at_bottom }
+    if sel == "outer_rim" {
+        // The wall of an outer rim faces away from the middle of the part.
+        let wall = if e.n1.z.abs() < e.n2.z.abs() { e.n1 } else { e.n2 }
+        return (at_top || at_bottom) && wall.dot(m.positions[e.a].sub(box.center())) > 0.0
+    }
+    if sel.starts_with("on:") {
+        let f = sel[3..sel.len()].clone()
+        return selector(f, e.n1)? || selector(f, e.n2)?
+    }
+    if sel.starts_with("between:") {
+        let parts = sel[8..sel.len()].clone().split(",")
+        if parts.len() != 2 { fail Bad { msg: "between() takes two face selectors" } }
+        return (selector(parts[0], e.n1)? && selector(parts[1], e.n2)?) || (selector(parts[1], e.n1)? && selector(parts[0], e.n2)?)
+    }
+    fail Bad { msg: "unknown edge selector '${sel}' (vertical, horizontal, top_rim, bottom_rim, outer_rim, sharp, sharp:<deg>, seam, between(a, b), on(face), all)" }
+}
+
+fn selector(sel: str, n: Vec3) -> bool fails { Bad } {
+    let .Some(hit) = face_matches(sel, n) else { fail Bad { msg: "unknown face selector '${sel}'" } }
+    hit
+}
+
+// Smallest displacement that best moves a point by `want` along each normal:
+// pseudo-inverse of the normal equations through Jacobi rotations.
+fn solve_offsets(rows: Vec<(Vec3, f64)>) -> Vec3 {
+    let a: Vec<Vec3> = [Vec3.zero(), Vec3.zero(), Vec3.zero()]
+    let r = Vec3.zero()
+    for q in rows {
+        for i in 0..3 { a[i] = a[i].add(q.0.scale(q.0.at(i))) }
+        r = r.add(q.0.scale(q.1))
+    }
+    let e: Vec<Vec3> = [unit_axis(0), unit_axis(1), unit_axis(2)]
+    for _sweep in 0..12 {
+        for p in 0..2 {
+            for q in p + 1..3 {
+                let off = e[p].dot(apply3(a, e[q]))
+                if off.abs() < 1e-18 { continue }
+                let d = e[q].dot(apply3(a, e[q])) - e[p].dot(apply3(a, e[p]))
+                let t = 0.5 * std.f64.atan2(2.0 * off, d)
+                let u = e[p].scale(t.cos()).sub(e[q].scale(t.sin()))
+                let v = e[p].scale(t.sin()).add(e[q].scale(t.cos()))
+                e[p] = u
+                e[q] = v
+            }
+        }
+    }
+    let x = Vec3.zero()
+    for v in e {
+        let k = v.dot(apply3(a, v))
+        if k > 1e-5 { x = x.add(v.scale(v.dot(r) / k)) }
+    }
+    x
+}
+
+fn apply3(a: Vec<Vec3>, v: Vec3) -> Vec3 { a[0].scale(v.x).add(a[1].scale(v.y)).add(a[2].scale(v.z)) }
+
+// Move every face along its normal by d, keeping the topology.
+pub fn offset_mesh(m: Mesh, d: f64, open_top: bool) -> Mesh {
+    let rows: Vec<Vec<(Vec3, f64)>> = []
+    for _p in m.positions { rows.push([]) }
+    let box = m.bounds()
+    let tol = 1e-6 * box.size().len()
+    for t in m.tris {
+        let n = m.normal(t).norm()
+        let lid = open_top && n.z > 0.99 && (m.positions[t.a].z - box.max.z).abs() <= tol
+        let want = if lid { d.abs() * 0.5 } else { d }
+        for v in [t.a, t.b, t.c] {
+            let known = false
+            for q in rows[v] { if q.0.dot(n) > 0.999999 { known = true } }
+            if !known { rows[v].push((n, want)) }
+        }
+    }
+    let out = m.clone()
+    for v in 0..m.positions.len() { out.positions[v] = m.positions[v].add(solve_offsets(rows[v])) }
+    out
+}
+
+pub fn shell_solid(m: Mesh, t: f64, open_top: bool) -> Mesh fails { Bad } {
+    if t <= 0.0 { fail Bad { msg: "shell thickness must be positive" } }
+    let s = m.bounds().size()
+    let least = std.f64.min(s.x, std.f64.min(s.y, s.z))
+    if 2.0 * t >= least { fail Bad { msg: "shell thickness ${t} leaves no cavity in a part ${least} thick" } }
+    let inner = offset_mesh(simplify_flat(weld_mesh(m), 1e-8 * m.diag()), -t, open_top)
+    if inner.volume() <= 0.0 || has_self_intersections(inner) { fail Bad { msg: "shell thickness ${t} is too large for the details of this part" } }
+    difference_solid(m, inner)?
+}
+
+// One run of connected selected edges: vertices in order, plus the edges.
+struct Chain { verts: Vec<u64>, edges: Vec<Edge>, closed: bool }
+
+fn reverse_edge(e: Edge) -> Edge { Edge { a: e.b, b: e.a, n1: e.n2, n2: e.n1, angle: e.angle } }
+
+fn build_chains(m: Mesh, picked: Vec<Edge>) -> Vec<Chain> {
+    let at: Map<u64, Vec<u64>> = Map.new()
+    for i in 0..picked.len() {
+        for v in [picked[i].a, picked[i].b] {
+            let l: Vec<u64> = at.remove(v).unwrap_or([])
+            l.push(i)
+            at.insert(v, l)
+        }
+    }
+    let used = Vec.filled<bool>(picked.len(), false)
+    let out: Vec<Chain> = []
+    // Start at real ends first, so only closed loops remain for the second pass.
+    for pass in 0..2 {
+        for i in 0..picked.len() {
+            if used[i] { continue }
+            let e = picked[i]
+            if pass == 0 {
+                let from_a = follow(m, picked, at, reverse_edge(e), used).is_none()
+                let from_b = follow(m, picked, at, e, used).is_none()
+                if from_a { } else if from_b { e = reverse_edge(e) } else { continue }
+            }
+            used[i] = true
+            let c = Chain { verts: [e.a, e.b], edges: [e], closed: false }
+            let cur = e
+            while follow(m, picked, at, cur, used) is .Some(k) {
+                used[k] = true
+                let n = picked[k]
+                cur = if n.a == cur.b { n } else { reverse_edge(n) }
+                c.edges.push(cur)
+                c.verts.push(cur.b)
+            }
+            if c.edges.len() > 2 && cur.b == e.a && joins(cur, e) { c.closed = true; c.verts.truncate(c.verts.len() - 1) }
+            out.push(c)
+        }
+    }
+    out
+}
+
+// Edges continue when they share one supporting face and the same convexity.
+fn joins(e: Edge, f: Edge) -> bool {
+    (e.angle > 0.0) == (f.angle > 0.0) && ((e.n1.dot(f.n1) > 0.999 && e.n2.dot(f.n2) > -0.1) || (e.n2.dot(f.n2) > 0.999 && e.n1.dot(f.n1) > -0.1) || (e.n1.dot(f.n1) > 0.8 && e.n2.dot(f.n2) > 0.8))
+}
+
+// The next unused edge after e when exactly two selected edges meet there.
+fn follow(m: Mesh, picked: Vec<Edge>, at: Map<u64, Vec<u64>>, e: Edge, used: Vec<bool>) -> Option<u64> {
+    let .Some(l) = at.get_view(e.b) else { return .None }
+    if l.len() != 2 { return .None }
+    for k in l {
+        let f = if picked[k].a == e.b { picked[k] } else { reverse_edge(picked[k]) }
+        if f.b == e.a || used[k] { continue }
+        let turn = m.positions[e.b].sub(m.positions[e.a]).norm().dot(m.positions[f.b].sub(m.positions[f.a]).norm())
+        if joins(e, f) && turn > -0.8 { return .Some(k) }
+    }
+    .None
+}
+
+// Closed sliver between the edge and its chamfer or fillet. Convex edges are
+// cut with it, concave edges are filled with it.
+fn bevel_tool(m: Mesh, c: Chain, w: f64, segs: u64) -> Mesh {
+    let convex = c.edges[0].angle > 0.0
+    let s = if convex { 1.0 } else { -1.0 }
+    let rings: Vec<Vec<Vec3>> = []
+    let n = c.verts.len()
+    let ne = c.edges.len()
+    for i in 0..n {
+        let e = if i > 0 { c.edges[i - 1] } else if c.closed { c.edges[ne - 1] } else { c.edges[0] }
+        let f = if i < ne { c.edges[i] } else { c.edges[ne - 1] }
+        let v = m.positions[c.verts[i]]
+        let te = m.positions[e.b].sub(m.positions[e.a]).norm()
+        let tf = m.positions[f.b].sub(m.positions[f.a]).norm()
+        let t = te.add(tf).norm()
+        let we = w * deg_to_rad(e.angle.abs()).sin()
+        let wf = w * deg_to_rad(f.angle.abs()).sin()
+        let d1 = solve_offsets([(e.n1, 0.0), (f.n1, 0.0), (e.n2, -s * we), (f.n2, -s * wf)])
+        let d2 = solve_offsets([(e.n2, 0.0), (f.n2, 0.0), (e.n1, -s * we), (f.n1, -s * wf)])
+        let h = 0.05 * w * s
+        let dv = solve_offsets([(e.n1, h), (f.n1, h), (e.n2, h), (f.n2, h)])
+        // Cuts run past the end faces; fillings stop exactly on them.
+        let slide = Vec3.zero()
+        let end = Vec3.zero()
+        if !c.closed && (i == 0 || i == n - 1) {
+            // The face the edge runs into.
+            for q in m.tris {
+                if q.a == c.verts[i] || q.b == c.verts[i] || q.c == c.verts[i] {
+                    let k = m.normal(q).norm()
+                    if k.dot(e.n1) < 0.999 && k.dot(e.n2) < 0.999 && k.dot(t).abs() > end.dot(t).abs() { end = k }
+                }
+            }
+            if convex { slide = t.scale((if end.dot(t).abs() > 0.999 { 0.05 } else { 1.0 }) * w * (if i == 0 { -1.0 } else { 1.0 })) }
+        }
+        let ring: Vec<Vec3> = []
+        let p1 = v.add(d1).add(slide)
+        let p2 = v.add(d2).add(slide)
+        let pv = v.add(slide)
+        // Rational quadratic arc, tangent to both faces.
+        let k = deg_to_rad(e.angle.abs() * 0.5).cos()
+        for j in 0..=segs {
+            let u = j.to_f64() / segs.to_f64()
+            let b0 = (1.0 - u) * (1.0 - u)
+            let b1 = 2.0 * u * (1.0 - u) * k
+            let b2 = u * u
+            ring.push(p1.scale(b0).add(pv.scale(if segs == 1 { 0.0 } else { b1 })).add(p2.scale(b2)).scale(1.0 / (b0 + (if segs == 1 { 0.0 } else { b1 }) + b2)))
+        }
+        ring.push(p2.add(e.n2.add(f.n2).norm().scale(h)))
+        ring.push(v.add(dv).add(slide))
+        ring.push(p1.add(e.n1.add(f.n1).norm().scale(h)))
+        if !convex && end.dot(t).abs() > 0.2 {
+            for j in 0..ring.len() { ring[j] = ring[j].sub(t.scale(ring[j].sub(v).dot(end) / t.dot(end))) }
+        }
+        rings.push(ring)
+    }
+    let tool = skin(rings, c.closed)
+    if tool.volume() < 0.0 { tool.flip() }
+    tool
+}
+
+// Drop the shorter of the two end edges.
+fn drop_short_end(m: Mesh, c: Chain) -> Chain {
+    let n = c.edges.len()
+    let first = m.positions[c.edges[0].a].dist(m.positions[c.edges[0].b])
+    let last = m.positions[c.edges[n - 1].a].dist(m.positions[c.edges[n - 1].b])
+    let lo: u64 = if first <= last { 1 } else { 0 }
+    Chain { verts: c.verts.slice(lo, lo + n), edges: c.edges.slice(lo, lo + n - 1), closed: false }
+}
+
+pub fn bevel_solid(input: Mesh, sel: str, w: f64, segs: u64) -> Mesh fails { Bad } {
+    if w <= 0.0 { fail Bad { msg: "bevel width must be positive" } }
+    let m = simplify_flat(weld_mesh(input), 1e-8 * input.diag())
+    let box = m.bounds()
+    let picked: Vec<Edge> = []
+    for e in mesh_edges(m) { if edge_matches(m, e, sel, box)? { picked.push(e) } }
+    if picked.is_empty() { fail Bad { msg: "edge selector '${sel}' matches no sharp edge" } }
+    let out = m.clone()
+    for c in build_chains(m, picked) {
+        let tool = bevel_tool(m, c, w, segs)
+        // Short end pieces around a corner make the tool cross itself.
+        let part = c.clone()
+        while !c.closed && part.edges.len() > 1 && has_self_intersections(tool) {
+            part = drop_short_end(m, part)
+            tool = bevel_tool(m, part, w, segs)
+        }
+        let v = m.positions[c.verts[0]]
+        if !is_closed_oriented(tool) || tool.volume() <= 0.0 || has_self_intersections(tool) { fail Bad { msg: "bevel width ${w} is too large for the edge at ${short3(v)}" } }
+        out = boolean(out, tool, if c.edges[0].angle > 0.0 { .Difference } else { .Union }) catch { Bad { msg } => fail Bad { msg: "bevel at ${short3(v)}: ${msg}" } }
+    }
+    if out.tris.is_empty() { fail Bad { msg: "bevel width ${w} removes the whole part" } }
+    out
+}
+
+// Flat regions of the selected faces, as an outline in a local frame.
+fn face_regions(m: Mesh, picked: Vec<u64>) -> Vec<(Sketch, Affine)> {
+    let out: Vec<(Sketch, Affine)> = []
+    let done: Set<u64> = Set.new()
+    let tol = 1e-6 * m.diag()
+    for s in picked {
+        if done.contains(s) { continue }
+        let n = m.normal(m.tris[s]).norm()
+        let o = m.positions[m.tris[s].a]
+        let x = n.perp()
+        let y = n.cross(x)
+        // Lay the region flat at z = 0 facing down, the side footprint() reads.
+        let flat = Mesh { positions: [], tris: [] }
+        for p in m.positions { let q = p.sub(o); flat.positions.push(v3(q.dot(x), q.dot(y), 0.0)) }
+        for i in picked {
+            let t = m.tris[i]
+            if !done.contains(i) && m.normal(t).norm().dot(n) > 0.99999 && m.positions[t.a].sub(o).dot(n).abs() < tol {
+                let _ = done.insert(i)
+                flat.tris.push(Tri { a: t.a, b: t.c, c: t.b, mat: 0 })
+            }
+        }
+        out.push((footprint(flat), Affine { cx: x, cy: y, cz: n, t: o }))
+    }
+    out
+}
+
+// Push (d > 0) or cut (d < 0) the selected flat faces, shrunk by `inset`.
+pub fn extrude_faces(input: Mesh, sel: str, inset: f64, d: f64) -> Mesh fails { Bad } {
+    let m = weld_mesh(input)
+    if d == 0.0 { return m }
+    let out = m.clone()
+    for r in face_regions(m, select_faces(m, sel)?) {
+        let s = if inset != 0.0 { offset_sketch(r.0, -inset, false, 16)? } else { r.0.clone() }
+        if s.loops.is_empty() { fail Bad { msg: "inset ${inset} is wider than the face" } }
+        // Cuts start slightly outside so the opening is clean.
+        let lift = if d < 0.0 { -d * 0.05 } else { 0.0 }
+        let tool = extrude_mesh(s, lift, d)?.transform(r.1)
+        out = boolean(out, tool, if d > 0.0 { .Union } else { .Difference })?
+    }
+    out
+}
+
+pub fn bisect_solid(m: Mesh, normal: Vec3, offset: f64, clear_inner: bool) -> Mesh fails { Bad } {
+    let n = normal.norm()
+    if n.len() < 0.5 { fail Bad { msg: "bisect needs a non-zero normal" } }
+    let k = if clear_inner { n.neg() } else { n }
+    let size = 4.0 * (m.diag() + m.bounds().center().len() + offset.abs())
+    let x = k.perp()
+    let half = box_mesh(size, size, size).transform(Affine { cx: x, cy: k.cross(x), cz: k, t: n.scale(offset).add(k.scale(size / 2.0)) })
+    difference_solid(m, half)?
+}
+
+// Split triangles until edges are at most `limit` long along the axis.
+fn refine(m: Mesh, axis: u64, limit: f64) -> Mesh {
+    let out = m.clone()
+    for _i in 0..7 {
+        let longest: f64 = 0.0
+        for t in out.tris {
+            let a = out.positions[t.a].at(axis)
+            let b = out.positions[t.b].at(axis)
+            let c = out.positions[t.c].at(axis)
+            longest = std.f64.max(longest, std.f64.max((a - b).abs(), std.f64.max((b - c).abs(), (c - a).abs())))
+        }
+        if longest <= limit || out.tris.len() > 100000 { break }
+        out = split_midpoints(out)
+    }
+    out
+}
+
+pub fn deform_mesh(m: Mesh, mode: str, axis: u64, degrees: f64, factor: f64, subdivs: u64) -> Mesh fails { Bad } {
+    let b = m.bounds()
+    let lo = b.min.at(axis)
+    let len = b.size().at(axis)
+    if len <= 0.0 { fail Bad { msg: "the part is flat along the deform axis" } }
+    let out = refine(m, axis, 1.001 * len / subdivs.to_f64())
+    let dir = unit_axis(axis)
+    let side = unit_axis((axis + 1) % 3)
+    let c = b.center()
+    let rad = deg_to_rad(degrees)
+    for i in 0..out.positions.len() {
+        let p = out.positions[i]
+        let f = (p.at(axis) - lo) / len
+        let base = c.add(dir.scale(p.at(axis) - c.at(axis)))
+        let off = p.sub(base)
+        out.positions[i] = if mode == "twist" {
+            base.add(off.rotate(dir, rad * f))
+        } else if mode == "taper" {
+            base.add(off.scale(1.0 + (factor - 1.0) * f))
+        } else if mode == "bend" {
+            if rad.abs() < 1e-9 { p } else {
+                let r = len / rad
+                let a = rad * f
+                let s = off.dot(side)
+                let other = off.sub(side.scale(s))
+                let foot = c.add(dir.scale(lo - c.at(axis)))
+                foot.add(other).add(dir.scale((r - s) * a.sin())).add(side.scale(r - (r - s) * a.cos()))
+            }
+        } else { fail Bad { msg: "unknown deform '${mode}' (bend, twist, taper)" } }
+    }
+    out
+}
+
+// Loop subdivision. Creased mode keeps edges sharper than 30 degrees.
+pub fn subdivide(input: Mesh, levels: u64, crease: bool) -> Mesh {
+    let m = weld_mesh(input)
+    let sharp: Set<(u64, u64)> = Set.new()
+    if crease { for e in mesh_edges(m) { if e.angle.abs() >= 30.0 { let _ = sharp.insert(edge_key(e.a, e.b)) } } }
+    for _l in 0..levels {
+        let n = m.positions.len()
+        let sum = Vec.filled<Vec3>(n, Vec3.zero())
+        let deg = Vec.filled<u64>(n, 0)
+        let csum = Vec.filled<Vec3>(n, Vec3.zero())
+        let cdeg = Vec.filled<u64>(n, 0)
+        let opposite: Map<(u64, u64), Vec3> = Map.new()
+        for t in m.tris {
+            for q in [[t.a, t.b, t.c], [t.b, t.c, t.a], [t.c, t.a, t.b]] {
+                sum[q[0]] = sum[q[0]].add(m.positions[q[1]])
+                deg[q[0]] = deg[q[0]] + 1
+                let k = edge_key(q[0], q[1])
+                opposite.insert(k, opposite.lookup(k).unwrap_or(Vec3.zero()).add(m.positions[q[2]]))
+            }
+        }
+        for k in sharp.items_view() {
+            csum[k.0] = csum[k.0].add(m.positions[k.1])
+            csum[k.1] = csum[k.1].add(m.positions[k.0])
+            cdeg[k.0] = cdeg[k.0] + 1
+            cdeg[k.1] = cdeg[k.1] + 1
+        }
+        let out = Mesh.empty()
+        for v in 0..n {
+            let p = m.positions[v]
+            let k = deg[v].to_f64()
+            let q = if cdeg[v] > 2 || deg[v] == 0 { p } else if cdeg[v] == 2 { p.scale(0.75).add(csum[v].scale(0.125)) } else {
+                let w = 0.375 + 0.25 * (std.f64.TAU / k).cos()
+                let beta = (0.625 - w * w) / k
+                p.scale(1.0 - k * beta).add(sum[v].scale(beta))
+            }
+            let _ = out.vertex(q)
+        }
+        let mid: Map<(u64, u64), u64> = Map.new()
+        let next: Set<(u64, u64)> = Set.new()
+        for t in m.tris {
+            let q: Vec<u64> = []
+            for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] {
+                let k = edge_key(e.0, e.1)
+                let id = mid.lookup(k).unwrap_or(out.positions.len())
+                if id == out.positions.len() {
+                    let half = m.positions[k.0].lerp(m.positions[k.1], 0.5)
+                    let hard = sharp.contains(k)
+                    let p = if hard { half } else { half.scale(0.75).add(opposite.lookup(k).unwrap_or(half.scale(2.0)).scale(0.125)) }
+                    out.positions.push(p)
+                    mid.insert(k, id)
+                    if hard { let _ = next.insert(edge_key(k.0, id)); let _ = next.insert(edge_key(k.1, id)) }
+                }
+                q.push(id)
+            }
+            out.tris.push(Tri { a: t.a, b: q[0], c: q[2], mat: t.mat })
+            out.tris.push(Tri { a: q[0], b: t.b, c: q[1], mat: t.mat })
+            out.tris.push(Tri { a: q[2], b: q[1], c: t.c, mat: t.mat })
+            out.tris.push(Tri { a: q[0], b: q[1], c: q[2], mat: t.mat })
+        }
+        m = out
+        sharp = next
+    }
+    m
+}
+
+// Weld, orient consistently and close boundary loops.
+pub fn repair_mesh(input: Mesh, tol: f64, fill: bool) -> Mesh {
+    let m = weld_with(input, if tol > 0.0 { tol } else { 1e-6 * input.diag() })
+    // Flood orientation over edges shared by exactly two triangles.
+    let near: Map<(u64, u64), Vec<u64>> = Map.new()
+    for i in 0..m.tris.len() {
+        let t = m.tris[i]
+        for k in [edge_key(t.a, t.b), edge_key(t.b, t.c), edge_key(t.c, t.a)] {
+            let l: Vec<u64> = near.remove(k).unwrap_or([])
+            l.push(i)
+            near.insert(k, l)
+        }
+    }
+    let seen = Vec.filled<bool>(m.tris.len(), false)
+    for s in 0..m.tris.len() {
+        if seen[s] { continue }
+        seen[s] = true
+        let queue: Vec<u64> = [s]
+        let head: u64 = 0
+        while head < queue.len() {
+            let t = m.tris[queue[head]]
+            head = head + 1
+            for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] {
+                let .Some(l) = near.get_view(edge_key(e.0, e.1)) else { continue }
+                if l.len() != 2 { continue }
+                for j in l {
+                    if seen[j] { continue }
+                    seen[j] = true
+                    let u = m.tris[j]
+                    if (u.a == e.0 && u.b == e.1) || (u.b == e.0 && u.c == e.1) || (u.c == e.0 && u.a == e.1) {
+                        m.tris[j] = Tri { a: u.a, b: u.c, c: u.b, mat: u.mat }
+                    }
+                    queue.push(j)
+                }
+            }
+        }
+    }
+    if fill {
+        let edges: Set<(u64, u64)> = Set.new()
+        for t in m.tris { for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] { let _ = edges.insert(e) } }
+        let next: Map<u64, u64> = Map.new()
+        for e in edges.items_view() { if !edges.contains((e.1, e.0)) { next.insert(e.1, e.0) } }
+        for start in next.keys() {
+            let ring: Vec<u64> = []
+            let v = start
+            while next.remove(v) is .Some(w) { ring.push(v); v = w }
+            if ring.len() < 3 || v != start { continue }
+            let pts: Vec<Vec3> = []
+            for i in ring { pts.push(m.positions[i]) }
+            let n = Vec3.zero()
+            for i in 1..pts.len() - 1 { n = n.add(pts[i].sub(pts[0]).cross(pts[i + 1].sub(pts[0]))) }
+            let flat: Vec<Vec2> = []
+            for p in pts { flat.push(project2(p, n)) }
+            for t in triangulate([flat]) { m.face(ring[t[0]], ring[t[1]], ring[t[2]]) }
+        }
+    }
+    if m.volume() < 0.0 { m.flip() }
+    m
+}
+
+fn solid_or_empty(r: Result<Mesh, Bad>) -> Mesh { if r is .Ok(m) { m.clone() } else { Mesh.empty() } }
+
+test "bevel box edges" {
+    let b = box_mesh(2.0, 2.0, 2.0)
+    // A chamfer of width w removes w*w/2 per unit of edge.
+    let v = solid_or_empty(try bevel_solid(b, "vertical", 0.2, 1))
+    assert is_closed_oriented(v) && (v.volume() - (8.0 - 4.0 * 0.02 * 2.0)).abs() < 1e-6
+    let r = solid_or_empty(try bevel_solid(b, "vertical", 0.2, 12))
+    assert (r.volume() - (8.0 - 4.0 * 2.0 * 0.04 * (1.0 - std.f64.PI / 4.0))).abs() < 1e-3
+    let a = solid_or_empty(try bevel_solid(b, "all", 0.3, 6))
+    assert is_closed_oriented(a) && a.volume() < 7.8 && a.volume() > 7.2
+    let t = solid_or_empty(try bevel_solid(b, "top_rim", 0.2, 1))
+    assert is_closed_oriented(t) && t.volume() < 7.9 && t.volume() > 7.8
+}
+
+test "bevel round rims and holes" {
+    let c = solid_or_empty(try bevel_solid(cyl_mesh(1.0, 1.0, 48), "top_rim", 0.1, 4))
+    assert is_closed_oriented(c) && c.volume() < 3.14 && c.volume() > 3.08
+    let d = difference_solid(box_mesh(4.0, 4.0, 1.0), cyl_mesh(0.5, 2.0, 32)) catch { Bad { .. } => Mesh.empty() }
+    let e = solid_or_empty(try bevel_solid(d, "between:top,sides", 0.1, 1))
+    assert is_closed_oriented(e) && e.volume() < d.volume()
+}
+
+test "concave seams are filled" {
+    let l = union_solid(box_mesh(4.0, 4.0, 1.0), cyl_mesh(0.8, 3.0, 32)) catch { Bad { .. } => Mesh.empty() }
+    let f = solid_or_empty(try bevel_solid(l, "seam", 0.2, 4))
+    assert is_closed_oriented(f) && f.volume() > l.volume()
+    // A filled inner corner ends flush with the sides of the part.
+    let k = union_solid(box_mesh(4.0, 2.0, 1.0), box_mesh(1.0, 2.0, 3.0))?
+    let g = bevel_solid(k, "seam", 0.3, 4)?
+    assert (g.bounds().size().y - 2.0).abs() < 1e-9 && g.volume() > k.volume()
+}
+
+test "shell and face operations" {
+    let b = box_mesh(2.0, 2.0, 2.0)
+    let c = solid_or_empty(try shell_solid(b, 0.1, false))
+    assert (c.volume() - (8.0 - 1.8 * 1.8 * 1.8)).abs() < 1e-6
+    let o = solid_or_empty(try shell_solid(b, 0.1, true))
+    assert is_single_shell(o) && (o.volume() - (8.0 - 1.8 * 1.8 * 1.9)).abs() < 1e-6
+    let cup = solid_or_empty(try shell_solid(cyl_mesh(1.0, 2.0, 48), 0.1, true))
+    assert is_single_shell(cup)
+    let e = solid_or_empty(try extrude_faces(b, "top", 0.0, 1.0))
+    assert (e.volume() - 12.0).abs() < 1e-6
+    let i = solid_or_empty(try extrude_faces(b, "top", 0.5, -0.5))
+    assert (i.volume() - 7.5).abs() < 1e-3
+}
+
+test "deform, subdivide, bisect, repair" {
+    let b = box_mesh(1.0, 1.0, 4.0)
+    let t = solid_or_empty(try deform_mesh(b, "twist", 2, 90.0, 1.0, 16))
+    assert is_closed_oriented(t) && (t.volume() - 4.0).abs() < 0.2
+    let k = solid_or_empty(try deform_mesh(b, "bend", 2, 60.0, 1.0, 16))
+    assert is_closed_oriented(k) && (k.volume() - 4.0).abs() < 0.1
+    let s = subdivide(box_mesh(2.0, 2.0, 2.0), 3, false)
+    assert is_closed_oriented(s) && s.volume() < 8.0 && s.volume() > 2.0
+    let h = solid_or_empty(try bisect_solid(b, v3(0.0, 0.0, 1.0), 1.0, false))
+    assert (h.volume() - 3.0).abs() < 1e-6
+    let broken = b.clone()
+    broken.tris.truncate(10)
+    let t0 = broken.tris[3]
+    broken.tris[3] = Tri { a: t0.a, b: t0.c, c: t0.b, mat: 0 }
+    let fixed = repair_mesh(broken, 0.0, true)
+    assert is_closed_oriented(fixed) && (fixed.volume() - 4.0).abs() < 1e-6
+}

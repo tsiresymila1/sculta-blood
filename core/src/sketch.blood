@@ -1,0 +1,318 @@
+namespace sculta_core
+
+// Planar region: counter-clockwise outer loops and clockwise holes.
+pub struct Sketch { loops: Vec<Vec<Vec2>> }
+
+pub fn loop_area(p: Vec<Vec2>) -> f64 {
+    let s: f64 = 0.0
+    for i in 0..p.len() { s = s + p[i].cross(p[(i + 1) % p.len()]) }
+    s / 2.0
+}
+
+pub fn ccw(p: Vec<Vec2>) -> Vec<Vec2> { if loop_area(p) < 0.0 { reversed(p) } else { p.clone() } }
+
+fn reversed(p: Vec<Vec2>) -> Vec<Vec2> {
+    let out: Vec<Vec2> = []
+    for i in 0..p.len() { out.push(p[p.len() - 1 - i]) }
+    out
+}
+
+pub fn Sketch.area(s: Sketch) -> f64 {
+    let a: f64 = 0.0
+    for l in s.loops { a = a + loop_area(l) }
+    a
+}
+
+fn point_in_loop(p: Vec2, l: Vec<Vec2>) -> bool {
+    let inside = false
+    for i in 0..l.len() {
+        let a = l[i]
+        let b = l[(i + 1) % l.len()]
+        if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x { inside = !inside }
+    }
+    inside
+}
+
+// Triangulate loops (outer counter-clockwise, holes clockwise). Indices count
+// through the loops in order.
+pub fn triangulate(loops: Vec<Vec<Vec2>>) -> Vec<[u64; 3]> {
+    let pts: Vec<Vec2> = []
+    let base: Vec<u64> = []
+    for l in loops { base.push(pts.len()); for p in l { pts.push(p) } }
+    let out: Vec<[u64; 3]> = []
+    for o in 0..loops.len() {
+        if loop_area(loops[o]) <= 0.0 { continue }
+        let ring: Vec<u64> = []
+        for i in 0..loops[o].len() { ring.push(base[o] + i) }
+        let holes: Vec<u64> = []
+        for h in 0..loops.len() {
+            if loop_area(loops[h]) >= 0.0 || !point_in_loop(loops[h][0], loops[o]) { continue }
+            // The innermost outer loop owns the hole.
+            let owned = true
+            for q in 0..loops.len() {
+                if q != o && loop_area(loops[q]) > 0.0 && loop_area(loops[q]) < loop_area(loops[o]) && point_in_loop(loops[h][0], loops[q]) { owned = false }
+            }
+            if owned { holes.push(h) }
+        }
+        holes.sort_by({ (a: u64, b: u64) -> std.Ordering => order_f64(max_x(loops[b]), max_x(loops[a])) })
+        for h in holes { ring = bridge(pts, ring, base[h], loops[h].len()) }
+        clip_ears(pts, ring, mut out)
+    }
+    out
+}
+
+fn max_x(l: Vec<Vec2>) -> f64 {
+    let x: f64 = -1e300
+    for p in l { x = std.f64.max(x, p.x) }
+    x
+}
+
+// Join a hole to the ring through its rightmost vertex.
+fn bridge(p: Vec<Vec2>, ring: Vec<u64>, start: u64, n: u64) -> Vec<u64> {
+    let m = start
+    for i in start..start + n { if p[i].x > p[m].x { m = i } }
+    let best: u64 = 0
+    let best_d: f64 = 1e300
+    for i in 0..ring.len() {
+        let q = p[ring[i]]
+        let d = q.sub(p[m]).len()
+        if d >= best_d { continue }
+        let a = p[ring[(i + ring.len() - 1) % ring.len()]]
+        let b = p[ring[(i + 1) % ring.len()]]
+        let left = orient2(a, q, p[m]) > 0.0
+        let right = orient2(q, b, p[m]) > 0.0
+        let ok = if orient2(a, q, b) >= 0.0 { left && right } else { left || right }
+        if !ok { continue }
+        let clear = true
+        for k in 0..ring.len() { if crosses(p[m], q, p[ring[k]], p[ring[(k + 1) % ring.len()]]) { clear = false; break } }
+        if clear { best = i; best_d = d }
+    }
+    let out: Vec<u64> = []
+    for i in 0..=best { out.push(ring[i]) }
+    for i in 0..=n { out.push(start + (m - start + i) % n) }
+    for i in best..ring.len() { out.push(ring[i]) }
+    out
+}
+
+fn clip_ears(p: Vec<Vec2>, input: Vec<u64>, mut out: Vec<[u64; 3]>) {
+    let ring = input.clone()
+    let i: u64 = 0
+    let misses: u64 = 0
+    while ring.len() > 3 {
+        let n = ring.len()
+        let a = ring[(i + n - 1) % n]
+        let b = ring[i % n]
+        let c = ring[(i + 1) % n]
+        let area = orient2(p[a], p[b], p[c])
+        // After a full round without an ear, accept a flat one, then any.
+        let ok = if misses > 2 * n { true } else if misses > n { area >= 0.0 && !blocked(p, ring, a, b, c) } else { area > 1e-14 * p[c].sub(p[a]).dot(p[c].sub(p[a])) && !blocked(p, ring, a, b, c) }
+        if ok {
+            out.push([a, b, c])
+            let at = i % n
+            for k in at + 1..n { ring[k - 1] = ring[k] }
+            ring.truncate(n - 1)
+            // Skip ahead: avoids fans of thin triangles.
+            i = i % ring.len()
+            misses = 0
+        } else {
+            i = (i + 1) % n
+            misses = misses + 1
+        }
+    }
+    if ring.len() == 3 { out.push([ring[0], ring[1], ring[2]]) }
+}
+
+fn same2(a: Vec2, b: Vec2) -> bool { a.x == b.x && a.y == b.y }
+
+fn blocked(p: Vec<Vec2>, ring: Vec<u64>, a: u64, b: u64, c: u64) -> bool {
+    for v in ring {
+        if v == a || v == b || v == c { continue }
+        let q = p[v]
+        if same2(q, p[a]) || same2(q, p[b]) || same2(q, p[c]) { continue }
+        if orient2(p[a], p[b], q) >= 0.0 && orient2(p[b], p[c], q) >= 0.0 && orient2(p[c], p[a], q) >= 0.0 { return true }
+    }
+    false
+}
+
+pub fn extrude_mesh(s: Sketch, z0: f64, z1: f64) -> Mesh fails { Bad } {
+    let lo = std.f64.min(z0, z1)
+    let hi = std.f64.max(z0, z1)
+    if hi - lo <= 0.0 { fail Bad { msg: "extrusion height is zero" } }
+    if s.area() <= 0.0 { fail Bad { msg: "the profile has no area" } }
+    let m = Mesh.empty()
+    let n: u64 = 0
+    for l in s.loops { for p in l { let _ = m.vertex(v3(p.x, p.y, lo)) }; n = n + l.len() }
+    for l in s.loops { for p in l { let _ = m.vertex(v3(p.x, p.y, hi)) } }
+    for t in triangulate(s.loops) {
+        m.face(t[2], t[1], t[0])
+        m.face(t[0] + n, t[1] + n, t[2] + n)
+    }
+    let base: u64 = 0
+    for l in s.loops {
+        for i in 0..l.len() {
+            let e = (i + 1) % l.len()
+            m.quad(base + i, base + e, base + e + n, base + i + n)
+        }
+        base = base + l.len()
+    }
+    let why = manifold_error(m)
+    if !why.is_empty() { fail Bad { msg: "the profile crosses or touches itself (${why})" } }
+    m
+}
+
+// Outline of the horizontal faces at the bottom of an extrusion.
+fn footprint(m: Mesh) -> Sketch {
+    if m.tris.is_empty() { return Sketch { loops: [] } }
+    let z = m.bounds().min.z
+    let next: Map<u64, u64> = Map.new()
+    let edges: Set<(u64, u64)> = Set.new()
+    for t in m.tris {
+        if (m.positions[t.a].z - z).abs() < 1e-3 && (m.positions[t.b].z - z).abs() < 1e-3 && (m.positions[t.c].z - z).abs() < 1e-3 {
+            for e in [(t.b, t.a), (t.c, t.b), (t.a, t.c)] { let _ = edges.insert(e) }
+        }
+    }
+    for e in edges.items_view() { if !edges.contains((e.1, e.0)) { next.insert(e.0, e.1) } }
+    let loops: Vec<Vec<Vec2>> = []
+    let done: Set<u64> = Set.new()
+    for start in next.keys_view() {
+        if done.contains(start) { continue }
+        let l: Vec<Vec2> = []
+        let v = start
+        while !done.contains(v) {
+            let _ = done.insert(v)
+            l.push(v2(m.positions[v].x, m.positions[v].y))
+            v = next.lookup(v).unwrap_or(start)
+        }
+        if l.len() >= 3 { loops.push(l) }
+    }
+    Sketch { loops }
+}
+
+// 2D booleans reuse the solid kernel on unit-thick slabs.
+pub fn sketch_boolean(a: Sketch, b: Sketch, op: BoolOp) -> Sketch fails { Bad } {
+    if a.loops.is_empty() { return if op == .Union { b.clone() } else { Sketch { loops: [] } } }
+    if b.loops.is_empty() { return if op == .Intersection { Sketch { loops: [] } } else { a.clone() } }
+    let grow = if op == .Difference { 0.5 } else { 0.0 }
+    footprint(boolean(extrude_mesh(a, 0.0, 1.0)?, extrude_mesh(b, 0.0 - grow, 1.0 + grow)?, op)?)
+}
+
+pub fn Sketch.translate(s: Sketch, d: Vec2) -> Sketch {
+    let out = s.clone()
+    for i in 0..s.loops.len() { for k in 0..s.loops[i].len() { out.loops[i][k] = s.loops[i][k].add(d) } }
+    out
+}
+
+pub fn rect_loop(w: f64, h: f64) -> Vec<Vec2> {
+    [v2(-w / 2.0, -h / 2.0), v2(w / 2.0, -h / 2.0), v2(w / 2.0, h / 2.0), v2(-w / 2.0, h / 2.0)]
+}
+
+pub fn slot_loop(length: f64, width: f64, segs: u64) -> Vec<Vec2> {
+    let r = width / 2.0
+    let c = std.f64.max(length / 2.0 - r, 0.0)
+    let n = std.num.max(segs / 2, 4)
+    let out = arc_points(v2(c, 0.0), r, -std.f64.HALF_PI, std.f64.HALF_PI, n, true)
+    for p in arc_points(v2(-c, 0.0), r, std.f64.HALF_PI, 3.0 * std.f64.HALF_PI, n, true) { out.push(p) }
+    out
+}
+
+// Round (segs > 1) or cut (segs == 1) every corner of each loop.
+pub fn round_corners(s: Sketch, r: f64, segs: u64) -> Sketch {
+    let loops: Vec<Vec<Vec2>> = []
+    for l in s.loops {
+        let n = l.len()
+        let out: Vec<Vec2> = []
+        for i in 0..n {
+            let p = l[i]
+            let a = l[(i + n - 1) % n].sub(p)
+            let b = l[(i + 1) % n].sub(p)
+            let u = a.norm()
+            let v = b.norm()
+            let half = std.f64.clamp(u.dot(v), -1.0, 1.0).acos() / 2.0
+            // Nearly straight corners belong to curves: leave them alone.
+            if half > std.f64.HALF_PI - 0.2 { out.push(p); continue }
+            let want = if segs == 1 { r } else { r / half.tan() }
+            let d = std.f64.min(want, 0.499 * std.f64.min(a.len(), b.len()))
+            let p0 = p.add(u.scale(d))
+            let p1 = p.add(v.scale(d))
+            if segs == 1 { out.push(p0); out.push(p1); continue }
+            let rr = d * half.tan()
+            let c = p.add(u.add(v).norm().scale((d * d + rr * rr).sqrt()))
+            let a0 = std.f64.atan2(p0.y - c.y, p0.x - c.x)
+            let da = std.f64.atan2(p0.sub(c).cross(p1.sub(c)), p0.sub(c).dot(p1.sub(c)))
+            for q in arc_points(c, rr, a0, a0 + da, segs, true) { out.push(q) }
+        }
+        loops.push(out)
+    }
+    Sketch { loops }
+}
+
+// Move every edge outward by d. Growing unions the outline with a band around
+// it, and shrinking subtracts the band, so narrow parts merge or vanish.
+pub fn offset_sketch(s: Sketch, d: f64, round: bool, segs: u64) -> Sketch fails { Bad } {
+    if d == 0.0 { return s.clone() }
+    let out = s.clone()
+    let op = if d > 0.0 { BoolOp.Union } else { BoolOp.Difference }
+    for l in s.loops {
+        for i in 0..l.len() {
+            let a = l[i]
+            let b = l[(i + 1) % l.len()]
+            let c = l[(i + 2) % l.len()]
+            out = sketch_boolean(out, Sketch { loops: [edge_band(a, b, c, d, round, segs)] }, op)?
+        }
+    }
+    out
+}
+
+// Band beside edge a-b, including the corner at b.
+fn edge_band(a: Vec2, b: Vec2, c: Vec2, d: f64, round: bool, segs: u64) -> Vec<Vec2> {
+    let u = b.sub(a).norm()
+    let v = c.sub(b).norm()
+    let n = v2(u.y, -u.x)
+    let k = v2(v.y, -v.x)
+    let back = n.scale(-0.05 * d)
+    let out: Vec<Vec2> = [a.add(back), a.add(n.scale(d)), b.add(n.scale(d))]
+    let turn = u.cross(v) * std.f64.signum(d)
+    if turn > 1e-9 {
+        if round {
+            let a0 = std.f64.atan2(n.y * d, n.x * d)
+            let da = std.f64.atan2(n.cross(k), n.dot(k))
+            let steps = std.num.max((segs.to_f64() * da.abs() / std.f64.TAU).ceil().to_u64(), 2)
+            for q in arc_points(b, d.abs(), a0, a0 + da, steps, true) { out.push(q) }
+        } else if n.dot(k) > -0.9 {
+            out.push(b.add(n.add(k).scale(d / (1.0 + n.dot(k)))))
+            out.push(b.add(k.scale(d)))
+        }
+    }
+    out.push(b.add(back))
+    let clean: Vec<Vec2> = []
+    for p in out { if clean.is_empty() || p.sub(clean[clean.len() - 1]).len() > 1e-9 { clean.push(p) } }
+    ccw(clean)
+}
+
+fn sq(w: f64) -> Sketch { Sketch { loops: [rect_loop(w, w)] } }
+
+test "triangulation covers a region with holes" {
+    let s = Sketch { loops: [rect_loop(10.0, 10.0)] }
+    for c in [v2(-3.0, 0.0), v2(3.0, 0.0), v2(0.0, 3.0), v2(0.0, -3.0), v2(0.0, 0.0)] {
+        s.loops.push(reversed(Sketch { loops: [circle_points(1.0, 24)] }.translate(c).loops[0]))
+    }
+    let m = extrude_mesh(s, 0.0, 2.0) catch { Bad { .. } => Mesh.empty() }
+    assert is_closed_oriented(m)
+    assert (m.volume() - 2.0 * s.area()).abs() < 1e-9
+}
+
+test "2d booleans" {
+    let u = sketch_boolean(sq(2.0), sq(2.0).translate(v2(1.0, 1.0)), .Union) catch { Bad { .. } => sq(0.0) }
+    assert (u.area() - 7.0).abs() < 1e-6
+    let d = sketch_boolean(sq(4.0), sq(2.0), .Difference) catch { Bad { .. } => sq(0.0) }
+    assert (d.area() - 12.0).abs() < 1e-6 && d.loops.len() == 2
+}
+
+test "offset and rounding" {
+    let g = offset_sketch(sq(2.0), 0.5, false, 16) catch { Bad { .. } => sq(0.0) }
+    assert (g.area() - 9.0).abs() < 1e-3
+    let s = offset_sketch(sq(2.0), -0.5, false, 16) catch { Bad { .. } => sq(0.0) }
+    assert (s.area() - 1.0).abs() < 1e-3
+    let f = round_corners(sq(2.0), 0.5, 16)
+    assert (f.area() - (4.0 - 0.25 * (4.0 - std.f64.PI))).abs() < 0.01
+}

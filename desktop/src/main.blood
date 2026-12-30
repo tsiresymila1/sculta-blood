@@ -1,416 +1,185 @@
 namespace sculta_desktop
 
-pub fn greet() -> str {
-    "sculta-blood - parametric 3D engine (Blood)\n\nCommands:\n  demo                         Run demo\n  eval <expr>                  Evaluate expression (summary)\n  inspect <expr>               Inspect bounds/size/counts\n  validate <expr>              Check closed oriented solid\n  obj <expr>                   Export OBJ to stdout\n  stl <expr>                   Export STL to stdout\n  export <expr> <file>         Export (obj/stl/glb/3mf/step)\n  render <expr> [file.png]     Render image (PNG or PPM)\n  render4 <expr> [file.png]    Render 4-view PNG (front/side/top/persp)\n  gpu <expr|tea> [file.png]    Offscreen GPU capture (wgpu, PNG)
-  view <expr|file.obj>         Realtime GPU view (SDL3+wgpu)\n  viewtex <expr> <file.bmp>    GPU view with a BMP texture\n  scene                        Scene demo\n  info                         Engine info\n  setup                        Download wgpu-native libs\n  tea [file.png]               Render realistic tea cup scene
-  mcp                          MCP server (stdio)
-  help                         Show help\n\nExpr: box(w,h,d) | cyl(r,h[,segs]) | sphere(r[,segs,rings]) | move(x,y,z) | scale(s) | rotatex/y/z(deg) | merge(<expr>) | cut(<expr>)\n"
+const HELP: str = "sculta-blood - parametric solid modeling and rendering
+
+Usage: sculta_blood <command> <input> [output] [options]
+Input: a script file (.sculta), a mesh (glb, obj, stl, 3mf, ply, off), - for stdin,
+       or a script given as text: \"box(2,1,1) | cut(cyl(0.3,2))\"
+
+  inspect <input>            Check parts: closed, volume, size
+  lint <input>               Find thin walls, overlaps, floating parts
+  export <input> <file>      Write glb, obj, stl, 3mf, step, ply, off or svg (alias: convert)
+  render <input> <file.png>  CPU render: fast preview, or path tracing with --samples
+  gpu <input> <file.png>     One GPU frame, without a window
+  view <input>               Interactive GPU window (drag, arrows, wheel, space, esc)
+  draw <input> <file.svg>    Dimensioned blueprint
+  spec                       Script language reference
+  mcp [--root DIR]           MCP server on stdio
+
+Options
+  --scene            Use every part instead of the last one
+  --part NAME        Use one part
+  --size WxH         Image size (default 960x720)
+  --samples N        Paths per pixel for render (64 to 1000)
+  --view NAME        camera, iso, front, back, left, right, top, bottom, quad
+  --env FILE.hdr     Light the render with a Radiance environment map
+  --exposure X       Brightness multiplier
+  --transparent      Transparent background, no floor
+  --no-ground        Hide the floor
+  --texture F.bmp    Texture for view
+  --frames N         Close view after N frames
+"
+
+struct Options {
+    words: Vec<str>
+    scene: bool
+    part: str
+    render: sculta_core.RenderOptions
+    env: str
+    texture: str
+    root: str
+    frames: u64
 }
 
-pub fn demo_expr() -> str {
-    "box(4, 2, 0.4) | move(0, 0, 0)"
+fn bad(msg: str) -> sculta_core.Bad { sculta_core.Bad { msg: msg.clone() } }
+
+fn parse_options(args: Vec<str>) -> Options fails { sculta_core.Bad } {
+    let o = Options { words: [], scene: false, part: "", render: sculta_core.RenderOptions {}, env: "", texture: "", root: ".", frames: 0 }
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i = i + 1
+        if !a.starts_with("--") { o.words.push(a); continue }
+        if a == "--scene" { o.scene = true; continue }
+        if a == "--transparent" { o.render.transparent = true; o.render.ground = false; continue }
+        if a == "--no-ground" { o.render.ground = false; continue }
+        if i >= args.len() { fail bad("unknown option or missing value: ${a}") }
+        let v = args[i].clone()
+        i = i + 1
+        if a == "--part" { o.part = v } else if a == "--view" { o.render.view = v } else if a == "--env" { o.env = v } else if a == "--texture" { o.texture = v } else if a == "--root" { o.root = v } else if a == "--samples" { o.render.samples = count(v, a)? } else if a == "--frames" { o.frames = count(v, a)? } else if a == "--exposure" {
+            o.render.exposure = std.num.parse_f64(v) catch { _ => fail bad("--exposure needs a number") }
+        } else if a == "--size" {
+            let p = v.split("x")
+            if p.len() != 2 { fail bad("--size looks like 1280x720") }
+            o.render.width = count(p[0], a)?
+            o.render.height = count(p[1], a)?
+        } else { fail bad("unknown option ${a}") }
+    }
+    o
 }
 
-pub fn demo_ray_point() -> sculta_core.math.Vec3 {
-    let r = sculta_core.math.Ray.new(sculta_core.math.Vec3.zero(), sculta_core.math.Vec3.new(1.0, 0.0, 0.0))
-    r.at(2.0)
+fn count(s: str, name: str) -> u64 fails { sculta_core.Bad } {
+    let n = std.num.parse_u64(s) catch { _ => fail bad("${name} needs a whole number, got '${s}'") }
+    if n > 100000 { fail bad("${name} is too large") }
+    n
 }
 
-pub fn eval_summary(expr: str) -> str fails { std.Malformed } {
-    let m = sculta_core.pipe.eval(expr)?
-    let b = m.bounds()
-    let out = ""
-    out.push("expr: ")
-    out.push(expr)
-    out.push("\nvertices: ")
-    std.text.push_u64(mut out, m.vertex_count())
-    out.push("\ntriangles: ")
-    std.text.push_u64(mut out, m.triangle_count())
-    out.push("\nbounds.min: ")
-    out.push(sculta_core.export.fmt_f64(b.min.x))
-    out.push(", ")
-    out.push(sculta_core.export.fmt_f64(b.min.y))
-    out.push(", ")
-    out.push(sculta_core.export.fmt_f64(b.min.z))
-    out.push("\nbounds.max: ")
-    out.push(sculta_core.export.fmt_f64(b.max.x))
-    out.push(", ")
-    out.push(sculta_core.export.fmt_f64(b.max.y))
-    out.push(", ")
-    out.push(sculta_core.export.fmt_f64(b.max.z))
-    out.push("\n")
-    out
+fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { sculta_core.Bad } {
+    std.sys.Fs.read(path) catch { _ => fail bad("cannot read '${path}'") }
 }
 
-pub fn eval_to_obj(expr: str) -> str fails { std.Malformed } {
-    let m = sculta_core.pipe.eval(expr)?
-    sculta_core.export.mesh_to_obj(m)
+fn write_file(path: str, data: Vec<u8>) needs { std.sys.Fs } fails { sculta_core.Bad } {
+    std.sys.Fs.write(path, data) catch { _ => fail bad("cannot write '${path}'") }
 }
 
-pub fn eval_to_stl(name: str, expr: str) -> str fails { std.Malformed } {
-    let m = sculta_core.pipe.eval(expr)?
-    sculta_core.export.mesh_to_stl_ascii(name, m)
+// Evaluate the input argument: script file, mesh file, stdin or inline text.
+fn open_input(arg: str) -> sculta_core.Session needs { std.sys.Fs, std.sys.Stdio } fails { sculta_core.Bad } {
+    let s = sculta_core.Session.new()
+    let e = sculta_core.extension(arg)
+    let is_mesh = sculta_core.IMPORT_FORMATS.split(", ").contains(e) && !arg.contains("(")
+    let dir = ""
+    let src = if is_mesh { "part = load(\"${arg}\")" } else if arg == "-" {
+        let b = std.sys.Stdio.read_all_bytes(16777216) catch { _ => fail bad("cannot read the script from stdin") }
+        b.to_str() catch { _ => fail bad("the script is not UTF-8 text") }
+    } else if e == "sculta" {
+        // A bare file name has no parent folder.
+        dir = std.path.parent(arg) ?? ""
+        std.text.from_utf8(read_file(arg)?) catch { _ => fail bad("'${arg}' is not UTF-8 text") }
+    } else { arg.clone() }
+    for f in sculta_core.script_files(src)? {
+        s.files.insert(f.clone(), read_file(if dir.is_empty() || f.starts_with("/") { f.clone() } else { std.path.join(dir, f) })?)
+    }
+    s.run(src)?
+    s
 }
 
-pub fn eval_to_ppm(expr: str, width: u64, height: u64) -> str fails { std.Malformed } {
-    let m = sculta_core.pipe.eval(expr)?
-    sculta_core.render.render_ppm(m, width, height, sculta_core.render.Camera.default())
+// Every part, one named part, or the part assigned last.
+pub fn pick(s: sculta_core.Session, part: str, all: bool) -> sculta_core.Scene fails { sculta_core.Bad } {
+    let whole = s.scene()
+    if !part.is_empty() {
+        let .Some(it) = s.part(part) else { fail bad("no part named '${part}'") }
+        whole.items = [it]
+        return whole
+    }
+    if whole.items.is_empty() { fail bad("the script defines no part") }
+    if all { whole } else { s.target() }
 }
 
-pub fn eval_to_png(expr: str, width: u64, height: u64) -> Vec<u8> fails { std.Malformed } {
-    let m = sculta_core.pipe.eval(expr)?
-    let rgba = sculta_core.render.render_rgba(m, width, height, sculta_core.render.Camera.default())
-    sculta_core.png.encode_rgba(width, height, rgba)
+fn run_command(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks, sculta_desktop.gpu.Sdl } fails { std.sys.IoError, sculta_core.Bad } {
+    let cmd = if args.is_empty() { "help" } else { args[0].clone() }
+    if cmd == "help" || cmd == "--help" || cmd == "-h" { std.sys.Stdio.write_out(HELP)?; return }
+    if cmd == "--version" { std.sys.Stdio.write_out("sculta-blood 0.2.0\n")?; return }
+    if cmd == "spec" { std.sys.Stdio.write_out(sculta_core.language_help())?; return }
+    let o = parse_options(args.slice(1, args.len()))?
+    if cmd == "mcp" { sculta_desktop.mcp.serve(o.root)?; return }
+    // eval and validate are earlier names of inspect.
+    let known: Vec<str> = ["inspect", "eval", "validate", "lint", "export", "convert", "render", "gpu", "view", "draw"]
+    if !known.contains(cmd) { fail bad("unknown command '${cmd}'; run 'sculta_blood help'") }
+    if o.words.is_empty() { fail bad("${cmd} needs an input") }
+    let s = open_input(o.words[0])?
+    for n in s.notes { std.sys.Stdio.write_out("${n}\n")? }
+    if cmd == "inspect" || cmd == "eval" || cmd == "validate" {
+        let scene = if o.part.is_empty() { s.scene() } else { pick(s, o.part, false)? }
+        std.sys.Stdio.write_out(sculta_core.inspect_scene(scene))?
+        for it in scene.items { let _ = sculta_core.prepare_solid(it)? }
+        return
+    }
+    if cmd == "lint" {
+        let l = sculta_core.lint_scene(s.scene())
+        for x in l { std.sys.Stdio.write_out("${x}\n")? }
+        if !l.is_empty() { fail bad("${l.len()} findings") }
+        std.sys.Stdio.write_out("no findings\n")?
+        return
+    }
+    let scene = pick(s, o.part, o.scene)?
+    let hidden = s.scene().items.len() - scene.items.len()
+    if hidden > 0 && o.part.is_empty() { std.sys.Stdio.eprintln("note: using part '${scene.items[0].name}'; add --scene to include ${hidden} more") }
+    if cmd == "view" {
+        sculta_desktop.gpu.view(scene, o.texture, o.render.view, o.render.ground, o.frames)?
+        return
+    }
+    if o.words.len() < 2 { fail bad("${cmd} needs an output file") }
+    let path = o.words[1].clone()
+    let ext = sculta_core.extension(path)
+    if cmd == "render" || cmd == "gpu" {
+        if ext != "png" { fail bad("images are written as .png") }
+        let r = o.render.clone()
+        if !o.env.is_empty() { r.env = sculta_core.parse_hdr(read_file(o.env)?)? }
+        write_file(path, if cmd == "gpu" { sculta_core.encode_png(r.width, r.height, sculta_desktop.gpu.capture(scene, r)?) } else { sculta_core.render_png(scene, r)? })?
+    } else if cmd == "draw" {
+        write_file(path, sculta_core.export_scene(scene, "svg")?)?
+    } else if ext == "obj" {
+        // Colors live in a material file next to the model.
+        let mtl = "${path[0..path.len() - 4]}.mtl"
+        let name = mtl.split("/")
+        write_file(path, std.bytes.of_str(sculta_core.export_obj(scene, name[name.len() - 1])))?
+        write_file(mtl, std.bytes.of_str(sculta_core.export_mtl(scene)))?
+    } else {
+        write_file(path, sculta_core.export_scene(scene, ext)?)?
+    }
+    std.sys.Stdio.write_out("wrote ${path}\n")?
 }
 
-pub fn eval_to_4view(expr: str, width: u64, height: u64) -> Vec<u8> fails { std.Malformed } {
-    let m = sculta_core.pipe.eval(expr)?
-    sculta_core.render.render_4view_png(m, width, height)
-}
-
-pub fn inspect_expr(expr: str) -> str fails { std.Malformed } {
-    let m = sculta_core.pipe.eval(expr)?
-    let b = m.bounds()
-    let size = b.size()
-    let vol = m.volume()
-    let area = m.surface_area()
-    let out = ""
-    out.push("expr: "); out.push(expr)
-    out.push("\nvertices: "); std.text.push_u64(mut out, m.vertex_count())
-    out.push("\ntriangles: "); std.text.push_u64(mut out, m.triangle_count())
-    out.push("\nbounds.min: "); out.push(sculta_core.export.fmt_f64(b.min.x)); out.push(" "); out.push(sculta_core.export.fmt_f64(b.min.y)); out.push(" "); out.push(sculta_core.export.fmt_f64(b.min.z))
-    out.push("\nbounds.max: "); out.push(sculta_core.export.fmt_f64(b.max.x)); out.push(" "); out.push(sculta_core.export.fmt_f64(b.max.y)); out.push(" "); out.push(sculta_core.export.fmt_f64(b.max.z))
-    out.push("\nsize: "); out.push(sculta_core.export.fmt_f64(size.x)); out.push(" "); out.push(sculta_core.export.fmt_f64(size.y)); out.push(" "); out.push(sculta_core.export.fmt_f64(size.z))
-    out.push("\nvolume: "); out.push(sculta_core.export.fmt_f64(vol))
-    out.push("\nsurface_area: "); out.push(sculta_core.export.fmt_f64(area))
-    out.push("\nunits: meters (mm/cm/m/in supported in input)")
-    out.push("\n")
-    out
-}
-
-pub fn tea_scene() -> sculta_core.scene.Scene {
-    let s = sculta_core.scene.Scene.empty()
-
-    // large wooden table (tessellated so no triangle crosses the camera near plane)
-    let table = sculta_core.geom.grid_mesh(80.0, 160, 0.0)
-    let s1 = s.add_checker("table", table, 134u8, 88u8, 52u8, 0.55, 0.0, 1.0)
-
-    // shallow porcelain saucer (lathe dish, concave top, cup seat at z = 0.065)
-    let sp: Vec<f64> = []
-    sp.push(0.0); sp.push(0.0)
-    sp.push(1.60); sp.push(0.0)
-    sp.push(1.82); sp.push(0.03)
-    sp.push(1.95); sp.push(0.09)
-    sp.push(2.00); sp.push(0.155)
-    sp.push(1.965); sp.push(0.175)
-    sp.push(1.90); sp.push(0.16)
-    sp.push(1.60); sp.push(0.10)
-    sp.push(1.20); sp.push(0.075)
-    sp.push(0.85); sp.push(0.068)
-    sp.push(0.55); sp.push(0.065)
-    sp.push(0.0); sp.push(0.065)
-    let saucer = sculta_core.geom.lathe_mesh(sp, 96)
-    let s2 = s1.add_material("saucer", saucer, 248u8, 244u8, 238u8, 0.10, 0.0)
-
-    // hollow porcelain cup: outer wall, rounded rim, inner wall, closed floor
-    let cp: Vec<f64> = []
-    cp.push(0.0); cp.push(0.065)
-    cp.push(0.70); cp.push(0.065)
-    cp.push(0.80); cp.push(0.11)
-    cp.push(0.95); cp.push(0.22)
-    cp.push(1.04); cp.push(0.42)
-    cp.push(1.075); cp.push(0.78)
-    cp.push(1.078); cp.push(1.12)
-    cp.push(1.07); cp.push(1.36)
-    cp.push(1.05); cp.push(1.41)
-    cp.push(1.00); cp.push(1.43)
-    cp.push(0.955); cp.push(1.40)
-    cp.push(0.945); cp.push(1.12)
-    cp.push(0.93); cp.push(0.78)
-    cp.push(0.90); cp.push(0.42)
-    cp.push(0.80); cp.push(0.30)
-    cp.push(0.68); cp.push(0.22)
-    cp.push(0.50); cp.push(0.19)
-    cp.push(0.0); cp.push(0.19)
-    let cup = sculta_core.geom.lathe_mesh(cp, 96)
-    let s3 = s2.add_material("cup", cup, 248u8, 245u8, 240u8, 0.08, 0.0)
-
-    // glossy dark tea with a slight meniscus
-    let tp: Vec<f64> = []
-    tp.push(0.0); tp.push(1.10)
-    tp.push(0.92); tp.push(1.10)
-    tp.push(0.945); tp.push(1.18)
-    tp.push(0.949); tp.push(1.236)
-    tp.push(0.92); tp.push(1.230)
-    tp.push(0.55); tp.push(1.228)
-    tp.push(0.0); tp.push(1.227)
-    let tea = sculta_core.geom.lathe_mesh(tp, 96)
-    let s4 = s3.add_material("tea", tea, 74u8, 29u8, 8u8, 0.03, 0.0)
-
-    // curved porcelain handle (tube swept along an arc in the XZ plane)
-    let handle = sculta_core.geom.tube_arc_mesh(1.005, 0.78, 0.42, 0.05, -90.0, 90.0, 32, 14)
-    let s5 = s4.add_material("handle", handle, 248u8, 245u8, 240u8, 0.08, 0.0)
-
-    s5
-}
-
-pub fn scene_demo() -> str {
-    let s = sculta_core.scene.Scene.empty()
-    let s2 = s.add("box", sculta_core.geom.box_mesh(2.0, 1.0, 1.0))
-    let s3 = s2.add("cyl", sculta_core.geom.cyl_mesh(0.3, 2.0, 16))
-    let out = s3.summary()
-    let m = s3.merged()
-    out.push("merged triangles: ")
-    std.text.push_u64(mut out, m.triangle_count())
-    out.push("\n")
-    out
-}
-
-pub fn engine_info() -> str {
-    let cfg = sculta_core.renderer.RenderConfig.default()
-    let win = sculta_core.platform.WindowConfig.default()
-    let ev = sculta_core.platform.Event.none()
-    let out = ""
-    out.push("engine: sculta-blood\n")
-    out.push("backend: ")
-    out.push(sculta_core.platform.backend_name(.Macos))
-    out.push(",")
-    out.push(sculta_core.platform.backend_name(.Linux))
-    out.push(",")
-    out.push(sculta_core.platform.backend_name(.Windows))
-    out.push("\n")
-    out.push("render mode: ")
-    out.push(sculta_core.renderer.mode_name(cfg.mode))
-    out.push("\nwindow: ")
-    std.text.push_u64(mut out, win.width)
-    out.push("x")
-    std.text.push_u64(mut out, win.height)
-    out.push("\nevent.default: ")
-    out.push(if ev.kind == .None { "none" } else { "other" })
-    out.push("\n")
-    let sample = sculta_core.geom.box_mesh(1.0, 1.0, 1.0)
-    let stats = sculta_core.renderer.FrameStats.from_mesh(sample, cfg.width, cfg.height)
-    out.push("sample.stats.triangles: ")
-    std.text.push_u64(mut out, stats.triangles)
-    out.push("\n")
-    out
-}
-
-pub fn run() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, sculta_desktop.gpu.Sdl } fails { std.sys.IoError, std.Malformed } {
-        let args = std.os.args()
-        let n = args.len()
-        if n == 0 {
-            std.sys.Stdio.write_out(greet())?
-            let expr = demo_expr()
-            let summary = eval_summary(expr)?
-            std.sys.Stdio.write_out(summary)?
-            let rp = demo_ray_point()
-            let ray_line = ""
-            ray_line.push("ray_sample.x: ")
-            ray_line.push(sculta_core.export.fmt_f64(rp.x))
-            ray_line.push("\n")
-            std.sys.Stdio.write_out(ray_line)?
-            return 0
-        }
-        let cmd = args.get(0) catch { NotFound {} => "demo" }
-        if cmd == "demo" {
-            std.sys.Stdio.write_out(greet())?
-            let expr = demo_expr()
-            let summary = eval_summary(expr)?
-            std.sys.Stdio.write_out(summary)?
-            return 0
-        } else if cmd == "eval" {
-            let expr = if n > 1 { args.get(1) catch { NotFound {} => demo_expr() } } else { demo_expr() }
-            let summary = eval_summary(expr)?
-            std.sys.Stdio.write_out(summary)?
-            return 0
-        } else if cmd == "inspect" {
-            let expr = if n > 1 { args.get(1) catch { NotFound {} => demo_expr() } } else { demo_expr() }
-            let out = inspect_expr(expr)?
-            std.sys.Stdio.write_out(out)?
-            return 0
-        } else if cmd == "validate" {
-            let expr = if n > 1 { args.get(1) catch { NotFound {} => demo_expr() } } else { demo_expr() }
-            let mesh = sculta_core.pipe.eval(expr)?
-            let solid = sculta_core.export.prepare_solid(mesh) catch { std.Malformed { .. } => sculta_core.mesh.Mesh.empty() }
-            if solid.triangle_count() == 0 {
-                std.sys.Stdio.write_out("invalid: expected a closed, oriented solid\n")?
-                return 1
-            }
-            std.sys.Stdio.write_out("valid: closed oriented solid\nvolume: ")?
-            std.sys.Stdio.write_out(sculta_core.export.fmt_f64(sculta_core.bsp.signed_solid_volume(solid)))?
-            std.sys.Stdio.write_out("\n")?
-            return 0
-        } else if cmd == "obj" {
-            let expr = if n > 1 { args.get(1) catch { NotFound {} => demo_expr() } } else { demo_expr() }
-            let obj = eval_to_obj(expr)?
-            std.sys.Stdio.write_out(obj)?
-            return 0
-        } else if cmd == "stl" {
-            let expr = if n > 1 { args.get(1) catch { NotFound {} => demo_expr() } } else { demo_expr() }
-            let stl = eval_to_stl("model", expr)?
-            std.sys.Stdio.write_out(stl)?
-            return 0
-        } else if cmd == "export" {
-            let expr = if n > 1 { args.get(1) catch { NotFound {} => demo_expr() } } else { demo_expr() }
-            let path = if n > 2 { args.get(2) catch { NotFound {} => "out.obj" } } else { "out.obj" }
-            let input = sculta_core.pipe.eval(expr)?
-            let surface = sculta_core.export.prepare_surface(input)?
-            if path.ends_with(".glb") {
-                if sculta_desktop.gpu.export_glb_file(surface, path) != 0 {
-                    std.sys.Stdio.write_out("GLB export failed\n")?; return 1
-                }
-            } else if path.ends_with(".3mf") {
-                let solid = sculta_core.export.prepare_solid(surface)?
-                if sculta_desktop.gpu.export_3mf_file(solid, path) != 0 {
-                    std.sys.Stdio.write_out("3MF export failed\n")?; return 1
-                }
-            } else if path.ends_with(".step") || path.ends_with(".stp") {
-                let step = sculta_core.export.mesh_to_step("model", surface)?
-                std.sys.write_text(path, step)?
-            } else if path.ends_with(".stl") {
-                let solid = sculta_core.export.prepare_solid(surface)?
-                std.sys.write_text(path, sculta_core.export.mesh_to_stl_ascii("model", solid))?
-            } else if path.ends_with(".obj") {
-                std.sys.write_text(path, sculta_core.export.mesh_to_obj(surface))?
-            } else {
-                std.sys.Stdio.write_out("Unsupported export extension\n")?; return 1
-            }
-            let msg = ""
-            msg.push("exported: ")
-            msg.push(path)
-            msg.push("\n")
-            std.sys.Stdio.write_out(msg)?
-            return 0
-        } else if cmd == "render4" {
-            let expr = if n > 1 { args.get(1) catch { NotFound {} => demo_expr() } } else { demo_expr() }
-            let path = if n > 2 { args.get(2) catch { NotFound {} => "out_4view.png" } } else { "out_4view.png" }
-            let png = eval_to_4view(expr, 800, 600)?
-            std.sys.Fs.write(path, png)?
-            std.sys.Stdio.write_out("rendered: ")?; std.sys.Stdio.write_out(path)?; std.sys.Stdio.write_out("\n")?
-            return 0
-        } else if cmd == "render" {
-            let expr = if n > 1 { args.get(1) catch { NotFound {} => demo_expr() } } else { demo_expr() }
-            let path = if n > 2 { args.get(2) catch { NotFound {} => "out.png" } } else { "out.png" }
-            if path.ends_with(".png") {
-                let png = eval_to_png(expr, 480, 360)?
-                std.sys.Fs.write(path, png)?
-            } else {
-                let ppm = eval_to_ppm(expr, 480, 360)?
-                std.sys.write_text(path, ppm)?
-            }
-            let msg = ""
-            msg.push("rendered: ")
-            msg.push(path)
-            msg.push("\n")
-            std.sys.Stdio.write_out(msg)?
-            return 0
-        } else if cmd == "scene" {
-            std.sys.Stdio.write_out(scene_demo())?
-            return 0
-        } else if cmd == "tea" {
-            let path = if n > 1 { args.get(1) catch { NotFound {} => "tea_cup.png" } } else { "tea_cup.png" }
-            let scene = tea_scene()
-            let png = sculta_core.render.render_scene_png(scene, 1280, 960)
-            std.sys.Fs.write(path, png)?
-            std.sys.Stdio.write_out("rendered: ")?
-            std.sys.Stdio.write_out(path)?
-            std.sys.Stdio.write_out("\n")?
-            return 0
-        } else if cmd == "info" {
-            std.sys.Stdio.write_out(engine_info())?
-            return 0
-        } else if cmd == "help" || cmd == "--help" || cmd == "-h" {
-            std.sys.Stdio.write_out(greet())?
-            return 0
-        } else if cmd == "mcp" {
-            return sculta_desktop.mcp.serve()?
-        } else if cmd == "setup" {
-            std.sys.Stdio.write_out("fetching wgpu-native libs...\n")?
-            let result = std.sys.Process.run(std.sys.command("./realtime/scripts/fetch_wgpu.sh")) catch {
-                std.sys.Nonzero { .. } => { std.sys.Stdio.write_out("setup failed\n")?; return 1 }
-                _ => ?
-            }
-            std.sys.Stdio.write_out(result.stdout)?
-            std.sys.Stdio.write_out("ok\n")?
-            return 0
-        } else if cmd == "gpu" {
-            let target = if n > 1 { args.get(1) catch { NotFound {} => "tea" } } else { "tea" }
-            let path = if n > 2 { args.get(2) catch { NotFound {} => "gpu.png" } } else { "gpu.png" }
-            let rc = if target == "tea" {
-                sculta_desktop.gpu.capture_scene(tea_scene(), 960u32, 720u32, 0.6f32, path)?
-            } else {
-                let mesh = sculta_core.pipe.eval(target)?
-                sculta_desktop.gpu.capture_mesh(mesh, 960u32, 720u32, 0.6f32, path)?
-            }
-            if rc != 0 {
-                std.sys.Stdio.write_out("GPU capture failed\n")?
-                return 1
-            }
-            std.sys.Stdio.write_out("gpu rendered: ")?
-            std.sys.Stdio.write_out(path)?
-            std.sys.Stdio.write_out("\n")?
-            return 0
-        } else if cmd == "viewtex" {
-            if n < 3 { std.sys.Stdio.write_out("Usage: viewtex <expr> <file.bmp>\n")?; return 1 }
-            let expr = args.get(1) catch { NotFound {} => fail std.Malformed { at: 0 } }
-            let path = args.get(2) catch { NotFound {} => fail std.Malformed { at: 0 } }
-            let mesh = sculta_core.pipe.eval(expr)?
-            return sculta_desktop.gpu.view_mesh_texture(mesh, path)?
-        } else if cmd == "view" {
-            let expr = if n > 1 { args.get(1) catch { NotFound {} => demo_expr() } } else { demo_expr() }
-            if expr == "tea" {
-                    return sculta_desktop.gpu.view_scene(tea_scene())?
-                } else if expr.ends_with(".obj") {
-                    return sculta_desktop.gpu.view_obj(expr)?
-                } else {
-                    let m = sculta_core.pipe.eval(expr)?
-                    return sculta_desktop.gpu.view_mesh(m)?
-                }
-        } else {
-            // treat arg as expression
-            let summary = eval_summary(cmd)?
-            std.sys.Stdio.write_out(summary)?
-            return 0
-        }
+pub fn run() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.tasks.Tasks, sculta_desktop.gpu.Sdl } fails { std.sys.IoError } {
+    run_command(std.os.args()) catch {
+        sculta_core.Bad { msg } => { std.sys.Stdio.eprintln("error: ${msg}"); return 1 }
+        _ => ?
+    }
     0
 }
 
-
-test "greets" {
-    assert greet().contains("sculta-blood")
-}
-
-test "demo summary" {
-    let s = eval_summary("box(1,2,3)")?
-    assert s.contains("vertices: 8")
-    assert s.contains("triangles: 12")
-}
-
-test "obj output" {
-    let s = eval_to_obj("box(1,1,1)")?
-    assert s.contains("v ")
-    assert s.contains("f ")
-}
-
-test "stl output" {
-    let s = eval_to_stl("box", "box(1,1,1)")?
-    assert s.contains("solid box")
-}
-
-test "ppm output" {
-    let s = eval_to_ppm("box(1,1,1)", 16, 12)?
-    assert s.starts_with("P3\n16 12\n255\n")
-}
-
-test "scene demo output" {
-    let s = scene_demo()
-    assert s.contains("scene items: 2")
-    assert s.contains("merged triangles:")
-}
-
-test "engine info output" {
-    let s = engine_info()
-    assert s.contains("backend: macos,linux,windows")
-    assert s.contains("render mode: solid")
+test "options" {
+    let o = parse_options(["a.sculta", "out.png", "--size", "640x480", "--samples", "32", "--scene"])?
+    assert o.words.len() == 2 && o.render.width == 640 && o.render.samples == 32 && o.scene
+    assert (try parse_options(["--size", "big"])).is_err() && (try parse_options(["--nope", "1"])).is_err()
 }

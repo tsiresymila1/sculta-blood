@@ -1,119 +1,153 @@
 namespace sculta_desktop.mcp
 
-fn json_escape(s: str) -> str {
-    let out = ""
-    let n = s.len()
-    loop (i: u64 = 0) {
-        if i >= n { break }
-        let ch = s[i..i+1]
-        if ch == "\"" { out.push("\\\"") }
-        else if ch == "\\" { out.push("\\\\") }
-        else if ch == "\n" { out.push("\\n") }
-        else { out.push(ch) }
-        continue(i + 1)
-    }
-    out
+// Model Context Protocol server: newline-delimited JSON-RPC on stdio. File
+// access stays inside the root folder.
+
+fn get(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    if v.get_view(key) is .Some(x) { return .Some(x.to_owned()) }
+    .None
 }
 
-fn tool_result(text: str) -> str {
-    let out = "{\"content\":[{\"type\":\"text\",\"text\":\""
-    out.push(json_escape(text))
-    out.push("\"")
-    out.push("]}")
-    out
+fn get_text(v: std.json.Value, key: str, fallback: str) -> str {
+    if v.get_view(key) is .Some(x) { return x.as_str().unwrap_or(fallback.clone()) }
+    fallback.clone()
 }
 
-fn extract_expr(line: str) -> str {
-    let key = "\"expr\":\""
-    let pos = line.find(key) catch { NotFound {} => 999999 }
-    if pos < line.len() {
-        let start = pos + 8
-        if start < line.len() {
-            let rest = line[start..line.len()]
-            let end = rest.find("\"") catch { NotFound {} => rest.len() }
-            if end > 0 && end <= rest.len() {
-                let v = ""
-                v.push(rest[0..end])
-                return v
-            }
-        }
-    }
-    // try with space
-    let key2 = "\"expr\": \""
-    let pos2 = line.find(key2) catch { NotFound {} => 999999 }
-    if pos2 < line.len() {
-        let start2 = pos2 + 9
-        if start2 < line.len() {
-            let rest2 = line[start2..line.len()]
-            let end2 = rest2.find("\"") catch { NotFound {} => rest2.len() }
-            if end2 > 0 && end2 <= rest2.len() {
-                let v2 = ""
-                v2.push(rest2[0..end2])
-                return v2
-            }
-        }
-    }
-    "box(1,1,1)"
+fn get_flag(v: std.json.Value, key: str) -> bool {
+    if v.get_view(key) is .Some(x) { return x.as_bool().unwrap_or(false) }
+    false
 }
 
-fn handle(line: str) -> str {
-    if line.contains("\"method\":\"initialize\"") {
-        return "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"sculta-blood\",\"version\":\"0.1.0\"}}}"
-    }
-    if line.contains("\"method\":\"notifications/initialized\"") { return "" }
-    if line.contains("\"method\":\"ping\"") { return "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}" }
-    if line.contains("\"method\":\"tools/list\"") {
-        return "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[{\"name\":\"eval\",\"description\":\"Evaluate Sculta expression\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"expr\":{\"type\":\"string\"}},\"required\":[\"expr\"]}},{\"name\":\"inspect\",\"description\":\"Inspect mesh (bounds/volume/area)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"expr\":{\"type\":\"string\"}},\"required\":[\"expr\"]}},{\"name\":\"export_obj\",\"description\":\"Export OBJ\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"expr\":{\"type\":\"string\"}},\"required\":[\"expr\"]}},{\"name\":\"export_step\",\"description\":\"Export STEP\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"expr\":{\"type\":\"string\"}},\"required\":[\"expr\"]}},{\"name\":\"render_info\",\"description\":\"Render guidance\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"expr\":{\"type\":\"string\"}},\"required\":[\"expr\"]}}]}}"
-    }
-    if line.contains("\"method\":\"tools/call\"") {
-        let expr = extract_expr(line)
-        let text = if line.contains("\"name\":\"inspect\"") {
-            sculta_desktop.inspect_expr(expr) catch { std.Malformed { .. } => "error: malformed expression" }
-        } else if line.contains("\"name\":\"export_obj\"") {
-            sculta_desktop.eval_to_obj(expr) catch { std.Malformed { .. } => "error: malformed expression" }
-        } else if line.contains("\"name\":\"export_step\"") {
-            let m = sculta_core.pipe.eval(expr) catch { std.Malformed { .. } => sculta_core.mesh.Mesh.empty() }
-            sculta_core.export.mesh_to_step("model", m) catch { std.Malformed { .. } => "error: STEP requires one closed shell" }
-        } else {
-            sculta_desktop.eval_summary(expr) catch { std.Malformed { .. } => "error: malformed expression" }
-        }
-        let out = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":"
-        out.push(tool_result(text))
-        out.push("}")
-        return out
-    }
-    ""
+fn get_count(v: std.json.Value, key: str, fallback: u64) -> u64 {
+    if v.get_view(key) is .Some(x) { return x.as_u64().unwrap_or(fallback) }
+    fallback
 }
 
-pub fn serve() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let acc = ""
-    loop (acc_s: str = acc) {
-        let b = std.bytes.Bytes.new()
-        let n = std.sys.Stdio.read_in(mut b)?
-        if n == 0 { break 0 }
-        let chunk = b.view_of().to_str() catch { std.Malformed { .. } => continue(acc_s) }
-        let cur = ""
-        cur.push(acc_s)
-        cur.push(chunk)
-        let rest = loop (w: str = cur) {
-            let nl = w.find("\n") catch { NotFound {} => 999999 }
-            if nl >= w.len() { break w }
-            let line = ""
-            line.push(w[0..nl])
-            let next = if nl + 1 < w.len() {
-                let r = ""
-                r.push(w[nl+1..w.len()])
-                r
-            } else { "" }
-            if line.len() > 0 {
-                let resp = handle(line)
-                if resp.len() > 0 {
-                    std.sys.Stdio.write_out(resp)?
-                    std.sys.Stdio.write_out("\n")?
-                }
-            }
-            continue(next)
+// Path inside the root, or a failure for anything that points outside.
+fn confine(root: str, path: str) -> str fails { sculta_core.Bad } {
+    let full = std.path.normalize(if path.starts_with("/") { path.clone() } else { std.path.join(root, path) })
+    let base = std.path.normalize(root)
+    let inside = if base == "." { !full.starts_with("/") && full != ".." && !full.starts_with("../") } else { base == "/" || full.starts_with("${base}/") }
+    if path.is_empty() || !inside { fail sculta_core.Bad { msg: "path '${path}' is outside the project folder" } }
+    full
+}
+
+const TOOLS: str = r#"[
+{"name":"eval","description":"Run a modeling script in the persistent session. A failing script changes nothing. Returns notes and one line per changed scene part. Call inspect with topic=language for the syntax.","inputSchema":{"type":"object","properties":{"script":{"type":"string","description":"Script, e.g. a = box(4,2,0.4) | cut(cyl(0.5,1))"},"reset":{"type":"boolean","description":"Start from an empty session"}},"required":["script"]}},
+{"name":"inspect","description":"Report parts (closed, volume, size), lint findings, or the language reference.","inputSchema":{"type":"object","properties":{"topic":{"type":"string","enum":["parts","lint","language"]}}}},
+{"name":"render","description":"Render the scene to an image you can look at.","inputSchema":{"type":"object","properties":{"view":{"type":"string","description":"camera, iso, front, back, left, right, top, bottom or quad"},"width":{"type":"integer"},"height":{"type":"integer"},"samples":{"type":"integer","description":"0 for a fast preview, 64 or more for path tracing"},"part":{"type":"string","description":"Only this part"},"path":{"type":"string","description":"Also save the PNG here"}}}},
+{"name":"export","description":"Write the scene to a file: glb, obj, stl, 3mf, step, ply, off or svg by extension.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"part":{"type":"string","description":"Only this part"}},"required":["path"]}},
+{"name":"tx","description":"Undo, or save and restore named checkpoints of the session.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["checkpoint","rollback","undo","reset"]},"tag":{"type":"string"}},"required":["action"]}}
+]"#
+
+fn text_result(t: str, failed: bool) -> str {
+    "{\"content\":[{\"type\":\"text\",\"text\":${sculta_core.json_text(t)}}]${if failed { ",\"isError\":true" } else { "" }}}"
+}
+
+fn chosen(s: sculta_core.Session, a: std.json.Value) -> sculta_core.Scene fails { sculta_core.Bad } {
+    sculta_desktop.pick(s, get_text(a, "part", ""), true)?
+}
+
+fn call_tool(mut s: sculta_core.Session, name: str, a: std.json.Value, root: str) -> str needs { std.sys.Fs, std.tasks.Tasks } fails { sculta_core.Bad, std.sys.IoError } {
+    if name == "eval" {
+        let script = get_text(a, "script", get_text(a, "expr", ""))
+        if script.trim().is_empty() { fail sculta_core.Bad { msg: "eval needs a 'script'" } }
+        if get_flag(a, "reset") { s = sculta_core.Session.new() }
+        for f in sculta_core.script_files(script)? {
+            s.files.insert(f.clone(), std.sys.Fs.read(confine(root, f)?) catch { _ => fail sculta_core.Bad { msg: "cannot read '${f}'" } })
         }
-        continue(rest)
+        s.run(script)?
+        let out = std.text.join(s.notes, "\n")
+        if !out.is_empty() { out.push("\n") }
+        out.push(sculta_core.inspect_scene(s.scene()))
+        return text_result(out, false)
     }
+    if name == "inspect" {
+        let topic = get_text(a, "topic", "parts")
+        if topic == "language" { return text_result(sculta_core.language_help(), false) }
+        if topic == "lint" {
+            let l = sculta_core.lint_scene(s.scene())
+            return text_result(if l.is_empty() { "no findings" } else { std.text.join(l, "\n") }, false)
+        }
+        return text_result(sculta_core.inspect_scene(s.scene()), false)
+    }
+    if name == "render" {
+        let scene = chosen(s, a)?
+        let o = sculta_core.RenderOptions { width: get_count(a, "width", 800), height: get_count(a, "height", 600), samples: std.num.min(get_count(a, "samples", 0), 4096), view: get_text(a, "view", "camera") }
+        let png = sculta_core.render_png(scene, o)?
+        let path = get_text(a, "path", "")
+        if !path.is_empty() { std.sys.Fs.write(confine(root, path)?, png)? }
+        let b64 = ""
+        std.enc.push_base64(mut b64, png, png.len(), .Standard)
+        return "{\"content\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"${b64}\"}]}"
+    }
+    if name == "export" {
+        let path = get_text(a, "path", "")
+        let data = sculta_core.export_scene(chosen(s, a)?, sculta_core.extension(path))?
+        let full = confine(root, path)?
+        std.sys.Fs.write(full, data)?
+        return text_result("wrote ${path} (${data.len()} bytes)", false)
+    }
+    if name == "tx" {
+        let action = get_text(a, "action", "")
+        let tag = get_text(a, "tag", "default")
+        if action == "checkpoint" { s.checkpoint(tag) } else if action == "rollback" { s.rollback(tag)? } else if action == "undo" { if !s.undo() { fail sculta_core.Bad { msg: "nothing to undo" } } } else if action == "reset" { s = sculta_core.Session.new() } else { fail sculta_core.Bad { msg: "unknown action '${action}'" } }
+        return text_result("${action} done\n${sculta_core.inspect_scene(s.scene())}", false)
+    }
+    fail sculta_core.Bad { msg: "unknown tool '${name}'" }
+}
+
+fn rpc_error(id: str, code: str, msg: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":${id},\"error\":{\"code\":${code},\"message\":${sculta_core.json_text(msg)}}}" }
+
+// Response to one message; empty for notifications.
+fn handle(mut s: sculta_core.Session, line: str, root: str) -> str needs { std.sys.Fs, std.tasks.Tasks } {
+    let v = std.json.Value.parse(line) catch { std.json.Bad { .. } => return rpc_error("null", "-32700", "parse error") }
+    let .Some(idv) = get(v, "id") else { return "" }
+    let id = idv.encode()
+    let method = get_text(v, "method", "")
+    let p = get(v, "params").unwrap_or(std.json.Value.Null)
+    let result = if method == "initialize" {
+        "{\"protocolVersion\":${sculta_core.json_text(get_text(p, "protocolVersion", "2024-11-05"))},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"sculta-blood\",\"version\":\"0.2.0\"}}"
+    } else if method == "ping" { "{}" } else if method == "tools/list" { "{\"tools\":${TOOLS.replace("\n", "")}}" } else if method == "tools/call" {
+        let a = get(p, "arguments").unwrap_or(std.json.Value.Null)
+        call_tool(mut s, get_text(p, "name", ""), a, root) catch {
+            sculta_core.Bad { msg } => text_result("error: ${msg}", true)
+            std.sys.IoError { .. } => text_result("error: file access failed", true)
+        }
+    } else { return rpc_error(id, "-32601", "method not found: ${method}") }
+    "{\"jsonrpc\":\"2.0\",\"id\":${id},\"result\":${result}}"
+}
+
+pub fn serve(root: str) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let s = sculta_core.Session.new()
+    let buf = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut buf)? > 0 {
+        loop {
+            let end = std.bytes.find_byte(buf.view_of(), 0, buf.len(), 10u8)
+            if end >= buf.len() { break }
+            let line = std.text.from_utf8_lossy(buf.view_of()[0..end])
+            buf.consume(end + 1)
+            if line.trim().is_empty() { continue }
+            let r = handle(mut s, line, root)
+            if !r.is_empty() { std.sys.Stdio.write_out(r)?; std.sys.Stdio.write_out("\n")? }
+        }
+    }
+}
+
+test "rpc echoes ids and reports tool errors" {
+    provide { std.sys.MemFs } { provide { std.tasks.PoolTasks } {
+        let s = sculta_core.Session.new()
+        let a = handle(mut s, "{\"jsonrpc\":\"2.0\",\"id\":\"q-7\",\"method\":\"tools/call\",\"params\":{\"name\":\"eval\",\"arguments\":{\"script\":\"a = box(1)\\nvolume(a)\"}}}", "/w")
+        assert a.contains("\"id\":\"q-7\"") && a.contains("a: closed=ok")
+        let b = handle(mut s, "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"eval\",\"arguments\":{\"script\":\"b = nope\"}}}", "/w")
+        assert b.contains("\"isError\":true") && b.contains("unknown name")
+        assert handle(mut s, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", "/w").is_empty()
+        assert handle(mut s, "{\"id\":1,\"method\":\"nope\"}", "/w").contains("-32601")
+        assert handle(mut s, "{oops", "/w").contains("-32700")
+        assert handle(mut s, "{\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"export\",\"arguments\":{\"path\":\"../x.stl\"}}}", "/w").contains("outside")
+        assert handle(mut s, "{\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"export\",\"arguments\":{\"path\":\"/w2/x.stl\"}}}", "/w").contains("outside")
+        assert handle(mut s, "{\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"export\",\"arguments\":{\"path\":\"a/../../x.stl\"}}}", ".").contains("outside")
+        assert handle(mut s, "{\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"export\",\"arguments\":{\"path\":\"x.stl\"}}}", ".").contains("wrote x.stl")
+        assert std.json.Value.parse(handle(mut s, "{\"id\":3,\"method\":\"tools/list\"}", "/w"))?.get_view("result").is_some()
+    } }
 }

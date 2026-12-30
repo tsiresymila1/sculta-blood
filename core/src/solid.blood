@@ -1,0 +1,1025 @@
+namespace sculta_core
+
+// Solid booleans on triangle meshes.
+//
+// Every intersection point is created once and shared by index between all the
+// triangles that meet there, so adjacent faces are always split identically and
+// the result is closed by construction. Points closer than a relative tolerance
+// snap to existing vertices, edges and faces, which covers coplanar and touching
+// input. Patches between intersection curves are classified as a whole with the
+// winding number.
+
+pub const COORD_LIMIT: f64 = 1e9
+
+@derive(Copy, Eq)
+pub enum BoolOp { Union, Difference, Intersection }
+
+pub fn edge_key(a: u64, b: u64) -> (u64, u64) { if a < b { (a, b) } else { (b, a) } }
+
+pub fn valid_coordinates(m: Mesh) -> bool {
+    for p in m.positions {
+        if !p.is_finite() || p.x.abs() > COORD_LIMIT || p.y.abs() > COORD_LIMIT || p.z.abs() > COORD_LIMIT { return false }
+    }
+    let n = m.positions.len()
+    for t in m.tris { if t.a >= n || t.b >= n || t.c >= n { return false } }
+    true
+}
+
+struct Welder {
+    points: Vec<Vec3>
+    cells: Map<(i64, i64, i64), Vec<u64>>
+    tol: f64
+}
+
+fn Welder.new(tol: f64) -> Welder { Welder { points: [], cells: Map.new(), tol } }
+
+fn cell_of(x: f64, tol: f64) -> i64 { (x / (tol * 4.0)).floor().to_i64() }
+
+fn Welder.find(w: Welder, p: Vec3) -> Option<u64> {
+    let best: Option<u64> = .None
+    let best_d = w.tol
+    for x in cell_of(p.x - w.tol, w.tol)..=cell_of(p.x + w.tol, w.tol) {
+        for y in cell_of(p.y - w.tol, w.tol)..=cell_of(p.y + w.tol, w.tol) {
+            for z in cell_of(p.z - w.tol, w.tol)..=cell_of(p.z + w.tol, w.tol) {
+                if w.cells.get_view((x, y, z)) is .Some(ids) {
+                    for id in ids {
+                        let d = w.points[id].dist(p)
+                        if d <= best_d { best = .Some(id); best_d = d }
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+fn Welder.insert(mut w: Welder, p: Vec3) -> u64 {
+    if w.find(p) is .Some(id) { return id }
+    let id = w.points.len()
+    w.points.push(p)
+    let key = (cell_of(p.x, w.tol), cell_of(p.y, w.tol), cell_of(p.z, w.tol))
+    let ids: Vec<u64> = w.cells.remove(key).unwrap_or([])
+    ids.push(id)
+    w.cells.insert(key, ids)
+    id
+}
+
+pub fn weld_with(m: Mesh, tol: f64) -> Mesh {
+    let w = Welder.new(std.f64.max(tol, 1e-300))
+    let ids: Vec<u64> = []
+    for p in m.positions { ids.push(w.insert(p)) }
+    let tris: Vec<Tri> = []
+    for t in m.tris {
+        let a = ids[t.a]
+        let b = ids[t.b]
+        let c = ids[t.c]
+        if a != b && b != c && c != a { tris.push(Tri { a, b, c, mat: t.mat }) }
+    }
+    compact(Mesh { positions: w.points.clone(), tris })
+}
+
+// Merge coincident vertices and drop the triangles that collapse.
+pub fn weld_mesh(m: Mesh) -> Mesh { weld_with(m, 1e-7 * m.diag()) }
+
+// Drop unused vertices.
+pub fn compact(m: Mesh) -> Mesh {
+    let map = Vec.filled<u64>(m.positions.len(), std.u64.MAX)
+    let out = Mesh.empty()
+    for t in m.tris {
+        let ids = [t.a, t.b, t.c]
+        for i in ids { if map[i] == std.u64.MAX { map[i] = out.vertex(m.positions[i]) } }
+        out.tris.push(Tri { a: map[t.a], b: map[t.b], c: map[t.c], mat: t.mat })
+    }
+    out
+}
+
+// Directed edge -> triangle index. Fails when a directed edge repeats.
+fn half_edges(m: Mesh) -> Option<Map<(u64, u64), u64>> {
+    let map: Map<(u64, u64), u64> = Map.new()
+    for i in 0..m.tris.len() {
+        let t = m.tris[i]
+        for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] {
+            if e.0 == e.1 || map.contains(e) { return .None }
+            map.insert(e, i)
+        }
+    }
+    .Some(map)
+}
+
+// Why a mesh is not a closed oriented 2-manifold; empty when it is one.
+pub fn manifold_error(m: Mesh) -> str {
+    if m.tris.is_empty() { return "mesh is empty" }
+    let .Some(he) = half_edges(m) else { return "non-manifold or inconsistently oriented edge" }
+    for k in he.keys_view() { if !he.contains((k.1, k.0)) { return "open boundary edge" } }
+    // Each vertex must have a single cycle of incident faces.
+    let degree = Vec.filled<u64>(m.positions.len(), 0)
+    let first = Vec.filled<u64>(m.positions.len(), 0)
+    for i in 0..m.tris.len() {
+        let t = m.tris[i]
+        for v in [t.a, t.b, t.c] { degree[v] = degree[v] + 1; first[v] = i }
+    }
+    for v in 0..degree.len() {
+        if degree[v] == 0 { continue }
+        let steps: u64 = 0
+        let cur = first[v]
+        loop {
+            let t = m.tris[cur]
+            let prev = if t.a == v { t.c } else if t.b == v { t.a } else { t.b }
+            cur = he.lookup((v, prev)).unwrap_or(first[v])
+            steps = steps + 1
+            if cur == first[v] || steps > degree[v] { break }
+        }
+        if steps != degree[v] { return "surfaces touch at a single vertex" }
+    }
+    ""
+}
+
+pub fn is_closed_oriented(m: Mesh) -> bool { manifold_error(m).is_empty() }
+
+// Connected shells, as a component index per triangle, and their count.
+pub fn shells(m: Mesh) -> (Vec<u64>, u64) {
+    let parent: Vec<u64> = []
+    for i in 0..m.positions.len() { parent.push(i) }
+    for t in m.tris { join_sets(mut parent, t.a, t.b); join_sets(mut parent, t.b, t.c) }
+    let names: Map<u64, u64> = Map.new()
+    let out: Vec<u64> = []
+    for t in m.tris {
+        let r = find_set(mut parent, t.a)
+        let id = names.lookup(r).unwrap_or(names.len())
+        names.insert(r, id)
+        out.push(id)
+    }
+    (out, names.len())
+}
+
+fn find_set(mut parent: Vec<u64>, i: u64) -> u64 {
+    let r = i
+    while parent[r] != r { parent[r] = parent[parent[r]]; r = parent[r] }
+    r
+}
+
+fn join_sets(mut parent: Vec<u64>, a: u64, b: u64) {
+    let x = find_set(mut parent, a)
+    let y = find_set(mut parent, b)
+    if x != y { parent[y] = x }
+}
+
+pub fn is_single_shell(m: Mesh) -> bool { is_closed_oriented(m) && shells(m).1 == 1 }
+
+fn tri_box(p: Vec<Vec3>, t: Tri) -> Aabb {
+    Aabb { min: p[t.a], max: p[t.a] }.include_point(p[t.b]).include_point(p[t.c])
+}
+
+// Triangle index pairs (i in a, j in b) with overlapping boxes: sweep along x.
+pub fn box_pairs(p: Vec<Vec3>, a: Vec<Tri>, b: Vec<Tri>, eps: f64) -> Vec<(u64, u64)> {
+    let boxes: Vec<Aabb> = []
+    for t in a { boxes.push(tri_box(p, t)) }
+    for t in b { boxes.push(tri_box(p, t)) }
+    let na = a.len()
+    let order: Vec<u64> = []
+    for i in 0..boxes.len() { order.push(i) }
+    order.sort_by({ (i: u64, j: u64) -> std.Ordering => order_f64(boxes[i].min.x, boxes[j].min.x) })
+    let live_a: Vec<u64> = []
+    let live_b: Vec<u64> = []
+    let out: Vec<(u64, u64)> = []
+    for i in order {
+        let bi = boxes[i]
+        if i < na {
+            sweep(mut live_b, boxes, bi, eps, i, true, na, mut out)
+            live_a.push(i)
+        } else {
+            sweep(mut live_a, boxes, bi, eps, i, false, na, mut out)
+            live_b.push(i)
+        }
+    }
+    out
+}
+
+fn sweep(mut live: Vec<u64>, boxes: Vec<Aabb>, b: Aabb, eps: f64, i: u64, i_is_a: bool, na: u64, mut out: Vec<(u64, u64)>) {
+    let k: u64 = 0
+    while k < live.len() {
+        let j = live[k]
+        if boxes[j].max.x + eps < b.min.x {
+            live[k] = live[live.len() - 1]
+            live.truncate(live.len() - 1)
+        } else {
+            if boxes[j].overlaps(b, eps) { out.push(if i_is_a { (i, j - na) } else { (j, i - na) }) }
+            k = k + 1
+        }
+    }
+}
+
+// Generalized winding number of a point: 1 inside, 0 outside a closed mesh.
+pub fn winding_number(m: Mesh, p: Vec3) -> f64 {
+    let sum: f64 = 0.0
+    for t in m.tris {
+        let a = m.positions[t.a].sub(p)
+        let b = m.positions[t.b].sub(p)
+        let c = m.positions[t.c].sub(p)
+        let la = a.len()
+        let lb = b.len()
+        let lc = c.len()
+        let den = la * lb * lc + a.dot(b) * lc + b.dot(c) * la + c.dot(a) * lb
+        sum = sum + std.f64.atan2(a.dot(b.cross(c)), den)
+    }
+    sum / std.f64.TAU
+}
+
+// Working state of one boolean: shared points and the splits of each edge/face.
+struct Arr {
+    p: Vec<Vec3>
+    tris: Vec<Tri>
+    na: u64
+    edge_of: Vec<[u64; 3]>
+    edges: Vec<(u64, u64)>
+    // Points strictly inside an edge as (parameter, vertex), and inside a face.
+    on_edge: Vec<Vec<(f64, u64)>>
+    in_face: Vec<Vec<u64>>
+    segs: Vec<Vec<(u64, u64)>>
+    coplanar: Vec<Vec<u64>>
+    cut: Set<(u64, u64)>
+    eps: f64
+}
+
+fn Arr.build(a: Mesh, b: Mesh, eps: f64) -> Arr {
+    let w = Welder.new(eps)
+    let p = a.positions.clone()
+    for q in a.positions { let _ = w.insert(q) }
+    // Snap b onto a's vertices; distinct vertices of b stay distinct.
+    let map: Vec<u64> = []
+    let used: Set<u64> = Set.new()
+    for q in b.positions {
+        let hit = w.find(q)
+        let id = if hit is .Some(h) { if h < a.positions.len() && a.positions[h].dist(q) <= eps && !used.contains(h) { h } else { p.len() } } else { p.len() }
+        if id == p.len() { p.push(q) } else { let _ = used.insert(id) }
+        map.push(id)
+    }
+    let tris = a.tris.clone()
+    for t in b.tris { tris.push(Tri { a: map[t.a], b: map[t.b], c: map[t.c], mat: t.mat }) }
+    let ids: Map<(u64, u64), u64> = Map.new()
+    let edges: Vec<(u64, u64)> = []
+    let edge_of: Vec<[u64; 3]> = []
+    let on_edge: Vec<Vec<(f64, u64)>> = []
+    let in_face: Vec<Vec<u64>> = []
+    let segs: Vec<Vec<(u64, u64)>> = []
+    let coplanar: Vec<Vec<u64>> = []
+    for t in tris {
+        let e: [u64; 3] = [0, 0, 0]
+        let keys = [edge_key(t.a, t.b), edge_key(t.b, t.c), edge_key(t.c, t.a)]
+        for k in 0..3 {
+            let id = ids.lookup(keys[k]).unwrap_or(edges.len())
+            if id == edges.len() { ids.insert(keys[k], id); edges.push(keys[k]); on_edge.push([]) }
+            e[k] = id
+        }
+        edge_of.push(e)
+        in_face.push([])
+        segs.push([])
+        coplanar.push([])
+    }
+    Arr { p, tris, na: a.tris.len(), edge_of, edges, on_edge, in_face, segs, coplanar, cut: Set.new(), eps }
+}
+
+fn Arr.edge_has(s: Arr, e: u64, v: u64) -> bool {
+    if s.edges[e].0 == v || s.edges[e].1 == v { return true }
+    for q in s.on_edge[e] { if q.1 == v { return true } }
+    false
+}
+
+fn Arr.add_on_edge(mut s: Arr, e: u64, t: f64, v: u64) { if !s.edge_has(e, v) { s.on_edge[e].push((t, v)) } }
+
+// The vertex lies on the boundary or in the interior of the face.
+fn Arr.face_has(s: Arr, f: u64, v: u64) -> bool {
+    let e = s.edge_of[f]
+    s.edge_has(e[0], v) || s.edge_has(e[1], v) || s.edge_has(e[2], v) || s.in_face[f].contains(v)
+}
+
+fn Arr.vertex_edge(mut s: Arr, v: u64, e: u64) {
+    if s.edge_has(e, v) { return }
+    let a = s.p[s.edges[e].0]
+    let d = s.p[s.edges[e].1].sub(a)
+    let q = s.p[v].sub(a)
+    let l2 = d.dot(d)
+    if l2 <= 0.0 { return }
+    let t = q.dot(d) / l2
+    if t <= 0.0 || t >= 1.0 { return }
+    if q.sub(d.scale(t)).len() <= s.eps { s.add_on_edge(e, t, v) }
+}
+
+fn Arr.edge_edge(mut s: Arr, e: u64, f: u64) {
+    if e == f { return }
+    let (e0, e1) = s.edges[e]
+    let (f0, f1) = s.edges[f]
+    if s.edge_has(f, e0) || s.edge_has(f, e1) || s.edge_has(e, f0) || s.edge_has(e, f1) { return }
+    let a = s.p[e0]
+    let c = s.p[f0]
+    let u = s.p[e1].sub(a)
+    let v = s.p[f1].sub(c)
+    let w = a.sub(c)
+    let uu = u.dot(u)
+    let uv = u.dot(v)
+    let vv = v.dot(v)
+    let den = uu * vv - uv * uv
+    if den <= 1e-14 * uu * vv { return }
+    let t = (uv * v.dot(w) - vv * u.dot(w)) / den
+    let r = (uu * v.dot(w) - uv * u.dot(w)) / den
+    if t <= 0.0 || t >= 1.0 || r <= 0.0 || r >= 1.0 { return }
+    let x = a.add(u.scale(t))
+    if x.dist(c.add(v.scale(r))) > s.eps { return }
+    // Another crossing may already have put a vertex here.
+    let hit: Option<u64> = .None
+    for q in s.on_edge[e] { if s.p[q.1].dist(x) <= s.eps { hit = .Some(q.1) } }
+    for q in s.on_edge[f] { if s.p[q.1].dist(x) <= s.eps { hit = .Some(q.1) } }
+    let id = hit.unwrap_or(s.p.len())
+    if id == s.p.len() { s.p.push(x) }
+    s.add_on_edge(e, t, id)
+    s.add_on_edge(f, r, id)
+}
+
+fn Arr.vertex_face(mut s: Arr, v: u64, f: u64) {
+    if s.face_has(f, v) { return }
+    let t = s.tris[f]
+    let a = s.p[t.a]
+    let b = s.p[t.b]
+    let c = s.p[t.c]
+    let n = b.sub(a).cross(c.sub(a)).norm()
+    let q = s.p[v]
+    if q.sub(a).dot(n).abs() > s.eps { return }
+    if b.sub(a).cross(q.sub(a)).dot(n) > 0.0 && c.sub(b).cross(q.sub(b)).dot(n) > 0.0 && a.sub(c).cross(q.sub(c)).dot(n) > 0.0 {
+        s.in_face[f].push(v)
+    }
+}
+
+// Six times the signed volume spanned by two edges, evaluated in index order so
+// both triangles of a shared edge get exactly opposite answers.
+fn Arr.side(s: Arr, a: u64, b: u64, c: u64, d: u64) -> f64 {
+    let (e, f) = edge_key(a, b)
+    let (g, h) = edge_key(c, d)
+    let o = s.p[e]
+    let x = s.p[f].sub(o).dot(s.p[g].sub(o).cross(s.p[h].sub(o)))
+    if (a < b) == (c < d) { x } else { -x }
+}
+
+fn Arr.edge_face(mut s: Arr, e: u64, f: u64) {
+    let (a, b) = s.edges[e]
+    if s.face_has(f, a) || s.face_has(f, b) { return }
+    let t = s.tris[f]
+    if s.edge_has(e, t.a) || s.edge_has(e, t.b) || s.edge_has(e, t.c) { return }
+    for q in s.on_edge[e] {
+        let ef = s.edge_of[f]
+        if s.edge_has(ef[0], q.1) || s.edge_has(ef[1], q.1) || s.edge_has(ef[2], q.1) { return }
+    }
+    let o = s.p[t.a]
+    let n = s.p[t.b].sub(o).cross(s.p[t.c].sub(o))
+    let da = s.p[a].sub(o).dot(n)
+    let db = s.p[b].sub(o).dot(n)
+    if !((da > 0.0 && db < 0.0) || (da < 0.0 && db > 0.0)) { return }
+    let x = s.side(a, b, t.a, t.b)
+    let y = s.side(a, b, t.b, t.c)
+    let z = s.side(a, b, t.c, t.a)
+    if !((x > 0.0 && y > 0.0 && z > 0.0) || (x < 0.0 && y < 0.0 && z < 0.0)) { return }
+    let k = da / (da - db)
+    let id = s.p.len()
+    s.p.push(s.p[a].lerp(s.p[b], k))
+    s.add_on_edge(e, k, id)
+    s.in_face[f].push(id)
+}
+
+fn Arr.face_points(s: Arr, f: u64) -> Vec<u64> {
+    let t = s.tris[f]
+    let out: Vec<u64> = [t.a, t.b, t.c]
+    for e in s.edge_of[f] { for q in s.on_edge[e] { out.push(q.1) } }
+    for v in s.in_face[f] { out.push(v) }
+    out
+}
+
+fn Arr.add_seg(mut s: Arr, f: u64, a: u64, b: u64) {
+    if a == b { return }
+    let k = edge_key(a, b)
+    if !s.segs[f].contains(k) { s.segs[f].push(k) }
+    let _ = s.cut.insert(k)
+}
+
+// Link the shared points of a line in order, as constraints on face f.
+fn Arr.link(mut s: Arr, f: u64, pts: Vec<u64>, dir: Vec3) {
+    let sorted = pts.clone()
+    sorted.sort_by({ (a: u64, b: u64) -> std.Ordering => order_f64(s.p[a].dot(dir), s.p[b].dot(dir)) })
+    for i in 1..sorted.len() { s.add_seg(f, sorted[i - 1], sorted[i]) }
+}
+
+fn Arr.pair_segments(mut s: Arr, f: u64, g: u64) {
+    let shared: Vec<u64> = []
+    for v in s.face_points(f) { if !shared.contains(v) && s.face_has(g, v) { shared.push(v) } }
+    if shared.len() < 2 { return }
+    if s.flat(f, g) && s.flat(g, f) {
+        s.coplanar[f].push(g)
+        s.coplanar[g].push(f)
+        s.link_edges(f, g, shared)
+        s.link_edges(g, f, shared)
+        return
+    }
+    // The shared points of two crossing planes are collinear: sort them along
+    // the longest span, which stays accurate for nearly parallel faces.
+    let dir = Vec3.zero()
+    for v in shared { let d = s.p[v].sub(s.p[shared[0]]); if d.len() > dir.len() { dir = d } }
+    s.link(f, shared, dir)
+    s.link(g, shared, dir)
+}
+
+// All corners of g lie in the plane of f.
+fn Arr.flat(s: Arr, f: u64, g: u64) -> bool {
+    let t = s.tris[f]
+    let o = s.p[t.a]
+    let n = s.p[t.b].sub(o).cross(s.p[t.c].sub(o)).norm()
+    let u = s.tris[g]
+    let tol = s.eps * 2.0
+    s.p[u.a].sub(o).dot(n).abs() <= tol && s.p[u.b].sub(o).dot(n).abs() <= tol && s.p[u.c].sub(o).dot(n).abs() <= tol
+}
+
+// Constrain coplanar face f by the edges of g that run across it.
+fn Arr.link_edges(mut s: Arr, f: u64, g: u64, shared: Vec<u64>) {
+    for e in s.edge_of[g] {
+        let pts: Vec<u64> = []
+        for v in shared { if s.edge_has(e, v) { pts.push(v) } }
+        if pts.len() >= 2 {
+            let dir = s.p[s.edges[e].1].sub(s.p[s.edges[e].0])
+            s.link(f, pts, dir)
+        }
+    }
+}
+
+// Local planar triangulation of one split face.
+struct Patch {
+    ids: Vec<u64>
+    q: Vec<Vec2>
+    tris: Vec<[u64; 3]>
+    fixed: Set<(u64, u64)>
+    // Directed edge -> triangle.
+    at: Map<(u64, u64), u64>
+}
+
+// Write triangle i (or append it) and keep the edge index in step.
+fn Patch.put(mut s: Patch, i: u64, a: u64, b: u64, c: u64) {
+    if i < s.tris.len() {
+        let t = s.tris[i]
+        for e in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] { if s.at.lookup(e).unwrap_or(std.u64.MAX) == i { let _ = s.at.remove(e) } }
+        s.tris[i] = [a, b, c]
+    } else { s.tris.push([a, b, c]) }
+    s.at.insert((a, b), i)
+    s.at.insert((b, c), i)
+    s.at.insert((c, a), i)
+}
+
+// Index of the triangle holding directed edge (a, b), and its third corner.
+fn Patch.find(s: Patch, a: u64, b: u64) -> Option<(u64, u64)> {
+    let .Some(i) = s.at.lookup((a, b)) else { return .None }
+    let t = s.tris[i]
+    .Some((i, if t[0] != a && t[0] != b { t[0] } else if t[1] != a && t[1] != b { t[1] } else { t[2] }))
+}
+
+fn Patch.split_edge(mut s: Patch, a: u64, b: u64, v: u64) {
+    let near = s.find(a, b)
+    let far = s.find(b, a)
+    if near is .Some(x) { s.put(x.0, a, v, x.1); s.put(s.tris.len(), v, b, x.1) }
+    if far is .Some(y) { s.put(y.0, b, v, y.1); s.put(s.tris.len(), v, a, y.1) }
+}
+
+fn Patch.insert(mut s: Patch, v: u64, eps: f64) {
+    let p = s.q[v]
+    let best: f64 = -1e300
+    let hit: u64 = 0
+    let edge: u64 = 0
+    for i in 0..s.tris.len() {
+        let t = s.tris[i]
+        let low: f64 = 1e300
+        let low_edge: u64 = 0
+        for k in 0..3 {
+            let a = s.q[t[k]]
+            let b = s.q[t[(k + 1) % 3]]
+            let d = orient2(a, b, p) / std.f64.max(b.sub(a).len(), 1e-300)
+            if d < low { low = d; low_edge = k }
+        }
+        if low > best { best = low; hit = i; edge = low_edge }
+    }
+    let t = s.tris[hit]
+    let a = t[edge]
+    let b = t[(edge + 1) % 3]
+    if best <= eps * 1e-3 && s.find(b, a).is_some() {
+        s.split_edge(a, b, v)
+    } else {
+        s.put(hit, t[0], t[1], v)
+        s.put(s.tris.len(), t[1], t[2], v)
+        s.put(s.tris.len(), t[2], t[0], v)
+    }
+}
+
+fn Patch.has_edge(s: Patch, a: u64, b: u64) -> bool { s.find(a, b).is_some() || s.find(b, a).is_some() }
+
+fn crosses(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
+    let x = orient2(a, b, c)
+    let y = orient2(a, b, d)
+    let z = orient2(c, d, a)
+    let w = orient2(c, d, b)
+    ((x > 0.0 && y < 0.0) || (x < 0.0 && y > 0.0)) && ((z > 0.0 && w < 0.0) || (z < 0.0 && w > 0.0))
+}
+
+// Replace diagonal (a, b) by the other diagonal of its quad when it is convex.
+fn Patch.flip_edge(mut s: Patch, a: u64, b: u64) -> Option<(u64, u64)> {
+    let .Some(x) = s.find(a, b) else { return .None }
+    let .Some(y) = s.find(b, a) else { return .None }
+    let c = x.1
+    let d = y.1
+    if !(orient2(s.q[d], s.q[c], s.q[a]) > 0.0 && orient2(s.q[c], s.q[d], s.q[b]) > 0.0) { return .None }
+    s.put(x.0, d, c, a)
+    s.put(y.0, c, d, b)
+    .Some((c, d))
+}
+
+// Force edge (a, b) into the triangulation by flipping what crosses it.
+fn Patch.constrain(mut s: Patch, a: u64, b: u64, eps: f64) -> bool {
+    if s.has_edge(a, b) { let _ = s.fixed.insert(edge_key(a, b)); return true }
+    let pa = s.q[a]
+    let d = s.q[b].sub(pa)
+    let l2 = d.dot(d)
+    for v in 0..s.q.len() {
+        if v != a && v != b {
+            let r = s.q[v].sub(pa)
+            let t = r.dot(d) / l2
+            if t > 0.0 && t < 1.0 && r.sub(d.scale(t)).len() <= eps * 1e-3 {
+                return s.constrain(a, v, eps) && s.constrain(v, b, eps)
+            }
+        }
+    }
+    let queue: Vec<(u64, u64)> = []
+    for t in s.tris {
+        for k in 0..3 {
+            let u = t[k]
+            let v = t[(k + 1) % 3]
+            if u < v && u != a && u != b && v != a && v != b && crosses(pa, s.q[b], s.q[u], s.q[v]) { queue.push((u, v)) }
+        }
+    }
+    let head: u64 = 0
+    let limit = 200 + queue.len() * queue.len() * 4
+    while head < queue.len() && head < limit {
+        let (u, v) = queue[head]
+        head = head + 1
+        if s.fixed.contains(edge_key(u, v)) { return false }
+        if s.flip_edge(u, v) is .Some(n) {
+            if n.0 != a && n.0 != b && n.1 != a && n.1 != b && crosses(pa, s.q[b], s.q[n.0], s.q[n.1]) { queue.push(n) }
+        } else {
+            queue.push((u, v))
+        }
+    }
+    let _ = s.fixed.insert(edge_key(a, b))
+    s.has_edge(a, b)
+}
+
+fn in_circle(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> f64 {
+    let x = a.sub(d)
+    let y = b.sub(d)
+    let z = c.sub(d)
+    x.dot(x) * y.cross(z) - y.dot(y) * x.cross(z) + z.dot(z) * x.cross(y)
+}
+
+// Improve triangle shapes with Delaunay flips; constraints stay.
+fn Patch.relax(mut s: Patch) {
+    for _pass in 0..8 {
+        let changed = false
+        for i in 0..s.tris.len() {
+            for k in 0..3 {
+                let t = s.tris[i]
+                let a = t[k]
+                let b = t[(k + 1) % 3]
+                let c = t[(k + 2) % 3]
+                if s.fixed.contains(edge_key(a, b)) { continue }
+                if s.find(b, a) is .Some(o) {
+                    let l = s.q[b].sub(s.q[a]).len()
+                    if in_circle(s.q[a], s.q[b], s.q[c], s.q[o.1]) > 1e-9 * l * l * l * l {
+                        if s.flip_edge(a, b).is_some() { changed = true; break }
+                    }
+                }
+            }
+        }
+        if !changed { return }
+    }
+}
+
+// Project onto the main plane of the normal, keeping counter-clockwise order.
+pub fn project2(p: Vec3, n: Vec3) -> Vec2 {
+    let axis = n.main_axis()
+    let up = n.at(axis) > 0.0
+    let (x, y) = if axis == 0 { (p.y, p.z) } else if axis == 1 { (p.z, p.x) } else { (p.x, p.y) }
+    if up { v2(x, y) } else { v2(y, x) }
+}
+
+fn Arr.split_face(s: Arr, f: u64, mut out: Vec<Tri>) -> bool {
+    let t = s.tris[f]
+    let e = s.edge_of[f]
+    if s.in_face[f].is_empty() && s.on_edge[e[0]].is_empty() && s.on_edge[e[1]].is_empty() && s.on_edge[e[2]].is_empty() {
+        out.push(t)
+        return true
+    }
+    let o = s.p[t.a]
+    let n = s.p[t.b].sub(o).cross(s.p[t.c].sub(o)).norm()
+    let patch = Patch { ids: [], q: [], tris: [], fixed: Set.new(), at: Map.new() }
+    patch.put(0, 0, 1, 2)
+    for v in [t.a, t.b, t.c] { patch.ids.push(v); patch.q.push(project2(s.p[v].sub(o), n)) }
+    for k in 0..3 {
+        let from = [t.a, t.b, t.c][k]
+        let pts = s.on_edge[e[k]].clone()
+        let up = s.edges[e[k]].0 == from
+        pts.sort_by({ (a: (f64, u64), b: (f64, u64)) -> std.Ordering => if up { order_f64(a.0, b.0) } else { order_f64(b.0, a.0) } })
+        let last = k
+        for q in pts {
+            let id = patch.ids.len()
+            patch.ids.push(q.1)
+            patch.q.push(project2(s.p[q.1].sub(o), n))
+            patch.split_edge(last, (k + 1) % 3, id)
+            last = id
+        }
+    }
+    for v in s.in_face[f] {
+        let id = patch.ids.len()
+        patch.ids.push(v)
+        patch.q.push(project2(s.p[v].sub(o), n))
+        patch.insert(id, s.eps)
+    }
+    patch.relax()
+    let local: Map<u64, u64> = Map.new()
+    for i in 0..patch.ids.len() { local.insert(patch.ids[i], i) }
+    for g in s.segs[f] {
+        let .Some(a) = local.lookup(g.0) else { return false }
+        let .Some(b) = local.lookup(g.1) else { return false }
+        if !patch.constrain(a, b, s.eps) { return false }
+    }
+    patch.relax()
+    for q in patch.tris { out.push(Tri { a: patch.ids[q[0]], b: patch.ids[q[1]], c: patch.ids[q[2]], mat: t.mat }) }
+    true
+}
+
+// Orientation of the coplanar face of the other solid that covers point c:
+// 1 same direction, -1 opposite, 0 none.
+fn Arr.coplanar_side(s: Arr, f: u64, c: Vec3, n: Vec3) -> i64 {
+    for g in s.coplanar[f] {
+        let t = s.tris[g]
+        let m = s.p[t.b].sub(s.p[t.a]).cross(s.p[t.c].sub(s.p[t.a]))
+        let k = std.f64.signum(m.dot(n))
+        let a = s.p[t.b].sub(s.p[t.a]).cross(c.sub(s.p[t.a])).dot(n) * k
+        let b = s.p[t.c].sub(s.p[t.b]).cross(c.sub(s.p[t.b])).dot(n) * k
+        let d = s.p[t.a].sub(s.p[t.c]).cross(c.sub(s.p[t.c])).dot(n) * k
+        if a >= 0.0 && b >= 0.0 && d >= 0.0 { return if k > 0.0 { 1 } else { -1 } }
+    }
+    0
+}
+
+// Emit the patches of one operand that belong to the result.
+fn Arr.collect(s: Arr, first: bool, other: Mesh, op: BoolOp, fill_mat: u64, mut out: Vec<Tri>) -> bool {
+    let subs: Vec<Tri> = []
+    let src: Vec<u64> = []
+    let range = if first { 0..s.na } else { s.na..s.tris.len() }
+    for f in range {
+        if !s.split_face(f, mut subs) { return false }
+        while src.len() < subs.len() { src.push(f) }
+    }
+    let parent: Vec<u64> = []
+    let open: Map<(u64, u64), u64> = Map.new()
+    for i in 0..subs.len() {
+        parent.push(i)
+        let t = subs[i]
+        for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] {
+            let k = edge_key(e.0, e.1)
+            if s.cut.contains(k) { continue }
+            if open.lookup(k) is .Some(j) { join_sets(mut parent, i, j) } else { open.insert(k, i) }
+        }
+    }
+    // Largest triangle of each patch decides for the whole patch.
+    let rep: Map<u64, (f64, u64)> = Map.new()
+    for i in 0..subs.len() {
+        let t = subs[i]
+        let area = s.p[t.b].sub(s.p[t.a]).cross(s.p[t.c].sub(s.p[t.a])).len()
+        let r = find_set(mut parent, i)
+        if area > rep.lookup(r).unwrap_or((-1.0, 0)).0 { rep.insert(r, (area, i)) }
+    }
+    let keep: Map<u64, bool> = Map.new()
+    for r in rep.keys_view() {
+        let i = rep.lookup(r).unwrap_or((0.0, 0)).1
+        let t = subs[i]
+        let c = s.p[t.a].add(s.p[t.b]).add(s.p[t.c]).scale(1.0 / 3.0)
+        let n = s.p[t.b].sub(s.p[t.a]).cross(s.p[t.c].sub(s.p[t.a]))
+        let touch = s.coplanar_side(src[i], c, n)
+        let wanted = if touch != 0 {
+            first && (if op == .Difference { touch < 0 } else { touch > 0 })
+        } else {
+            let inside = winding_number(other, c) > 0.5
+            if op == .Union { !inside } else if op == .Intersection { inside } else if first { !inside } else { inside }
+        }
+        keep.insert(r, wanted)
+    }
+    for i in 0..subs.len() {
+        if keep.lookup(find_set(mut parent, i)).unwrap_or(false) {
+            let t = subs[i]
+            let mat = if first || t.mat != 0 { t.mat } else { fill_mat }
+            if !first && op == .Difference { out.push(Tri { a: t.a, b: t.c, c: t.b, mat }) } else { out.push(Tri { a: t.a, b: t.b, c: t.c, mat }) }
+        }
+    }
+    true
+}
+
+fn try_boolean(a: Mesh, b: Mesh, op: BoolOp, eps: f64) -> Option<Mesh> {
+    let s = Arr.build(a, b, eps)
+    let ta = s.tris.slice(0, s.na)
+    let tb = s.tris.slice(s.na, s.tris.len())
+    let pairs = box_pairs(s.p, ta, tb, eps * 2.0)
+    let na = s.na
+    for q in pairs {
+        let f = q.0
+        let g = q.1 + na
+        let t = s.tris[f]
+        let u = s.tris[g]
+        let ef = s.edge_of[f]
+        let eg = s.edge_of[g]
+        for e in eg { s.vertex_edge(t.a, e); s.vertex_edge(t.b, e); s.vertex_edge(t.c, e) }
+        for e in ef { s.vertex_edge(u.a, e); s.vertex_edge(u.b, e); s.vertex_edge(u.c, e) }
+    }
+    let seen: Set<(u64, u64)> = Set.new()
+    for q in pairs {
+        let ef = s.edge_of[q.0]
+        let eg = s.edge_of[q.1 + na]
+        for e in ef { for f in eg { if seen.insert((e, f)) { s.edge_edge(e, f) } } }
+    }
+    for q in pairs {
+        let t = s.tris[q.0]
+        let u = s.tris[q.1 + na]
+        for v in [t.a, t.b, t.c] { s.vertex_face(v, q.1 + na) }
+        for v in [u.a, u.b, u.c] { s.vertex_face(v, q.0) }
+    }
+    let pierced: Set<(u64, u64)> = Set.new()
+    for q in pairs {
+        let f = q.0
+        let g = q.1 + na
+        for e in s.edge_of[f] { if pierced.insert((e, g)) { s.edge_face(e, g) } }
+        for e in s.edge_of[g] { if pierced.insert((e, f)) { s.edge_face(e, f) } }
+    }
+    for q in pairs { s.pair_segments(q.0, q.1 + na) }
+    let tris: Vec<Tri> = []
+    let fill = a.tris[0].mat
+    if !s.collect(true, b, op, fill, mut tris) || !s.collect(false, a, op, fill, mut tris) { return .None }
+    let out = compact(Mesh { positions: s.p.clone(), tris })
+    if out.tris.is_empty() { return .Some(out) }
+    if !is_closed_oriented(out) { return .None }
+    let clean = simplify_flat(out, eps)
+    .Some(if is_closed_oriented(clean) { clean } else { out })
+}
+
+fn check_operand(m: Mesh, name: str) fails { Bad } {
+    if !valid_coordinates(m) { fail Bad { msg: "${name}: coordinates must be finite and within 1e9" } }
+    let why = manifold_error(m)
+    if !why.is_empty() { fail Bad { msg: "${name} is not a closed solid: ${why}" } }
+    if m.volume() <= 0.0 { fail Bad { msg: "${name} has no positive volume" } }
+}
+
+pub fn boolean(a: Mesh, b: Mesh, op: BoolOp) -> Mesh fails { Bad } {
+    if a.tris.is_empty() { return if op == .Union { b.clone() } else { Mesh.empty() } }
+    if b.tris.is_empty() { return if op == .Intersection { Mesh.empty() } else { a.clone() } }
+    check_operand(a, "first solid")?
+    check_operand(b, "second solid")?
+    let scale = a.bounds().join(b.bounds()).size().len()
+    let eps = 1e-8 * scale
+    if !a.bounds().overlaps(b.bounds(), eps) {
+        if op == .Intersection { return Mesh.empty() }
+        let out = a.clone()
+        if op == .Union { out.append(b) }
+        return out
+    }
+    // Input that touches along an edge or a vertex has no manifold result. Retry
+    // with the second solid nudged by at most a few millionths of the size.
+    for i in 0..6 {
+        let k = i.to_f64() * 1e-6 * scale
+        let nudge = v3(0.5377, 0.7213, 0.4369).rotate(v3(0.0, 0.6, 0.8), i.to_f64() * 2.4).scale(k)
+        if try_boolean(a, b.translate(nudge), op, eps) is .Some(m) { return m }
+    }
+    fail Bad { msg: "boolean failed: the solids self-intersect or touch in a way that cannot be closed" }
+}
+
+pub fn union_solid(a: Mesh, b: Mesh) -> Mesh fails { Bad } { boolean(a, b, .Union)? }
+pub fn difference_solid(a: Mesh, b: Mesh) -> Mesh fails { Bad } { boolean(a, b, .Difference)? }
+pub fn intersection_solid(a: Mesh, b: Mesh) -> Mesh fails { Bad } { boolean(a, b, .Intersection)? }
+
+// Remove vertices that sit inside a flat region or on a straight crease.
+pub fn simplify_flat(m: Mesh, eps: f64) -> Mesh {
+    let tris = m.tris.clone()
+    let alive = Vec.filled<bool>(tris.len(), true)
+    let fans: Vec<Vec<u64>> = []
+    for _p in m.positions { fans.push([]) }
+    for i in 0..tris.len() { for v in [tris[i].a, tris[i].b, tris[i].c] { fans[v].push(i) } }
+    for _pass in 0..12 {
+        let changed = false
+        for v in 0..m.positions.len() {
+            if fans[v].is_empty() { continue }
+            if collapse_target(m.positions, tris, fans, v, eps) is .Some(u) {
+                for i in fans[v].clone() {
+                    let t = tris[i]
+                    if t.a == u || t.b == u || t.c == u {
+                        alive[i] = false
+                        for w in [t.a, t.b, t.c] { if w != v { fans[w].retain({ (j: u64) -> bool => j != i }) } }
+                    } else {
+                        tris[i] = Tri { a: if t.a == v { u } else { t.a }, b: if t.b == v { u } else { t.b }, c: if t.c == v { u } else { t.c }, mat: t.mat }
+                        fans[u].push(i)
+                    }
+                }
+                fans[v].clear()
+                changed = true
+            }
+        }
+        if !changed { break }
+    }
+    let kept: Vec<Tri> = []
+    for i in 0..tris.len() { if alive[i] { kept.push(tris[i]) } }
+    compact(Mesh { positions: m.positions.clone(), tris: kept })
+}
+
+fn plane_through(p: Vec<Vec3>, t: Tri, v: u64, n: Vec3, eps: f64) -> bool {
+    let o = p[v]
+    p[t.a].sub(o).dot(n).abs() <= eps && p[t.b].sub(o).dot(n).abs() <= eps && p[t.c].sub(o).dot(n).abs() <= eps
+}
+
+fn collapse_target(p: Vec<Vec3>, tris: Vec<Tri>, fans: Vec<Vec<u64>>, v: u64, eps: f64) -> Option<u64> {
+    let fan = fans[v].view_of()
+    // First plane: largest triangle. Second plane: largest one off the first.
+    let n1 = Vec3.zero()
+    let mat1: u64 = 0
+    for i in fan { let n = tri_normal(p, tris[i]); if n.len() > n1.len() { n1 = n; mat1 = tris[i].mat } }
+    n1 = n1.norm()
+    let n2 = Vec3.zero()
+    let mat2: u64 = 0
+    for i in fan {
+        let t = tris[i]
+        if t.mat != mat1 || !plane_through(p, t, v, n1, eps) || tri_normal(p, t).dot(n1) < 0.0 {
+            let n = tri_normal(p, t)
+            if n.len() > n2.len() { n2 = n; mat2 = t.mat }
+        }
+    }
+    let creased = n2.len() > 0.0
+    n2 = n2.norm()
+    let ring: Vec<u64> = []
+    let crease: Vec<u64> = []
+    for i in fan {
+        let t = tris[i]
+        let one = t.mat == mat1 && plane_through(p, t, v, n1, eps)
+        let two = creased && t.mat == mat2 && plane_through(p, t, v, n2, eps)
+        if !one && !two { return .None }
+        for w in [t.a, t.b, t.c] { if w != v && !ring.contains(w) { ring.push(w) } }
+    }
+    if creased {
+        for w in ring {
+            // A crease edge separates a face of each plane.
+            let a = false
+            let b = false
+            for i in fan {
+                let t = tris[i]
+                if t.a == w || t.b == w || t.c == w {
+                    if t.mat == mat1 && plane_through(p, t, v, n1, eps) { a = true } else { b = true }
+                }
+            }
+            if a && b { crease.push(w) }
+        }
+        if crease.len() != 2 { return .None }
+        let d = p[crease[1]].sub(p[crease[0]])
+        let q = p[v].sub(p[crease[0]])
+        let l2 = d.dot(d)
+        if l2 <= 0.0 { return .None }
+        let k = q.dot(d) / l2
+        if k <= 0.0 || k >= 1.0 || q.sub(d.scale(k)).len() > eps { return .None }
+    }
+    let best: Option<u64> = .None
+    let best_q: f64 = 0.0
+    let options = if creased { crease } else { ring.clone() }
+    for u in options {
+        // Link condition: exactly two shared neighbours.
+        let shared: u64 = 0
+        let near: Vec<u64> = []
+        for i in fans[u] { for w in [tris[i].a, tris[i].b, tris[i].c] { if w != u && w != v && !near.contains(w) { near.push(w) } } }
+        for w in ring { if near.contains(w) { shared = shared + 1 } }
+        if shared != 2 { continue }
+        let quality: f64 = 1e300
+        for i in fan {
+            let t = tris[i]
+            if t.a == u || t.b == u || t.c == u { continue }
+            let n = if t.mat == mat1 && plane_through(p, t, v, n1, eps) { n1 } else { n2 }
+            let r = Tri { a: if t.a == v { u } else { t.a }, b: if t.b == v { u } else { t.b }, c: if t.c == v { u } else { t.c }, mat: 0 }
+            let long = std.f64.max(p[r.a].dist(p[r.b]), std.f64.max(p[r.b].dist(p[r.c]), p[r.c].dist(p[r.a])))
+            quality = std.f64.min(quality, tri_normal(p, r).dot(n) / std.f64.max(long, 1e-300))
+        }
+        // The value is the smallest height of the new triangles.
+        if quality > eps * 10.0 && quality > best_q { best = .Some(u); best_q = quality }
+    }
+    best
+}
+
+fn tri_normal(p: Vec<Vec3>, t: Tri) -> Vec3 { p[t.b].sub(p[t.a]).cross(p[t.c].sub(p[t.a])) }
+
+fn segment_crosses(a: Vec3, b: Vec3, p: Vec3, q: Vec3, r: Vec3) -> bool {
+    let n = q.sub(p).cross(r.sub(p))
+    let da = a.sub(p).dot(n)
+    let db = b.sub(p).dot(n)
+    let tol = 1e-7 * n.len() * std.f64.max(q.dist(p), r.dist(p))
+    if !((da > tol && db < -tol) || (da < -tol && db > tol)) { return false }
+    let x = a.lerp(b, da / (da - db))
+    let lim = 1e-7 * n.dot(n)
+    q.sub(p).cross(x.sub(p)).dot(n) > lim && r.sub(q).cross(x.sub(q)).dot(n) > lim && p.sub(r).cross(x.sub(r)).dot(n) > lim
+}
+
+// Two faces without a common vertex cross each other.
+pub fn has_self_intersections(m: Mesh) -> bool {
+    let p = m.positions.view_of()
+    for q in box_pairs(m.positions, m.tris, m.tris, 0.0) {
+        if q.0 >= q.1 { continue }
+        let t = m.tris[q.0]
+        let u = m.tris[q.1]
+        let share = false
+        for a in [t.a, t.b, t.c] { if a == u.a || a == u.b || a == u.c { share = true } }
+        if share { continue }
+        for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] { if segment_crosses(p[e.0], p[e.1], p[u.a], p[u.b], p[u.c]) { return true } }
+        for e in [(u.a, u.b), (u.b, u.c), (u.c, u.a)] { if segment_crosses(p[e.0], p[e.1], p[t.a], p[t.b], p[t.c]) { return true } }
+    }
+    false
+}
+
+fn vol_of(a: Mesh, b: Mesh, op: BoolOp) -> f64 {
+    let r = boolean(a, b, op) catch { Bad { .. } => Mesh.empty() }
+    if !r.tris.is_empty() && !is_closed_oriented(r) { return -1.0 }
+    r.volume()
+}
+
+// |A∪B| = |A| + |B| - |A∩B| and |A\B| = |A| - |A∩B| tie the three results.
+fn consistent(a: Mesh, b: Mesh) -> bool {
+    let u = vol_of(a, b, .Union)
+    let d = vol_of(a, b, .Difference)
+    let i = vol_of(a, b, .Intersection)
+    let tol = 1e-4 * (a.volume() + b.volume())
+    u > 0.0 && (u - (a.volume() + b.volume() - i)).abs() < tol && (d - (a.volume() - i)).abs() < tol
+}
+
+test "box booleans" {
+    let a = box_mesh(2.0, 2.0, 2.0)
+    let b = a.translate(v3(1.0, 0.0, 0.0))
+    assert (vol_of(a, b, .Union) - 12.0).abs() < 1e-6
+    assert (vol_of(a, b, .Intersection) - 4.0).abs() < 1e-6
+    assert (vol_of(a, b, .Difference) - 4.0).abs() < 1e-6
+    assert (vol_of(a, box_mesh(1.0, 1.0, 4.0), .Difference) - 6.0).abs() < 1e-6
+    assert (vol_of(a, box_mesh(1.0, 1.0, 1.0), .Difference) - 7.0).abs() < 1e-6
+}
+
+test "identical and flush operands" {
+    let a = box_mesh(2.0, 2.0, 2.0)
+    assert (vol_of(a, a, .Union) - 8.0).abs() < 1e-6
+    assert (vol_of(a, a, .Intersection) - 8.0).abs() < 1e-6
+    assert vol_of(a, a, .Difference) == 0.0
+    assert (vol_of(a, a.translate(v3(2.0, 0.0, 0.0)), .Union) - 16.0).abs() < 1e-6
+    assert (vol_of(a, box_mesh(1.0, 1.0, 1.0).translate(v3(0.5, 0.5, 1.5)), .Union) - 9.0).abs() < 1e-6
+}
+
+test "flat faces are simplified" {
+    let a = box_mesh(2.0, 2.0, 2.0)
+    let r = boolean(a, a.translate(v3(1.0, 0.0, 0.0)), .Union) catch { Bad { .. } => Mesh.empty() }
+    assert r.triangle_count() == 12
+}
+
+test "curved operands stay closed" {
+    let s = sphere_mesh(1.0, 32, 16)
+    assert consistent(s, sphere_mesh(0.7, 32, 16).translate(v3(0.6, 0.0, 0.0)))
+    assert consistent(box_mesh(2.0, 2.0, 2.0), sphere_mesh(1.3, 24, 16))
+    assert consistent(s, cyl_mesh(0.3, 3.0, 32))
+    assert consistent(cyl_mesh(1.0, 1.0, 32), cyl_mesh(0.5, 2.0, 32).rotate(0, 90.0))
+}
+
+test "many random placements stay closed" {
+    let a = cyl_mesh(1.0, 1.5, 24)
+    for i in 0..40 {
+        let k = i.to_f64()
+        let b = box_mesh(1.0, 0.7, 1.2).rotate(0, k * 37.0).rotate(2, k * 15.0).translate(v3((k * 0.71).sin(), (k * 1.3).cos() * 0.8, (k * 0.37).sin() * 0.6))
+        assert consistent(a, b)
+    }
+}
+
+test "drilled plate" {
+    let m = box_mesh(4.0, 3.0, 1.0)
+    for q in rect_loop(2.0, 2.0) {
+        m = boolean(m, cyl_mesh(0.2, 3.0, 24).translate(v3(q.x, q.y, 0.0)), .Difference) catch { Bad { .. } => Mesh.empty() }
+    }
+    assert is_closed_oriented(m)
+    assert m.volume() > 11.4 && m.volume() < 11.6
+}
+
+test "manifold checks" {
+    let a = box_mesh(2.0, 2.0, 2.0)
+    let pinch = a.clone()
+    pinch.append(a.translate(v3(2.0, 2.0, 2.0)))
+    assert !is_closed_oriented(weld_mesh(pinch))
+    let two = a.clone()
+    two.append(a.translate(v3(5.0, 0.0, 0.0)))
+    assert is_closed_oriented(two) && !is_single_shell(two) && is_single_shell(a)
+    let crossed = a.clone()
+    crossed.append(a.translate(v3(0.7, 0.4, 0.3)))
+    assert has_self_intersections(crossed) && !has_self_intersections(a)
+    assert !valid_coordinates(a.translate(v3(1e9, 0.0, 0.0)))
+}
