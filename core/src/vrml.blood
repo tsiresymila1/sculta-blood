@@ -1,0 +1,394 @@
+namespace sculta_core
+
+// X3D and VRML97 share one set of nodes in two notations. Y is up and lengths
+// are meters.
+
+const LIST_FIELDS: str = " point coordIndex texCoordIndex colorIndex color url "
+
+// One node. `inner` holds its child nodes, already written.
+fn vrml_node(old: bool, slot: str, def: str, kind: str, fields: Vec<(str, str)>, inner: str) -> str {
+    if !old {
+        let out = "<${kind}${if def.is_empty() { "" } else { " DEF=\"${def}\"" }}"
+        for f in fields { out.push(" ${f.0}=\"${f.1.replace("\"", "&quot;")}\"") }
+        out.push(if inner.is_empty() { "/>" } else { ">${inner}</${kind}>" })
+        return out
+    }
+    let out = "${if slot == "children" { "" } else { "${slot} " }}${if def.is_empty() { "" } else { "DEF ${def} " }}${kind} {"
+    for f in fields { out.push(if LIST_FIELDS.contains(" ${f.0} ") { " ${f.0} [${f.1}]" } else { " ${f.0} ${if f.1 == "true" { "TRUE" } else if f.1 == "false" { "FALSE" } else { f.1.clone() }}" }) }
+    if !inner.is_empty() { out.push(if kind == "Transform" || kind == "Group" { " children [\n${inner}]" } else { " ${inner}" }) }
+    out.push("}\n")
+    out
+}
+
+// Node names may not hold spaces and must be unique.
+fn vrml_name(t: str, mut taken: Vec<str>) -> str { usd_name(t, mut taken) }
+
+fn vrml_shape(s: Scene, m: Mesh, origin: Vec3, mat: u64, stem: str, smooth: f64, old: bool, mut taken: Vec<str>) -> str {
+    let k = s.materials[mat]
+    let look = vrml_node(old, "material", vrml_name(k.name, mut taken), "Material", [("diffuseColor", xyz(k.color, " ")), ("emissiveColor", xyz(k.emissive, " ")), ("specularColor", xyz(v3(0.04, 0.04, 0.04).lerp(k.color, k.metallic), " ")), ("shininess", fmt_f64(std.f64.clamp(1.0 - k.roughness, 0.0, 1.0))), ("transparency", fmt_f64(1.0 - k.alpha * (1.0 - 0.8 * k.transmission)))], "")
+    if k.texture != NO_IMAGE && !stem.is_empty() { look.push(vrml_node(old, "texture", "", "ImageTexture", [("url", "\"${uri_text(texture_file(s, stem, k.texture))}\"")], "")) }
+    let ids: Map<u64, u64> = Map.new()
+    let points = ""
+    let index = ""
+    let uvs = ""
+    let hues = ""
+    let count = ""
+    let n: u64 = 0
+    let painted = false
+    for t in m.tris { if t.mat == mat && t.painted() { painted = true; break } }
+    for t in m.tris {
+        if t.mat != mat { continue }
+        for v in [t.a, t.b, t.c] {
+            let id = ids.lookup(v).unwrap_or(ids.len())
+            if id == ids.len() { ids.insert(v, id); points.push(xyz(usd_turn(m.positions[v].sub(origin).scale(s.unit)), " ")); points.push(", ") }
+            std.text.push_u64(mut index, id)
+            index.push(" ")
+        }
+        index.push("-1 ")
+        if k.texture != NO_IMAGE { for q in [t.uv.a, t.uv.b, t.uv.c] { uvs.push("${fmt_f64(q.x)} ${fmt_f64(q.y)}, ") } }
+        if painted { for q in [t.tint.a, t.tint.b, t.tint.c] { hues.push(xyz(unpack_color(q).mul(k.color), " ")); hues.push(", ") } }
+        count.push("${3 * n} ${3 * n + 1} ${3 * n + 2} -1 ")
+        n = n + 1
+    }
+    let fields: Vec<(str, str)> = [("solid", "${!k.double_sided}"), ("creaseAngle", fmt_f64(deg_to_rad(smooth))), ("coordIndex", index.trim())]
+    let inner = vrml_node(old, "coord", "", "Coordinate", [("point", points.trim())], "")
+    if k.texture != NO_IMAGE { fields.push(("texCoordIndex", count.trim())); inner.push(vrml_node(old, "texCoord", "", "TextureCoordinate", [("point", uvs.trim())], "")) }
+    if painted { fields.push(("colorIndex", count.trim())); inner.push(vrml_node(old, "color", "", "Color", [("color", hues.trim())], "")) }
+    vrml_node(old, "children", "", "Shape", [], "${vrml_node(old, "appearance", "", "Appearance", [], look)}${vrml_node(old, "geometry", "", "IndexedFaceSet", fields, inner)}")
+}
+
+fn vrml_group(s: Scene, all: Vec<Group3>, at: u64, stem: str, old: bool, mut taken: Vec<str>) -> str {
+    let out = ""
+    let here = s.group_origin(all[at].path)
+    for it in s.items {
+        if group_of(all, it.group) != at { continue }
+        let shapes = ""
+        for k in part_materials(it.mesh) { shapes.push(vrml_shape(s, it.mesh, it.origin(), k, stem, it.smooth, old, mut taken)) }
+        out.push(vrml_node(old, "children", vrml_name(it.name, mut taken), "Transform", [("translation", xyz(usd_turn(it.origin().sub(here).scale(s.unit)), " "))], shapes))
+    }
+    for i in 1..all.len() { if all[i].parent == at { out.push(vrml_node(old, "children", vrml_name(last_name(all[i].path), mut taken), "Transform", [("translation", xyz(usd_turn(s.group_origin(all[i].path).sub(here).scale(s.unit)), " "))], vrml_group(s, all, i, stem, old, mut taken))) } }
+    out
+}
+
+// Text of an X3D file, or of a VRML97 one when `old`.
+pub fn export_x3d(s: Scene, stem: str, old: bool) -> str {
+    let taken: Vec<str> = []
+    let body = vrml_group(s, group_tree(s), 0, stem, old, mut taken)
+    if old { "#VRML V2.0 utf8\n# sculta-blood\n${body}" } else { "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<X3D profile=\"Interchange\" version=\"3.3\"><head><meta name=\"generator\" content=\"sculta-blood\"/></head><Scene>${body}</Scene></X3D>\n" }
+}
+
+// ---- reading ----
+
+// Fields hold plain text; lists have lost their brackets.
+struct Vnode { kind: str, def: str, use_: str, tag: str, f: Map<str, str>, kids: Vec<u64> }
+
+struct Vrml { n: Vec<Vnode>, defs: Map<str, u64>, mats: Vec<Material>, images: Vec<Image>, notes: Vec<str>, parts: Vec<Piece>, visits: u64, segs: u64 }
+
+fn x3d_bad() -> Bad { bad_file("X3D or VRML") }
+
+fn Vrml.field(d: Vrml, at: u64, name: str) -> str { if d.n[at].tag.is_empty() { d.n[at].f.lookup(name).unwrap_or("") } else { plain_xml(xml_attr(d.n[at].tag, name)) } }
+
+fn Vrml.nums(d: Vrml, at: u64, name: str) -> Vec<f64> fails { Bad } {
+    let out: Vec<f64> = []
+    for w in words(d.field(at, name).replace(",", " ").replace("\n", " ")) { let x = read_num(if w.starts_with("+") { w[1..w.len()].clone() } else { w }, "X3D or VRML")?; if !(x.abs() < 1e100) { fail x3d_bad() }; out.push(x) }
+    out
+}
+
+fn Vrml.vec(d: Vrml, at: u64, name: str, or: Vec3) -> Vec3 fails { Bad } { let v = d.nums(at, name)?; if v.len() >= 3 { v3(v[0], v[1], v[2]) } else { or } }
+
+fn Vrml.num(d: Vrml, at: u64, name: str, or: f64) -> f64 fails { Bad } { let v = d.nums(at, name)?; if v.is_empty() { or } else { v[0] } }
+
+fn Vrml.is(d: Vrml, at: u64, name: str, or: bool) -> bool { let t = d.field(at, name).trim().lower(); if t.is_empty() { or } else { t == "true" } }
+
+fn Vrml.whole(d: Vrml, at: u64, name: str) -> Vec<i64> fails { Bad } {
+    let out: Vec<i64> = []
+    for w in words(d.field(at, name).replace(",", " ").replace("\n", " ")) { out.push(std.num.parse_i64(w) catch { _ => fail x3d_bad() }) }
+    out
+}
+
+// The node itself, or the one it reuses.
+fn Vrml.real(d: Vrml, at: u64) -> u64 { if d.n[at].use_.is_empty() { at } else { d.defs.lookup(d.n[at].use_).unwrap_or(at) } }
+
+fn Vrml.kid(d: Vrml, at: u64, kinds: str) -> Option<u64> {
+    for k in d.n[at].kids { let r = d.real(k); if kinds.contains(" ${d.n[r].kind} ") { return .Some(r) } }
+    .None
+}
+
+fn Vrml.note(mut d: Vrml, t: str) { if !d.notes.contains(t) { d.notes.push(t.clone()) } }
+
+// VRML97 words; quoted text keeps its opening quote.
+fn vrml_words(b: Vec<u8>) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    let n = b.len()
+    while i < n {
+        let c = b[i]
+        if c <= 32u8 || c == 44u8 { i = i + 1; continue }
+        if c == 35u8 { i = std.bytes.find_byte(b, i, n, 10u8); continue }
+        if c == 34u8 {
+            let j = i + 1
+            while j < n && b[j] != 34u8 { j = j + (if b[j] == 92u8 { 2 } else { 1 }) }
+            out.push(std.text.from_utf8_lossy(b[i..std.num.min(j, n)]))
+            i = j + 1
+            continue
+        }
+        if c == 91u8 || c == 93u8 || c == 123u8 || c == 125u8 { out.push(std.text.from_utf8_lossy(b[i..i + 1])); i = i + 1; continue }
+        let j = i
+        while j < n && b[j] > 32u8 && b[j] != 44u8 && b[j] != 34u8 && b[j] != 35u8 && b[j] != 91u8 && b[j] != 93u8 && b[j] != 123u8 && b[j] != 125u8 { j = j + 1 }
+        out.push(std.text.from_utf8_lossy(b[i..j]))
+        i = j
+    }
+    out
+}
+
+fn is_capital(t: str) -> bool { !t.is_empty() && t.byte(0) >= 65u8 && t.byte(0) <= 90u8 && t != "TRUE" && t != "FALSE" && t != "NULL" }
+
+// A node at word `i`: DEF name Kind { ... }, or USE name.
+fn Vrml.read_node(mut d: Vrml, w: Vec<str>, mut i: u64, depth: u64) -> u64 fails { Bad } {
+    if depth > 200 || i + 1 >= w.len() { fail x3d_bad() }
+    let id = d.n.len()
+    d.n.push(Vnode { kind: "", def: "", use_: "", tag: "", f: Map.new(), kids: [] })
+    if w[i] == "USE" { d.n[id].use_ = w[i + 1].clone(); i = i + 2; return id }
+    if w[i] == "DEF" { d.n[id].def = w[i + 1].clone(); d.defs.insert(w[i + 1].clone(), id); i = i + 2 }
+    if i + 1 >= w.len() || w[i + 1] != "{" { fail x3d_bad() }
+    d.n[id].kind = w[i].clone()
+    i = i + 2
+    loop {
+        if i >= w.len() { fail x3d_bad() }
+        if w[i] == "}" { i = i + 1; return id }
+        if w[i] == "ROUTE" { i = i + 4; continue }
+        // Definitions inside nodes are rare: step over them.
+        if w[i] == "PROTO" || w[i] == "EXTERNPROTO" { skip_proto(w, mut i); continue }
+        let name = w[i].clone()
+        i = i + 1
+        let many = i < w.len() && w[i] == "["
+        if many { i = i + 1 }
+        let text = ""
+        loop {
+            if i >= w.len() { fail x3d_bad() }
+            if many && w[i] == "]" { i = i + 1; break }
+            if w[i] == "USE" || w[i] == "DEF" || (is_capital(w[i]) && i + 1 < w.len() && w[i + 1] == "{") { let k = d.read_node(w, mut i, depth + 1)?; d.n[id].kids.push(k); if !many { break }; continue }
+            let c = w[i].byte(0)
+            let plain = is_digit(c) || c == 45u8 || c == 43u8 || c == 46u8 || c == 34u8 || w[i] == "TRUE" || w[i] == "FALSE" || w[i] == "NULL"
+            if !plain { if many { fail x3d_bad() }; break }
+            if !text.is_empty() { text.push(" ") }
+            text.push(if c == 34u8 { w[i][1..w[i].len()].clone() } else { w[i].clone() })
+            i = i + 1
+        }
+        d.n[id].f.insert(name, text)
+    }
+}
+
+fn skip_proto(w: Vec<str>, mut i: u64) {
+    let blocks: u64 = if w[i] == "PROTO" { 2 } else { 1 }
+    let depth: u64 = 0
+    while i < w.len() && blocks > 0 {
+        if w[i] == "[" || w[i] == "{" { depth = depth + 1 }
+        if (w[i] == "]" || w[i] == "}") && depth > 0 { depth = depth - 1; if depth == 0 { blocks = blocks - 1 } }
+        i = i + 1
+    }
+}
+
+fn Vrml.points(d: Vrml, at: u64, kinds: str, name: str, wide: u64) -> Vec<Vec3> fails { Bad } {
+    let .Some(k) = d.kid(at, kinds) else { return [] }
+    let v = d.nums(k, name)?
+    let step = if kinds.contains("ColorRGBA") && d.n[k].kind == "ColorRGBA" { 4 } else { wide }
+    let out: Vec<Vec3> = []
+    for i in 0..v.len() / step { out.push(v3(v[step * i], v[step * i + 1], if wide > 2 { v[step * i + 2] } else { 0.0 })) }
+    out
+}
+
+fn or_usual(v: Vec<f64>, usual: Vec<f64>) -> Vec<f64> { if v.is_empty() { usual.clone() } else { v.clone() } }
+
+// A cross-section in the xz plane carried along a spine.
+fn Vrml.extrusion(d: Vrml, at: u64) -> Mesh fails { Bad } {
+    let c = or_usual(d.nums(at, "crossSection")?, [1.0, 1.0, 1.0, -1.0, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0])
+    let s = or_usual(d.nums(at, "spine")?, [0.0, 0.0, 0.0, 0.0, 1.0, 0.0])
+    let k = or_usual(d.nums(at, "scale")?, [1.0, 1.0])
+    let o = or_usual(d.nums(at, "orientation")?, [0.0, 0.0, 1.0, 0.0])
+    let sec: Vec<Vec2> = []
+    for i in 0..c.len() / 2 { let p = v2(c[2 * i], c[2 * i + 1]); if sec.is_empty() || p.sub(sec[sec.len() - 1]).len() > 0.0 { sec.push(p) } }
+    if sec.len() > 1 && sec[0].sub(sec[sec.len() - 1]).len() == 0.0 { sec.truncate(sec.len() - 1) }
+    let n = s.len() / 3
+    if sec.len() < 3 || n < 2 || k.len() < 2 || o.len() < 4 { fail x3d_bad() }
+    let p: Vec<Vec3> = []
+    for i in 0..n { p.push(v3(s[3 * i], s[3 * i + 1], s[3 * i + 2])) }
+    let closed = n > 2 && p[0].dist(p[n - 1]) == 0.0
+    // Across the bend at each point; straight stretches take a neighbour's.
+    let ys: Vec<Vec3> = []
+    let zs: Vec<Vec3> = []
+    for i in 0..n {
+        let a = if i > 0 { p[i - 1] } else if closed { p[n - 2] } else { p[0] }
+        let b = if i + 1 < n { p[i + 1] } else if closed { p[1] } else { p[n - 1] }
+        ys.push(b.sub(a).norm())
+        zs.push(b.sub(p[i]).cross(a.sub(p[i])).norm())
+    }
+    let first: Option<Vec3> = .None
+    for z in zs { if first.is_none() && z.len() > 0.5 { first = .Some(z) } }
+    let z = first.unwrap_or(transport(unit_axis(2), unit_axis(1), ys[0]))
+    let rings: Vec<Vec<Vec3>> = []
+    for i in 0..(if closed { n - 1 } else { n }) {
+        if zs[i].len() > 0.5 { z = if zs[i].dot(z) < 0.0 { zs[i].neg() } else { zs[i] } }
+        let x = ys[i].cross(z).norm()
+        let (a, b) = (std.num.min(i, k.len() / 2 - 1), std.num.min(i, o.len() / 4 - 1))
+        let turn = turn_of([o[4 * b], o[4 * b + 1], o[4 * b + 2], o[4 * b + 3]])
+        let ring: Vec<Vec3> = []
+        for q in sec { let w = turn.apply(v3(q.x * k[2 * a], 0.0, q.y * k[2 * a + 1])); ring.push(p[i].add(x.scale(w.x)).add(ys[i].scale(w.y)).add(z.scale(w.z))) }
+        rings.push(ring)
+    }
+    let m = skin(rings, closed)
+    if m.volume() < 0.0 { m.flip() }
+    m
+}
+
+fn Vrml.geometry(mut d: Vrml, at: u64) -> Mesh fails { Bad } {
+    let kind = d.n[at].kind.clone()
+    // Primitives stand along y.
+    let up = Affine.rotation(unit_axis(0), -std.f64.HALF_PI)
+    if kind == "Box" { let s = d.vec(at, "size", v3(2.0, 2.0, 2.0))?; return box_mesh(s.x, s.y, s.z) }
+    if kind == "Sphere" { return sphere_mesh(d.num(at, "radius", 1.0)?, d.segs, std.num.max(d.segs / 2, 6)).transform(up) }
+    if kind == "Cylinder" { return cyl_mesh(d.num(at, "radius", 1.0)?, d.num(at, "height", 2.0)?, d.segs).transform(up) }
+    if kind == "Cone" { return cone_mesh(d.num(at, "bottomRadius", 1.0)?, 0.0, d.num(at, "height", 2.0)?, d.segs).transform(up) }
+    if kind == "Extrusion" { return d.extrusion(at)? }
+    let m = Mesh.empty()
+    if kind == "ElevationGrid" {
+        let (nx, nz) = (d.num(at, "xDimension", 0.0)?, d.num(at, "zDimension", 0.0)?)
+        let h = d.nums(at, "height")?
+        if nx < 2.0 || nz < 2.0 || nx * nz > h.len().to_f64() { fail x3d_bad() }
+        let (w, l) = (nx.to_u64(), nz.to_u64())
+        let (dx, dz) = (d.num(at, "xSpacing", 1.0)?, d.num(at, "zSpacing", 1.0)?)
+        for j in 0..l { for i in 0..w { let _ = m.vertex(v3(i.to_f64() * dx, h[j * w + i], j.to_f64() * dz)) } }
+        for j in 0..l - 1 { for i in 0..w - 1 { m.quad(j * w + i, (j + 1) * w + i, (j + 1) * w + i + 1, j * w + i + 1) } }
+        return m
+    }
+    let known = " IndexedFaceSet IndexedTriangleSet TriangleSet IndexedTriangleStripSet TriangleStripSet IndexedTriangleFanSet TriangleFanSet "
+    if !known.contains(" ${kind} ") { d.note("${kind} shapes were left out"); return m }
+    for p in d.points(at, " Coordinate CoordinateDouble ", "point", 3)? { let _ = m.vertex(p) }
+    let uvs = d.points(at, " TextureCoordinate ", "point", 2)?
+    let hues = d.points(at, " Color ColorRGBA ", "color", 3)?
+    // Faces as runs of corners: vertex, coordinate, color.
+    let faces: Vec<Vec<(u64, u64, u64)>> = []
+    let index = d.whole(at, if kind == "IndexedFaceSet" { "coordIndex" } else { "index" })?
+    if !kind.starts_with("Indexed") { index = []; for i in 0..m.positions.len() { index.push(i.to_i64()) } }
+    let uv_at = d.whole(at, "texCoordIndex")?
+    let hue_at = d.whole(at, "colorIndex")?
+    let each = d.is(at, "colorPerVertex", true)
+    let cur: Vec<(u64, u64, u64)> = []
+    let runs = if kind == "TriangleStripSet" { d.whole(at, "stripCount")? } else if kind == "TriangleFanSet" { d.whole(at, "fanCount")? } else { Vec.new<i64>() }
+    let run: u64 = 0
+    for i in 0..index.len() {
+        let x = index[i]
+        if x >= 0 {
+            if x.to_u64() >= m.positions.len() { fail x3d_bad() }
+            let t = if i < uv_at.len() { uv_at[i] } else { x }
+            let h = if !each { let f = faces.len(); if f < hue_at.len() { hue_at[f] } else { f.to_i64() } } else if i < hue_at.len() { hue_at[i] } else { x }
+            cur.push((x.to_u64(), if t < 0 { std.u64.MAX } else { t.to_u64() }, if h < 0 { std.u64.MAX } else { h.to_u64() }))
+        }
+        let full = if kind.ends_with("TriangleSet") { cur.len() == 3 } else if run < runs.len() { cur.len().to_i64() >= runs[run] } else { x < 0 }
+        if (full || i + 1 == index.len()) && !cur.is_empty() {
+            run = run + 1
+            if kind.ends_with("StripSet") { for k in 2..cur.len() { faces.push(if k % 2 == 0 { [cur[k - 2], cur[k - 1], cur[k]] } else { [cur[k - 1], cur[k - 2], cur[k]] }) } } else if kind.ends_with("FanSet") { for k in 2..cur.len() { faces.push([cur[0], cur[k - 1], cur[k]]) } } else if cur.len() >= 3 { faces.push(cur) }
+            cur = []
+        }
+    }
+    let ccw_ = d.is(at, "ccw", true)
+    for f in faces {
+        let q = Polygon { ids: [], uvs: [], hues: [], mat: 0 }
+        for k in 0..f.len() {
+            let c = if ccw_ { f[k] } else { f[f.len() - 1 - k] }
+            q.ids.push(c.0)
+            if c.1 < uvs.len() { q.uvs.push(v2(uvs[c.1].x, uvs[c.1].y)) }
+            if c.2 < hues.len() { q.hues.push(pack_color(hues[c.2])) }
+        }
+        m.polygon(q)
+    }
+    m
+}
+
+fn Vrml.material(mut d: Vrml, shape: u64, painted: bool, side: Side) -> u64 fails { Bad } {
+    let k = Material { name: "material", color: if painted { v3(1.0, 1.0, 1.0) } else { v3(0.8, 0.8, 0.8) } }
+    let .Some(a) = d.kid(shape, " Appearance ") else { return if painted { add_material(mut d.mats, k) } else { 0 } }
+    if d.kid(a, " Material PhysicalMaterial TwoSidedMaterial ") is .Some(q) {
+        if !d.n[q].def.is_empty() { k.name = d.n[q].def.clone() }
+        let pbr = d.n[q].kind == "PhysicalMaterial"
+        // Colors at the corners replace the diffuse color.
+        if !painted { k.color = d.vec(q, if pbr { "baseColor" } else { "diffuseColor" }, if pbr { v3(1.0, 1.0, 1.0) } else { v3(0.8, 0.8, 0.8) })? }
+        k.emissive = d.vec(q, "emissiveColor", Vec3.zero())?
+        k.alpha = std.f64.clamp(1.0 - d.num(q, "transparency", 0.0)?, 0.0, 1.0)
+        k.roughness = std.f64.clamp(if pbr { d.num(q, "roughness", 1.0)? } else { 1.0 - d.num(q, "shininess", 0.2)? }, 0.0, 1.0)
+        if pbr { k.metallic = std.f64.clamp(d.num(q, "metallic", 1.0)?, 0.0, 1.0) }
+    }
+    if d.kid(a, " ImageTexture ") is .Some(q) {
+        let link = d.field(q, "url").trim()
+        // Several addresses may be given; the first is the best one.
+        if link.starts_with("\"") { link = link.split("\"")[1].clone() }
+        k.texture = side.picture(link, mut d.images, mut d.notes)
+        if k.texture != NO_IMAGE { k.color = v3(1.0, 1.0, 1.0) }
+    }
+    add_material(mut d.mats, k)
+}
+
+fn turn_of(v: Vec<f64>) -> Affine { if v.len() == 4 && v3(v[0], v[1], v[2]).len() > 0.0 { Affine.rotation(v3(v[0], v[1], v[2]).norm(), v[3]) } else { SAME_PLACE } }
+
+fn Vrml.visit(mut d: Vrml, ref_: u64, parent: Affine, path: str, side: Side, depth: u64) fails { Bad } {
+    d.visits = d.visits + 1
+    if depth > 100 || d.visits > 5000000 { fail Bad { msg: "the scene is nested too deeply or has too many parts" } }
+    let at = d.real(ref_)
+    let kind = d.n[at].kind.clone()
+    let world = parent
+    if kind == "Transform" {
+        let c = d.vec(at, "center", Vec3.zero())?
+        let lean = turn_of(d.nums(at, "scaleOrientation")?)
+        for a in [shifted_by(d.vec(at, "translation", Vec3.zero())?.add(c)), turn_of(d.nums(at, "rotation")?), lean, Affine.scaling(d.vec(at, "scale", v3(1.0, 1.0, 1.0))?), inverse_frame(lean), shifted_by(c.neg())] { world = then(world, a) }
+    }
+    if kind == "Inline" { d.note("files it includes were left out") }
+    let kids = d.n[at].kids.clone()
+    if kind == "Switch" { let k = d.num(at, "whichChoice", -1.0)?; kids = if k >= 0.0 && k < kids.len().to_f64() { [kids[k.to_u64()]] } else { Vec.new<u64>() } }
+    if kind == "LOD" { kids.truncate(1) }
+    let name = d.n[at].def.replace("/", "_")
+    let own = Mesh.empty()
+    let shapes: Vec<u64> = if kind == "Shape" { [at] } else { [] }
+    for k in kids { if d.n[d.real(k)].kind == "Shape" { shapes.push(d.real(k)) } }
+    for q in shapes {
+        for g in d.n[q].kids.clone() {
+            let r = d.real(g)
+            if d.n[r].kind == "Appearance" { continue }
+            let m = d.geometry(r)?
+            let painted = any_painted(m.tris)
+            m.set_material(d.material(q, painted, side)?)
+            own.append(m)
+        }
+    }
+    if !own.tris.is_empty() { d.parts.push(Piece { name: if name.is_empty() { "part" } else { name.clone() }, group: path.clone(), mesh: own.transform(world) }) }
+    if kind == "Shape" { return }
+    for k in kids { if d.n[d.real(k)].kind != "Shape" { d.visit(k, world, joined_path(path, name), side, depth + 1)? } }
+}
+
+fn import_x3d(b: Vec<u8>, unit: f64, segs: u64, side: Side) -> Imported fails { Bad } {
+    let d = Vrml { n: [], defs: Map.new(), mats: [default_material()], images: [], notes: [], parts: [], visits: 0, segs }
+    let k: f64 = 1.0
+    let roots: Vec<u64> = []
+    if b.len() > 5 && b[0] == 35u8 {
+        if std.bytes.find(b, 0, std.num.min(b.len(), 12), "V1.0") < 12 { fail Bad { msg: "VRML 1.0 is not supported; save the file as VRML 2.0 (VRML97)" } }
+        let w = vrml_words(b)
+        let i: u64 = 0
+        while i < w.len() { if w[i] == "ROUTE" { i = i + 4 } else if w[i] == "PROTO" || w[i] == "EXTERNPROTO" { skip_proto(w, mut i); d.note("custom node types were left out") } else { roots.push(d.read_node(w, mut i, 0)?) } }
+    } else {
+        let x = read_xml(b, "X3D")?
+        if x[0].name != "X3D" { fail x3d_bad() }
+        for i in 0..x.len() {
+            let def = xml_attr(x[i].tag, "DEF")
+            if !def.is_empty() { d.defs.insert(def.clone(), i) }
+            d.n.push(Vnode { kind: x[i].name.clone(), def, use_: xml_attr(x[i].tag, "USE"), tag: x[i].tag.clone(), f: Map.new(), kids: x[i].kids.clone() })
+            if x[i].name == "Scene" { roots.push(i) }
+            if x[i].name == "unit" && xml_attr(x[i].tag, "category") == "length" { k = read_num(xml_attr(x[i].tag, "conversionFactor"), "X3D")? }
+        }
+    }
+    if !(k > 0.0 && k < 1e9) { fail x3d_bad() }
+    k = k / unit
+    let up = Affine { cx: v3(k, 0.0, 0.0), cy: v3(0.0, 0.0, k), cz: v3(0.0, -k, 0.0), t: Vec3.zero() }
+    for r in roots { d.visit(r, up, "", side, 0)? }
+    let out = assembled(d.parts, d.mats, d.images)
+    out.notes = d.notes.clone()
+    out
+}

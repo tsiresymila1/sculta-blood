@@ -102,8 +102,8 @@ fn tidy_path(g: str) -> str {
     std.text.join(out, "/")
 }
 
-fn usd_picture(s: Scene, at: str, name: str, id: u64, color: bool, more: str, output: str) -> str {
-    "        def Shader \"${name}\"\n        {\n            uniform token info:id = \"UsdUVTexture\"\n            asset inputs:file = @${texture_file(s, "textures/a", id)}@\n            float2 inputs:st.connect = <${at}/st.outputs:result>\n            token inputs:wrapS = \"repeat\"\n            token inputs:wrapT = \"repeat\"\n            token inputs:sourceColorSpace = \"${if color { "sRGB" } else { "raw" }}\"\n${more}            ${output}\n        }\n"
+fn usd_picture(s: Scene, stem: str, at: str, name: str, id: u64, color: bool, more: str, output: str) -> str {
+    "        def Shader \"${name}\"\n        {\n            uniform token info:id = \"UsdUVTexture\"\n            asset inputs:file = @${texture_file(s, stem, id)}@\n            float2 inputs:st.connect = <${at}/st.outputs:result>\n            token inputs:wrapS = \"repeat\"\n            token inputs:wrapT = \"repeat\"\n            token inputs:sourceColorSpace = \"${if color { "sRGB" } else { "raw" }}\"\n${more}            ${output}\n        }\n"
 }
 
 // Whether any face of a material has colors of its own.
@@ -112,13 +112,13 @@ fn paints(s: Scene, mat: u64) -> bool {
     false
 }
 
-fn usd_material(s: Scene, i: u64, mut out: str) {
+fn usd_material(s: Scene, stem: str, i: u64, mut out: str) {
     let m = s.materials[i].clone()
     let at = "/Root/Materials/m${i}"
     let c = m.color.linear()
     // The preview surface has no transmission: clear glass becomes thin.
     let opacity = m.alpha * (1.0 - 0.8 * m.transmission)
-    out.push("    def Material \"m${i}\"\n    {\n        token outputs:surface.connect = <${at}/surface.outputs:surface>\n        def Shader \"surface\"\n        {\n            uniform token info:id = \"UsdPreviewSurface\"\n")
+    out.push("    def Material \"m${i}\" (\n        displayName = ${json_text(m.name)}\n    )\n    {\n        token outputs:surface.connect = <${at}/surface.outputs:surface>\n        def Shader \"surface\"\n        {\n            uniform token info:id = \"UsdPreviewSurface\"\n")
     let painted = m.texture == NO_IMAGE && paints(s, i)
     if painted { out.push("            color3f inputs:diffuseColor.connect = <${at}/paint.outputs:result>\n") } else if m.texture == NO_IMAGE { out.push("            color3f inputs:diffuseColor = ${usd_vec(c)}\n") } else { out.push("            color3f inputs:diffuseColor.connect = <${at}/color.outputs:rgb>\n") }
     if m.rough_map == NO_IMAGE { out.push("            float inputs:roughness = ${fmt_f64(m.roughness)}\n            float inputs:metallic = ${fmt_f64(m.metallic)}\n") } else { out.push("            float inputs:roughness.connect = <${at}/rough.outputs:g>\n            float inputs:metallic.connect = <${at}/rough.outputs:b>\n") }
@@ -129,22 +129,27 @@ fn usd_material(s: Scene, i: u64, mut out: str) {
     if painted { out.push("        def Shader \"paint\"\n        {\n            uniform token info:id = \"UsdPrimvarReader_float3\"\n            string inputs:varname = \"displayColor\"\n            float3 inputs:fallback = ${usd_vec(c)}\n            float3 outputs:result\n        }\n") }
     if m.textured() {
         out.push("        def Shader \"st\"\n        {\n            uniform token info:id = \"UsdPrimvarReader_float2\"\n            string inputs:varname = \"st\"\n            float2 outputs:result\n        }\n")
-        if m.texture != NO_IMAGE { out.push(usd_picture(s, at, "color", m.texture, true, "            float4 inputs:scale = (${xyz(c, ", ")}, 1)\n", "float3 outputs:rgb")) }
-        if m.normal_map != NO_IMAGE { out.push(usd_picture(s, at, "normal", m.normal_map, false, "            float4 inputs:scale = (2, 2, 2, 1)\n            float4 inputs:bias = (-1, -1, -1, 0)\n", "float3 outputs:rgb")) }
-        if m.emissive_map != NO_IMAGE { out.push(usd_picture(s, at, "glow", m.emissive_map, true, "            float4 inputs:scale = (${xyz(glow, ", ")}, 1)\n", "float3 outputs:rgb")) }
-        if m.rough_map != NO_IMAGE { out.push(usd_picture(s, at, "rough", m.rough_map, false, "            float4 inputs:scale = (1, ${fmt_f64(m.roughness)}, ${fmt_f64(m.metallic)}, 1)\n", "float outputs:g\n            float outputs:b")) }
+        if m.texture != NO_IMAGE { out.push(usd_picture(s, stem, at, "color", m.texture, true, "            float4 inputs:scale = (${xyz(c, ", ")}, 1)\n", "float3 outputs:rgb")) }
+        if m.normal_map != NO_IMAGE { out.push(usd_picture(s, stem, at, "normal", m.normal_map, false, "            float4 inputs:scale = (2, 2, 2, 1)\n            float4 inputs:bias = (-1, -1, -1, 0)\n", "float3 outputs:rgb")) }
+        if m.emissive_map != NO_IMAGE { out.push(usd_picture(s, stem, at, "glow", m.emissive_map, true, "            float4 inputs:scale = (${xyz(glow, ", ")}, 1)\n", "float3 outputs:rgb")) }
+        if m.rough_map != NO_IMAGE { out.push(usd_picture(s, stem, at, "rough", m.rough_map, false, "            float4 inputs:scale = (1, ${fmt_f64(m.roughness)}, ${fmt_f64(m.metallic)}, 1)\n", "float outputs:g\n            float outputs:b")) }
     }
     out.push("    }\n")
 }
 
 fn export_usdz(s: Scene) -> Vec<u8> {
+    let files: Vec<ZipFile> = [ZipFile { name: "scene.usda", data: std.bytes.of_str(usd_text(s, "textures/a")) }]
+    for id in used_images(s) { files.push(ZipFile { name: texture_file(s, "textures/a", id), data: s.images[id].file.clone() }) }
+    zip_store(files, 64)
+}
+
+// The scene as USD text; its pictures are named after `stem`.
+fn usd_text(s: Scene, stem: str) -> str {
     let out = "#usda 1.0\n(\n    defaultPrim = \"Root\"\n    metersPerUnit = 1\n    upAxis = \"Y\"\n)\n\ndef Xform \"Root\" (\n    kind = \"component\"\n)\n{\n"
     usd_group(s, "", 0, mut out)
     out.push("def Scope \"Materials\"\n{\n")
     let used: Vec<u64> = []
-    for it in s.items { for t in it.mesh.tris { if !used.contains(t.mat) { used.push(t.mat); usd_material(s, t.mat, mut out) } } }
+    for it in s.items { for t in it.mesh.tris { if !used.contains(t.mat) { used.push(t.mat); usd_material(s, stem, t.mat, mut out) } } }
     out.push("}\n}\n")
-    let files: Vec<ZipFile> = [ZipFile { name: "scene.usda", data: std.bytes.of_str(out) }]
-    for id in used_images(s) { files.push(ZipFile { name: texture_file(s, "textures/a", id), data: s.images[id].file.clone() }) }
-    zip_store(files, 64)
+    out
 }

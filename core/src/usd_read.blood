@@ -1,0 +1,347 @@
+namespace sculta_core
+
+// USD in text form: prims with transforms, meshes, basic shapes, and preview
+// materials.
+
+struct UsdPrim { kind: str, name: str, path: str, parent: u64, props: Map<str, str>, kids: Vec<u64> }
+
+struct Usd { p: Vec<UsdPrim>, at: Map<str, u64>, meta: str, mats: Vec<Material>, mat_of: Map<u64, u64>, images: Vec<Image>, notes: Vec<str>, parts: Vec<Piece>, segs: u64 }
+
+fn usd_bad() -> Bad { bad_file("USD") }
+
+// End of the value or block that starts at `i`: brackets match and quoted
+// text is stepped over.
+fn usd_skip(b: [u8], from: u64) -> u64 fails { Bad } {
+    let i = from
+    let depth: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == 34u8 || c == 39u8 {
+            // Three quotes hold text of several lines.
+            let long = i + 2 < b.len() && b[i + 1] == c && b[i + 2] == c
+            i = i + (if long { 3 } else { 1 })
+            while i < b.len() && !(b[i] == c && (!long || (i + 2 < b.len() && b[i + 1] == c && b[i + 2] == c))) { i = i + (if b[i] == 92u8 { 2 } else { 1 }) }
+            i = i + (if long { 3 } else { 1 })
+            if depth == 0 { return std.num.min(i, b.len()) }
+            continue
+        }
+        if c == 64u8 || c == 60u8 { i = std.bytes.find_byte(b, i + 1, b.len(), if c == 64u8 { 64u8 } else { 62u8 }) + 1; if depth == 0 { return std.num.min(i, b.len()) }; continue }
+        if c == 35u8 { i = std.bytes.find_byte(b, i, b.len(), 10u8); continue }
+        if c == 40u8 || c == 91u8 || c == 123u8 { depth = depth + 1 }
+        if c == 41u8 || c == 93u8 || c == 125u8 { if depth == 0 { return i }; depth = depth - 1; if depth == 0 { return i + 1 } }
+        // A bare word ends at white space.
+        if depth == 0 && (c <= 32u8 || c == 44u8 || c == 59u8) { return i }
+        i = i + 1
+    }
+    if depth > 0 { fail usd_bad() }
+    i
+}
+
+fn usd_space(b: [u8], from: u64) -> u64 {
+    let i = from
+    while i < b.len() { if b[i] <= 32u8 || b[i] == 59u8 || b[i] == 44u8 { i = i + 1 } else if b[i] == 35u8 { i = std.bytes.find_byte(b, i, b.len(), 10u8) } else { return i } }
+    i
+}
+
+// Prims and properties until the closing brace.
+fn Usd.body(mut d: Usd, b: [u8], from: u64, parent: u64, depth: u64) -> u64 fails { Bad } {
+    if depth > 200 { fail usd_bad() }
+    let i = from
+    loop {
+        i = usd_space(b, i)
+        if i >= b.len() { if depth > 0 { fail usd_bad() }; return i }
+        if b[i] == 125u8 { if depth == 0 { fail usd_bad() }; return i + 1 }
+        // Words up to "=", an opening bracket or the end of the line.
+        let head: Vec<str> = []
+        let line = i
+        while i < b.len() && b[i] != 61u8 && b[i] != 123u8 && b[i] != 40u8 && b[i] != 10u8 && b[i] != 125u8 {
+            if b[i] <= 32u8 { i = i + 1; continue }
+            let e = usd_skip(b, i)?
+            // "point3f[]" and names like "xformOp:translate" are one word.
+            if e == i { fail usd_bad() }
+            head.push(std.text.from_utf8_lossy(b[i..e]))
+            i = e
+        }
+        if head.is_empty() { fail usd_bad() }
+        let _ = line
+        let word = head[0].clone()
+        if word == "def" || word == "over" || word == "class" || word == "variantSet" {
+            let name = head[head.len() - 1].replace("\"", "").replace("'", "")
+            let j = usd_space(b, i)
+            let refs = ""
+            if j < b.len() && b[j] == 40u8 { let e = usd_skip(b, j)?; refs = std.text.from_utf8_lossy(b[j..e]); j = usd_space(b, e) }
+            if word == "variantSet" { i = if j < b.len() && b[j] == 61u8 { usd_space(b, j + 1) } else { j }; i = usd_skip(b, i)?; d.note("variants were left out"); continue }
+            if j >= b.len() || b[j] != 123u8 { fail usd_bad() }
+            if refs.contains("references") || refs.contains("payload") { d.note("other files it refers to were left out") }
+            let id = d.p.len()
+            let path = "${if parent == std.u64.MAX { "" } else { d.p[parent].path.clone() }}/${name}"
+            // Classes and overrides do not draw anything.
+            d.p.push(UsdPrim { kind: if word == "def" && head.len() > 2 { head[1].clone() } else if word == "def" { "" } else { "class" }, name, path: path.clone(), parent, props: Map.new(), kids: [] })
+            d.at.insert(path, id)
+            let shown = quoted_after(refs, "displayName", "\"", "\"")
+            if !shown.is_empty() { d.p[id].props.insert("displayName", shown[0].clone()) }
+            if parent != std.u64.MAX { d.p[parent].kids.push(id) }
+            i = d.body(b, j + 1, id, depth + 1)?
+            continue
+        }
+        if i < b.len() && b[i] == 61u8 {
+            let from_ = usd_space(b, i + 1)
+            let e = usd_skip(b, from_)?
+            if parent != std.u64.MAX { d.p[parent].props.insert(head[head.len() - 1].clone(), std.text.from_utf8_lossy(b[from_..e])) }
+            i = e
+        }
+        // Notes about the property.
+        let j = i
+        while j < b.len() && (b[j] == 32u8 || b[j] == 9u8) { j = j + 1 }
+        if j < b.len() && b[j] == 40u8 {
+            let e = usd_skip(b, j)?
+            if parent != std.u64.MAX { d.p[parent].props.insert("${head[head.len() - 1]} meta", std.text.from_utf8_lossy(b[j..e])) }
+            i = e
+        }
+    }
+}
+
+fn Usd.note(mut d: Usd, t: str) { if !d.notes.contains(t) { d.notes.push(t.clone()) } }
+
+fn Usd.get(d: Usd, at: u64, name: str) -> str { d.p[at].props.lookup(name).unwrap_or("") }
+
+// Numbers of a value; animated ones give their first sample.
+fn Usd.nums(d: Usd, at: u64, name: str) -> Vec<f64> fails { Bad } {
+    let t = d.get(at, name)
+    if t.is_empty() { t = d.get(at, "${name}.timeSamples"); if !t.is_empty() { let a = t.find(":") catch { NotFound {} => 0 }; let q = std.bytes.of_str(t); let s = usd_space(q, a + 1); t = t[s..usd_skip(q, s)?].clone() } }
+    let out: Vec<f64> = []
+    let b = std.bytes.of_str(t)
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if !(is_digit(c) || c == 45u8 || c == 43u8 || c == 46u8 || c == 105u8 || c == 110u8) { i = i + 1; continue }
+        let j = i + 1
+        while j < b.len() && b[j] != 44u8 && b[j] > 32u8 && b[j] != 41u8 && b[j] != 93u8 { j = j + 1 }
+        let x = read_num(t[i..j], "USD")?
+        if !(x.abs() < 1e100) { fail usd_bad() }
+        out.push(x)
+        i = j
+    }
+    out
+}
+
+fn Usd.triples(d: Usd, at: u64, name: str) -> Vec<Vec3> fails { Bad } { let v = d.nums(at, name)?; let out: Vec<Vec3> = []; for i in 0..v.len() / 3 { out.push(v3(v[3 * i], v[3 * i + 1], v[3 * i + 2])) }; out }
+
+fn usd_word(t: str) -> str { t.replace("\"", "").replace("'", "").trim() }
+
+fn Usd.local(mut d: Usd, at: u64) -> Affine fails { Bad } {
+    let out = SAME_PLACE
+    for q in d.get(at, "xformOpOrder").replace("[", "").replace("]", "").split(",") {
+        let op = usd_word(q)
+        if op.is_empty() || op == "!resetXformStack!" { continue }
+        let back = op.starts_with("!invert!")
+        if back { op = op[8..op.len()].clone() }
+        let v = d.nums(at, op)?
+        let p = op.split(":")
+        let kind = if p.len() > 1 { p[1].clone() } else { "" }
+        let a = SAME_PLACE
+        if kind == "translate" && v.len() == 3 { a = shifted_by(v3(v[0], v[1], v[2])) } else if kind == "scale" && v.len() == 3 { a = Affine.scaling(v3(v[0], v[1], v[2])) } else if kind == "transform" && v.len() == 16 {
+            a = Affine { cx: v3(v[0], v[1], v[2]), cy: v3(v[4], v[5], v[6]), cz: v3(v[8], v[9], v[10]), t: v3(v[12], v[13], v[14]) }
+        } else if kind == "orient" && v.len() == 4 {
+            let k = v3(v[1], v[2], v[3])
+            if k.len() > 0.0 { a = Affine.rotation(k.norm(), 2.0 * std.f64.atan2(k.len(), v[0])) }
+        } else if kind.starts_with("rotate") && !v.is_empty() {
+            // The first letter turns first.
+            let n: u64 = 0
+            for c in std.bytes.of_str(kind[6..kind.len()]) {
+                let k = if c == 88u8 { 0 } else if c == 89u8 { 1 } else if c == 90u8 { 2 } else { fail usd_bad() }
+                let x = if v.len() == 3 { v[k] } else { v[std.num.min(n, v.len() - 1)] }
+                a = then(Affine.rotation(unit_axis(k), deg_to_rad(x)), a)
+                n = n + 1
+            }
+        } else { fail Bad { msg: "USD transform '${op}' is not supported" } }
+        out = then(out, if back { inverse_affine(a)? } else { a })
+    }
+    out
+}
+
+fn inverse_affine(a: Affine) -> Affine fails { Bad } {
+    let k = a.cx.dot(a.cy.cross(a.cz))
+    if k.abs() < 1e-300 { fail Bad { msg: "a transform flattens the part" } }
+    let (x, y, z) = (a.cy.cross(a.cz).scale(1.0 / k), a.cz.cross(a.cx).scale(1.0 / k), a.cx.cross(a.cy).scale(1.0 / k))
+    let r = Affine { cx: v3(x.x, y.x, z.x), cy: v3(x.y, y.y, z.y), cz: v3(x.z, y.z, z.z), t: Vec3.zero() }
+    r.t = r.apply(a.t).neg()
+    r
+}
+
+// Prim a connection or relation points to: "</Root/a/tex.outputs:rgb>".
+fn Usd.link(d: Usd, t: str) -> Option<u64> {
+    let p = t.replace("[", "").replace("]", "").replace("<", "").replace(">", "").trim()
+    d.at.lookup(p.split(",")[0].split(".")[0].trim())
+}
+
+// Picture feeding an input, if any.
+fn Usd.picture(mut d: Usd, surface: u64, input: str, side: Side) -> u64 {
+    let t = d.get(surface, "inputs:${input}.connect")
+    if t.is_empty() { return NO_IMAGE }
+    let .Some(k) = d.link(t) else { return NO_IMAGE }
+    let f = d.get(k, "inputs:file").replace("@", "")
+    if f.is_empty() { return NO_IMAGE }
+    side.picture(f, mut d.images, mut d.notes)
+}
+
+fn Usd.color(d: Usd, at: u64, name: str, or: Vec3) -> Vec3 fails { Bad } {
+    let v = d.nums(at, "inputs:${name}")?
+    if v.len() < 3 { return or }
+    v3(to_srgb(std.f64.clamp(v[0], 0.0, 1.0)), to_srgb(std.f64.clamp(v[1], 0.0, 1.0)), to_srgb(std.f64.clamp(v[2], 0.0, 1.0)))
+}
+
+fn Usd.level(d: Usd, at: u64, name: str, or: f64) -> f64 fails { Bad } { let v = d.nums(at, "inputs:${name}")?; if v.is_empty() { or } else { std.f64.clamp(v[0], 0.0, 1.0) } }
+
+fn Usd.material(mut d: Usd, at: u64, side: Side) -> u64 fails { Bad } {
+    if d.mat_of.lookup(at) is .Some(i) { return i }
+    let shown = d.get(at, "displayName")
+    let m = Material { name: if shown.is_empty() { d.p[at].name.clone() } else { shown }, color: v3(0.18, 0.18, 0.18) }
+    let shader: Option<u64> = .None
+    for k in d.p[at].kids { if usd_word(d.get(k, "info:id")) == "UsdPreviewSurface" { shader = .Some(k) } }
+    if shader is .Some(q) {
+        m.color = d.color(q, "diffuseColor", v3(to_srgb(0.18), to_srgb(0.18), to_srgb(0.18)))?
+        m.emissive = d.color(q, "emissiveColor", Vec3.zero())?
+        m.metallic = d.level(q, "metallic", 0.0)?
+        m.roughness = d.level(q, "roughness", 0.5)?
+        m.alpha = d.level(q, "opacity", 1.0)?
+        let ior = d.nums(q, "inputs:ior")?
+        if !ior.is_empty() { m.ior = std.f64.clamp(ior[0], 1.0, 10.0) }
+        m.texture = d.picture(q, "diffuseColor", side)
+        m.normal_map = d.picture(q, "normal", side)
+        m.emissive_map = d.picture(q, "emissiveColor", side)
+        let rough = d.picture(q, "roughness", side)
+        if rough != NO_IMAGE {
+            // Which channel holds it is part of the connection.
+            m.roughness = 1.0
+            m.metallic = if d.get(q, "inputs:metallic.connect").is_empty() { 0.0 } else { 1.0 }
+            if d.get(q, "inputs:roughness.connect").contains("outputs:g") { m.rough_map = rough } else { d.images.push(d.images[rough].as_roughness()); m.rough_map = d.images.len() - 1 }
+        }
+        if m.texture != NO_IMAGE || !d.get(q, "inputs:diffuseColor.connect").is_empty() { m.color = v3(1.0, 1.0, 1.0) }
+        if m.emissive_map != NO_IMAGE { m.emissive = v3(1.0, 1.0, 1.0) }
+    }
+    d.mats.push(m)
+    d.mat_of.insert(at, d.mats.len() - 1)
+    d.mats.len() - 1
+}
+
+// Material bound to a prim or to the nearest one above it.
+fn Usd.bound(mut d: Usd, at: u64, side: Side) -> u64 fails { Bad } {
+    let i = at
+    while i != std.u64.MAX {
+        let t = d.get(i, "material:binding")
+        if !t.is_empty() { if d.link(t) is .Some(k) { return d.material(k, side)? } }
+        i = d.p[i].parent
+    }
+    0
+}
+
+// Index of the value for a corner, by how the values are spread.
+fn usd_pick(how: str, corner: u64, vertex: u64, face: u64) -> u64 { if how == "constant" { 0 } else if how == "uniform" { face } else if how == "vertex" || how == "varying" { vertex } else { corner } }
+
+fn Usd.spread(d: Usd, at: u64, name: str) -> str { let t = d.get(at, "${name} meta").replace(" ", ""); for h in ["constant", "uniform", "vertex", "varying", "faceVarying"] { if t.contains("interpolation=\"${h}\"") { return h.clone() } }; "constant" }
+
+fn Usd.size(d: Usd, at: u64, name: str, or: f64) -> f64 fails { Bad } { let v = d.nums(at, name)?; if v.is_empty() { or } else { v[0] } }
+
+fn Usd.mesh(mut d: Usd, at: u64, side: Side) -> Mesh fails { Bad } {
+    let kind = d.p[at].kind.clone()
+    let out = Mesh.empty()
+    if kind == "Cube" { let s = d.size(at, "size", 2.0)?; out = box_mesh(s, s, s) } else if kind == "Sphere" { out = sphere_mesh(d.size(at, "radius", 1.0)?, d.segs, std.num.max(d.segs / 2, 6)) } else if kind != "Mesh" {
+        out = if kind == "Cylinder" { cyl_mesh(d.size(at, "radius", 1.0)?, d.size(at, "height", 2.0)?, d.segs) } else if kind == "Cone" { cone_mesh(d.size(at, "radius", 1.0)?, 0.0, d.size(at, "height", 2.0)?, d.segs) } else { capsule_mesh(d.size(at, "radius", 0.5)?, d.size(at, "height", 1.0)? + 2.0 * d.size(at, "radius", 0.5)?, d.segs) }
+        let axis = usd_word(d.get(at, "axis"))
+        out = if axis == "X" { out.rotate(1, 90.0) } else if axis == "Y" { out.rotate(0, -90.0) } else { out }
+    }
+    let usual = d.bound(at, side)?
+    if kind != "Mesh" { out.set_material(usual); return out }
+    for p in d.triples(at, "points")? { let _ = out.vertex(p) }
+    let counts = d.nums(at, "faceVertexCounts")?
+    let index = d.nums(at, "faceVertexIndices")?
+    let st = "primvars:st"
+    if d.get(at, st).is_empty() { for k in d.p[at].props.keys_view() { if k.starts_with("primvars:") && !k.contains(" ") && !k.ends_with(":indices") && d.p[at].props.lookup(k).unwrap_or("").contains("(") && (k.lower().contains("uv") || k.lower().contains("st")) { st = k.clone(); break } } }
+    let uv = d.nums(at, st)?
+    let uv_at = d.nums(at, "${st}:indices")?
+    let uv_how = d.spread(at, st)
+    let hue = d.triples(at, "primvars:displayColor")?
+    let hue_at = d.nums(at, "primvars:displayColor:indices")?
+    let hue_how = d.spread(at, "primvars:displayColor")
+    let mat = Vec.filled<u64>(counts.len(), usual)
+    for k in d.p[at].kids.clone() {
+        if d.p[k].kind != "GeomSubset" { continue }
+        let id = d.bound(k, side)?
+        for f in d.nums(k, "indices")? { if f >= 0.0 && f < counts.len().to_f64() { mat[f.to_u64()] = id } }
+    }
+    // Without a material, one display color is the material.
+    let plain = usual == 0 && hue.len() == 1
+    if plain { let id = add_material(mut d.mats, Material { name: d.p[at].name.clone(), color: v3(to_srgb(std.f64.clamp(hue[0].x, 0.0, 1.0)), to_srgb(std.f64.clamp(hue[0].y, 0.0, 1.0)), to_srgb(std.f64.clamp(hue[0].z, 0.0, 1.0))) }); for f in 0..mat.len() { if mat[f] == 0 { mat[f] = id } } }
+    let painted = hue.len() > 1
+    if painted && usual == 0 { let id = add_material(mut d.mats, Material { name: "painted", color: v3(1.0, 1.0, 1.0) }); for f in 0..mat.len() { if mat[f] == 0 { mat[f] = id } } }
+    let left = usd_word(d.get(at, "orientation")) == "leftHanded"
+    let c: u64 = 0
+    for f in 0..counts.len() {
+        let n = counts[f].to_u64()
+        if counts[f] < 0.0 || c + n > index.len() { fail usd_bad() }
+        let q = Polygon { ids: [], uvs: [], hues: [], mat: mat[f] }
+        for j in 0..n {
+            let k = c + (if left { n - 1 - j } else { j })
+            if index[k] < 0.0 || index[k] >= out.positions.len().to_f64() { fail usd_bad() }
+            let v = index[k].to_u64()
+            q.ids.push(v)
+            let i = usd_pick(uv_how, k, v, f)
+            if i < uv_at.len() { i = std.f64.max(uv_at[i], 0.0).to_u64() }
+            if 2 * i + 1 < uv.len() { q.uvs.push(v2(uv[2 * i], uv[2 * i + 1])) }
+            if painted {
+                let i = usd_pick(hue_how, k, v, f)
+                if i < hue_at.len() { i = std.f64.max(hue_at[i], 0.0).to_u64() }
+                if i < hue.len() { let h = hue[i]; q.hues.push(pack_color(v3(to_srgb(std.f64.clamp(h.x, 0.0, 1.0)), to_srgb(std.f64.clamp(h.y, 0.0, 1.0)), to_srgb(std.f64.clamp(h.z, 0.0, 1.0))))) }
+            }
+        }
+        c = c + n
+        if n >= 3 { out.polygon(q) }
+    }
+    out
+}
+
+fn Usd.visit(mut d: Usd, at: u64, parent: Affine, path: str, side: Side) fails { Bad } {
+    let kind = d.p[at].kind.clone()
+    if kind == "class" || kind == "Material" || usd_word(d.get(at, "visibility")) == "invisible" || usd_word(d.get(at, "purpose")) == "guide" { return }
+    if kind == "PointInstancer" { d.note("instances made by a PointInstancer were left out"); return }
+    let base = if d.get(at, "xformOpOrder").contains("!resetXformStack!") { SAME_PLACE } else { parent }
+    let world = then(base, d.local(at)?)
+    if " Mesh Cube Sphere Cylinder Cone Capsule ".contains(" ${kind} ") {
+        let m = d.mesh(at, side)?
+        if !m.tris.is_empty() { d.parts.push(Piece { name: d.p[at].name.clone(), group: path.clone(), mesh: m.transform(world) }) }
+        return
+    }
+    // The outermost prim is the file itself.
+    let inner = if d.p[at].parent == std.u64.MAX { path.clone() } else { joined_path(path, d.p[at].name) }
+    for k in d.p[at].kids.clone() { d.visit(k, world, inner, side)? }
+}
+
+fn import_usd(b: Vec<u8>, unit: f64, segs: u64, side: Side) -> Imported fails { Bad } {
+    if b.len() > 8 && std.bytes.find(b, 0, 8, "PXR-USDC") == 0 { fail Bad { msg: "this USD file is in binary form (usdc), which cannot be read; convert it with 'usdcat in.usdc -o out.usda'" } }
+    if b.len() < 6 || std.bytes.find(b, 0, 6, "#usda ") != 0 { fail usd_bad() }
+    let d = Usd { p: [], at: Map.new(), meta: "", mats: [default_material()], mat_of: Map.new(), images: [], notes: [], parts: [], segs }
+    let i = usd_space(b, std.bytes.find_byte(b, 0, b.len(), 10u8))
+    if i < b.len() && b[i] == 40u8 { let e = usd_skip(b, i)?; d.meta = std.text.from_utf8_lossy(b[i..e]); i = e }
+    let _ = d.body(b, i, std.u64.MAX, 0)?
+    let k: f64 = 0.01
+    let meta = d.meta.replace(" ", "")
+    let units = meta.split("metersPerUnit=")
+    if units.len() > 1 { k = read_num(words(units[1].replace("\n", " ").replace(")", " "))[0], "USD")? }
+    if !(k > 0.0 && k < 1e9) { fail usd_bad() }
+    k = k / unit
+    let up = if meta.contains("upAxis=\"Z\"") { Affine.scaling(v3(k, k, k)) } else { Affine { cx: v3(k, 0.0, 0.0), cy: v3(0.0, 0.0, k), cz: v3(0.0, -k, 0.0), t: Vec3.zero() } }
+    for q in 0..d.p.len() { if d.p[q].parent == std.u64.MAX { d.visit(q, up, "", side)? } }
+    let out = assembled(d.parts, d.mats, d.images)
+    out.notes = d.notes.clone()
+    out
+}
+
+fn import_usdz(b: Vec<u8>, unit: f64, segs: u64) -> Imported fails { Bad } {
+    let files = unzip_all(b)?
+    let side = Side {}
+    for f in files { side.files.insert(f.name.clone(), f.data.clone()) }
+    // The first layer is the scene.
+    for f in files { if f.name.ends_with(".usda") || f.name.ends_with(".usd") || f.name.ends_with(".usdc") { side.dir = folder_of(f.name); return import_usd(f.data, unit, segs, side)? } }
+    fail Bad { msg: "the USDZ archive has no USD file" }
+}

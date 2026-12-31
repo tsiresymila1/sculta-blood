@@ -92,6 +92,9 @@ pub struct Scene {
     unit: f64 = 1.0
     // Origins of groups by path; other groups start at the world origin.
     group_pivots: Vec<(str, Pivot)> = []
+    // Text instead of binary STL and PLY; cubes along the longest side of VOX.
+    ascii: bool = false
+    voxels: u64 = 32
 }
 
 // World origin of a group, from the bounds of everything inside it.

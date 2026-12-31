@@ -107,7 +107,7 @@ fn read_xml(b: Vec<u8>, kind: str) -> Vec<Xml> fails { Bad } {
 
 // ---- Collada ----
 
-struct Dae { x: Vec<Xml>, ids: Map<str, u64>, mats: Vec<Material>, mat_of: Map<u64, u64>, shapes: Map<u64, Mesh>, symbols: Map<u64, Vec<str>>, parts: Vec<Piece>, visits: u64 }
+struct Dae { x: Vec<Xml>, ids: Map<str, u64>, mats: Vec<Material>, mat_of: Map<u64, u64>, shapes: Map<u64, Mesh>, symbols: Map<u64, Vec<str>>, parts: Vec<Piece>, visits: u64, images: Vec<Image>, notes: Vec<str>, side: Side }
 
 fn dae_bad() -> Bad { bad_file("DAE") }
 
@@ -171,8 +171,8 @@ fn Dae.shape(mut d: Dae, at: u64) fails { Bad } {
     let known: Map<str, u64> = Map.new()
     for g in d.x[mesh].kids.clone() {
         let kind = d.x[g].name.clone()
-        if kind == "tristrips" || kind == "trifans" { fail Bad { msg: "DAE ${kind} are not supported; export the mesh as triangles" } }
-        if kind != "triangles" && kind != "polylist" && kind != "polygons" { continue }
+        if kind == "lines" || kind == "linestrips" { d.notes.push("lines were left out"); continue }
+        if !" triangles polylist polygons tristrips trifans ".contains(" ${kind} ") { continue }
         let place: Option<(u64, DaeSource)> = .None
         let uv: Option<(u64, DaeSource)> = .None
         let hue: Option<(u64, DaeSource)> = .None
@@ -209,12 +209,39 @@ fn Dae.shape(mut d: Dae, at: u64) fails { Bad } {
         // Index lists: one for all faces, or one per polygon.
         let sizes: Vec<u64> = []
         if d.kid(g, "vcount") is .Some(c) { for w in words(d.x[c].text.replace("\n", " ")) { sizes.push(whole_text(w)?) } }
-        if d.kid(g, "ph").is_some() { fail Bad { msg: "DAE polygons with holes are not supported; export the mesh as triangles" } }
-        for p in d.kids(g, "p") {
+        // Outlines with holes; each one keeps its place in the file.
+        let holed: Vec<(u64, u64)> = []
+        for h in d.kids(g, "ph") { let .Some(p) = d.kid(h, "p") else { fail dae_bad() }; holed.push((p, h)) }
+        for p in d.kids(g, "p") { holed.push((p, 0)) }
+        for hp in holed {
+            let p = hp.0
             let ix: Vec<u64> = []
             for w in words(d.x[p].text.replace("\n", " ")) { ix.push(whole_text(w)?) }
+            if kind == "tristrips" || kind == "trifans" {
+                let l: Vec<u64> = []
+                for k in 2..ix.len() / step { for c in (if kind == "trifans" { [0u64, k - 1, k] } else if k % 2 == 0 { [k - 2, k - 1, k] } else { [k - 1, k - 2, k] }) { for j in 0..step { l.push(ix[c * step + j]) } } }
+                ix = l
+            }
+            if hp.1 > 0 {
+                // Triangles over the outline and its holes.
+                let loops: Vec<Vec<u64>> = [ix]
+                for h in d.kids(hp.1, "h") { let l: Vec<u64> = []; for w in words(d.x[h].text.replace("\n", " ")) { l.push(whole_text(w)?) }; loops.push(l) }
+                let at3: Vec<Vec<Vec3>> = []
+                let all: Vec<u64> = []
+                for l in loops { let q: Vec<Vec3> = []; for c in 0..l.len() / step { let v = l[c * step + pos.0]; if v >= out.positions.len() - base { fail dae_bad() }; q.push(out.positions[base + v]) }; at3.push(q); for c in 0..(l.len() / step) * step { all.push(l[c]) } }
+                let normal = Vec3.zero()
+                for i in 1..std.num.max(at3[0].len(), 2) - 1 { normal = normal.add(at3[0][i].sub(at3[0][0]).cross(at3[0][i + 1].sub(at3[0][0]))) }
+                let flat: Vec<Vec<Vec2>> = []
+                let turned: Vec<bool> = []
+                for l in at3 { let q: Vec<Vec2> = []; for v in l { q.push(project2(v, normal)) }; let back = !flat.is_empty() && loop_area(q) > 0.0; turned.push(back); flat.push(if back { reversed(q) } else { q }) }
+                let first: Vec<u64> = [0]
+                for l in flat { first.push(first[first.len() - 1] + l.len()) }
+                let l: Vec<u64> = []
+                for t in triangulate(flat) { for v in t { let k: u64 = 0; while v >= first[k + 1] { k = k + 1 }; let c = if turned[k] { first[k] + first[k + 1] - 1 - v } else { v }; for j in 0..step { l.push(all[c * step + j]) } } }
+                ix = l
+            }
             let corners = ix.len() / step
-            let list: Vec<u64> = if kind == "triangles" { Vec.filled<u64>(corners / 3, 3) } else if kind == "polygons" { Vec.filled<u64>(1, corners) } else { sizes.clone() }
+            let list: Vec<u64> = if kind == "triangles" || kind == "tristrips" || kind == "trifans" || hp.1 > 0 { Vec.filled<u64>(corners / 3, 3) } else if kind == "polygons" { Vec.filled<u64>(1, corners) } else { sizes.clone() }
             let first: u64 = 0
             for n in list {
                 if n > corners - first { fail dae_bad() }
@@ -246,6 +273,27 @@ fn Dae.level(d: Dae, at: u64, name: str) -> Option<f64> fails { Bad } {
     .None
 }
 
+// Picture of a property: texture -> sampler -> surface -> image.
+fn Dae.picture(mut d: Dae, profile: u64, at: u64, name: str) -> u64 {
+    let .Some(p) = d.kid(at, name) else { return NO_IMAGE }
+    let .Some(t) = d.kid(p, "texture") else { return NO_IMAGE }
+    let key = d.attr(t, "texture")
+    for _i in 0..3 {
+        let next = ""
+        for q in d.kids(profile, "newparam") {
+            if d.attr(q, "sid") != key { continue }
+            for k in d.x[q].kids { for j in d.x[k].kids { let n = d.x[j].name.clone(); if n == "source" || n == "init_from" { next = d.x[j].text.trim() } else if n == "instance_image" { next = d.attr(j, "url").replace("#", "") } } }
+        }
+        if next.is_empty() { break }
+        key = next
+    }
+    let .Some(im) = d.ids.lookup(key) else { return NO_IMAGE }
+    let .Some(f) = d.kid(im, "init_from") else { return NO_IMAGE }
+    let link = d.x[f].text.trim()
+    if d.kid(f, "ref") is .Some(r) { link = d.x[r].text.trim() }
+    d.side.picture(link, mut d.images, mut d.notes)
+}
+
 fn Dae.material(mut d: Dae, at: u64) -> u64 fails { Bad } {
     if d.mat_of.lookup(at) is .Some(i) { return i }
     let m = Material { name: d.attr(at, "name"), color: v3(1.0, 1.0, 1.0) }
@@ -255,6 +303,9 @@ fn Dae.material(mut d: Dae, at: u64) -> u64 fails { Bad } {
             if d.kid(p, "technique") is .Some(t) {
                 for k in ["phong", "blinn", "lambert", "constant"] {
                     let .Some(q) = d.kid(t, k) else { continue }
+                    m.texture = d.picture(p, q, "diffuse")
+                    m.emissive_map = d.picture(p, q, "emission")
+                    if m.emissive_map != NO_IMAGE { m.emissive = v3(1.0, 1.0, 1.0) }
                     if d.color(q, "diffuse")? is .Some(c) { m.color = v3(std.f64.clamp(c[0], 0.0, 1.0), std.f64.clamp(c[1], 0.0, 1.0), std.f64.clamp(c[2], 0.0, 1.0)) }
                     if d.color(q, "emission")? is .Some(c) { m.emissive = v3(std.f64.clamp(c[0], 0.0, 1.0), std.f64.clamp(c[1], 0.0, 1.0), std.f64.clamp(c[2], 0.0, 1.0)) }
                     if d.level(q, "shininess")? is .Some(s) { if s > 1.0 { m.roughness = std.f64.clamp((2.0 / (s + 2.0)).sqrt(), 0.0, 1.0) } }
@@ -287,7 +338,23 @@ fn Dae.visit(mut d: Dae, at: u64, parent: Affine, path: str, depth: u64) fails {
             let want: u64 = if kind == "matrix" { 16 } else if kind == "rotate" { 4 } else { 3 }
             if v.len() != want { fail dae_bad() }
             world = then(world, if kind == "matrix" { Affine { cx: v3(v[0], v[4], v[8]), cy: v3(v[1], v[5], v[9]), cz: v3(v[2], v[6], v[10]), t: v3(v[3], v[7], v[11]) } } else if kind == "translate" { shifted_by(v3(v[0], v[1], v[2])) } else if kind == "scale" { Affine.scaling(v3(v[0], v[1], v[2])) } else if v3(v[0], v[1], v[2]).len() > 0.0 { Affine.rotation(v3(v[0], v[1], v[2]).norm(), deg_to_rad(v[3])) } else { SAME_PLACE })
-        } else if kind == "skew" || kind == "lookat" { fail Bad { msg: "DAE <${kind}> transforms are not supported" } }
+        } else if kind == "lookat" {
+            let v = d.numbers(k)?
+            if v.len() != 9 { fail dae_bad() }
+            let (eye, look) = (v3(v[0], v[1], v[2]), v3(v[0] - v[3], v[1] - v[4], v[2] - v[5]).norm())
+            let x = v3(v[6], v[7], v[8]).cross(look).norm()
+            if x.len() < 0.5 { fail dae_bad() }
+            world = then(world, Affine { cx: x, cy: look.cross(x), cz: look, t: eye })
+        } else if kind == "skew" {
+            // Slants along b in proportion to the distance along a.
+            let v = d.numbers(k)?
+            if v.len() != 7 { fail dae_bad() }
+            let b = v3(v[4], v[5], v[6]).norm()
+            let a = v3(v[1], v[2], v[3]).sub(b.scale(v3(v[1], v[2], v[3]).dot(b))).norm()
+            if a.len() < 0.5 { fail dae_bad() }
+            let slope = b.scale(deg_to_rad(v[0]).tan())
+            world = then(world, Affine { cx: unit_axis(0).add(slope.scale(a.x)), cy: unit_axis(1).add(slope.scale(a.y)), cz: unit_axis(2).add(slope.scale(a.z)), t: Vec3.zero() })
+        }
     }
     for k in d.x[at].kids.clone() {
         let kind = d.x[k].name.clone()
@@ -310,10 +377,10 @@ fn Dae.visit(mut d: Dae, at: u64, parent: Affine, path: str, depth: u64) fails {
     }
 }
 
-fn import_dae(b: Vec<u8>, unit: f64) -> Imported fails { Bad } {
+fn import_dae(b: Vec<u8>, unit: f64, side: Side) -> Imported fails { Bad } {
     let x = read_xml(b, "DAE")?
     if x[0].name != "COLLADA" { fail dae_bad() }
-    let d = Dae { x, ids: Map.new(), mats: [default_material()], mat_of: Map.new(), shapes: Map.new(), symbols: Map.new(), parts: [], visits: 0 }
+    let d = Dae { x, ids: Map.new(), mats: [default_material()], mat_of: Map.new(), shapes: Map.new(), symbols: Map.new(), parts: [], visits: 0, images: [], notes: [], side: Side { dir: side.dir.clone(), files: side.files.clone() } }
     for i in 0..d.x.len() { let id = d.attr(i, "id"); if !id.is_empty() && !d.ids.contains(id) { d.ids.insert(id, i) } }
     let k: f64 = 1.0
     let up = "Y_UP"
@@ -327,8 +394,8 @@ fn import_dae(b: Vec<u8>, unit: f64) -> Imported fails { Bad } {
     let .Some(s) = d.kid(0, "scene") else { fail Bad { msg: "the DAE file has no scene" } }
     let .Some(v) = d.kid(s, "instance_visual_scene") else { fail Bad { msg: "the DAE file has no scene" } }
     for n in d.kids(d.link(d.attr(v, "url"))?, "node") { d.visit(n, turn, "", 0)? }
-    let out = assembled(d.parts, d.mats, [])
-    for q in d.x { if q.name == "init_from" && d.kid(0, "library_images").is_some() { out.notes.push("its pictures are separate files and were not read; set them with mat(texture=)"); break } }
+    let out = assembled(d.parts, d.mats, d.images)
+    out.notes = d.notes.clone()
     out
 }
 
@@ -461,7 +528,7 @@ fn FbxRead.lines(mut f: FbxRead, mut at: u64, depth: u64) -> Vec<u64> fails { Ba
 
 fn fbx_num(v: FbxVal) -> f64 { match v { .Int { v: x } => x.to_f64(), .Num { v: x } => x, _ => 0.0 } }
 
-struct Fbx3 { n: Vec<FbxNode>, objects: Map<i64, u64>, down: Map<i64, Vec<(i64, str)>>, mats: Vec<Material>, mat_of: Map<i64, u64>, images: Vec<Image>, parts: Vec<Piece>, visits: u64, missing: bool }
+struct Fbx3 { n: Vec<FbxNode>, objects: Map<i64, u64>, down: Map<i64, Vec<(i64, str)>>, mats: Vec<Material>, mat_of: Map<i64, u64>, images: Vec<Image>, parts: Vec<Piece>, visits: u64, missing: bool, side: Side, notes: Vec<str> }
 
 fn Fbx3.kid(f: Fbx3, at: u64, name: str) -> Option<u64> {
     for k in f.n[at].kids { if f.n[k].name == name { return .Some(k) } }
@@ -581,9 +648,14 @@ fn Fbx3.picture(mut f: Fbx3, texture: i64) -> u64 fails { Bad } {
         if f.n[v].name != "Video" { continue }
         let name = "${c.0}"
         for i in 0..f.images.len() { if f.images[i].name == name { return i } }
-        // Pictures outside the file are left out.
+        let own = false
+        if f.kid(v, "Content") is .Some(k) { if !f.n[k].vals.is_empty() { own = if f.n[k].vals[0] is .Raw { b } { b.len() > 8 } else if f.n[k].vals[0] is .Text { s } { s.len() > 8 } else { false } } }
+        if !own {
+            // Stored beside the file.
+            for key in ["RelativeFilename", "Filename", "FileName"] { let link = f.word(v, key); if !link.is_empty() && f.side.find(link).is_some() { return f.side.picture(link, mut f.images, mut f.notes) } }
+            continue
+        }
         let .Some(k) = f.kid(v, "Content") else { continue }
-        if f.n[k].vals.is_empty() { continue }
         // Text files hold them in Base64.
         if f.n[k].vals[0] is .Text { .. } {
             let data: Vec<u8> = []
@@ -642,8 +714,16 @@ fn Fbx3.visit(mut f: Fbx3, id: i64, parent: Affine, path: str, depth: u64) fails
     for c in f.below(id) { if f.objects.lookup(c.0) is .Some(k) { if f.n[k].name == "Model" { f.visit(c.0, world, inner, depth + 1)? } } }
 }
 
-fn import_fbx(b: Vec<u8>, unit: f64) -> Imported fails { Bad } {
-    let r = FbxRead { b: b.clone(), n: [], wide: false, room: 1073741824 }
+// Pictures an FBX file names.
+fn fbx_links(b: Vec<u8>) -> Vec<str> {
+    let (r, _top) = read_fbx(b) catch { Bad { .. } => return [] }
+    let out: Vec<str> = []
+    for q in r { if q.name == "RelativeFilename" || q.name == "Filename" || q.name == "FileName" { if !q.vals.is_empty() { if q.vals[0] is .Text { s } { out.push(s.clone()) } } } }
+    out
+}
+
+fn read_fbx(b: Vec<u8>) -> (Vec<FbxNode>, Vec<u64>) fails { Bad } {
+    let r = FbxRead { b: b.clone(), n: [], wide: false, room: 8589934592 }
     let top: Vec<u64> = []
     if b.len() > 27 && std.bytes.find(b, 0, 18, "Kaydara FBX Binary") == 0 {
         let version = u32_at(b, 23)
@@ -655,7 +735,12 @@ fn import_fbx(b: Vec<u8>, unit: f64) -> Imported fails { Bad } {
         let at: u64 = 0
         top = r.lines(mut at, 0)?
     }
-    let f = Fbx3 { n: r.n, objects: Map.new(), down: Map.new(), mats: [default_material()], mat_of: Map.new(), images: [], parts: [], visits: 0, missing: false }
+    (r.n.clone(), top)
+}
+
+fn import_fbx(b: Vec<u8>, unit: f64, side: Side) -> Imported fails { Bad } {
+    let (nodes, top) = read_fbx(b)?
+    let f = Fbx3 { n: nodes, objects: Map.new(), down: Map.new(), mats: [default_material()], mat_of: Map.new(), images: [], parts: [], visits: 0, missing: false, side: Side { dir: side.dir.clone(), files: side.files.clone() }, notes: [] }
     let axes: Vec<f64> = [1.0, 1.0, 2.0, 1.0, 0.0, 1.0]
     let k: f64 = 1.0
     for t in top {
@@ -688,7 +773,8 @@ fn import_fbx(b: Vec<u8>, unit: f64) -> Imported fails { Bad } {
     if turn.cx.cross(turn.cy).dot(turn.cz).abs() < 1e-30 { fail fbx_bad() }
     f.visit(0, turn, "", 0)?
     let out = assembled(f.parts, f.mats, f.images)
-    if f.missing { out.notes.push("pictures stored outside it were not read; set them with mat(texture=)") }
+    out.notes = f.notes.clone()
+    if f.missing { out.notes.push("some of its pictures were not found beside it; set them with mat(texture=)") }
     out
 }
 
