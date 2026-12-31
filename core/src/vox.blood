@@ -242,14 +242,24 @@ fn VoxRead.dict(mut r: VoxRead) -> Map<str, str> fails { Bad } {
     out
 }
 
-fn vox_walk(nodes: Map<u64, VoxNode>, id: u64, turn: [i64; 9], at: [i64; 3], depth: u64, mut out: Vec<(u64, [i64; 9], [i64; 3])>) fails { Bad } {
-    if depth > 64 || out.len() > 1000000 { fail bad_file("VOX") }
+fn vox_walk(nodes: Map<u64, VoxNode>, id: u64, turn: [i64; 9], at: [i64; 3], depth: u64, mut visits: u64, mut out: Vec<(u64, [i64; 9], [i64; 3])>) fails { Bad } {
+    visits = visits + 1
+    if depth > 64 || visits > 5000000 || out.len() > 1000000 { fail bad_file("VOX") }
     let .Some(n) = nodes.lookup(id) else { fail bad_file("VOX") }
     let r: [i64; 9] = [0; 9]
     let t = at
     for i in 0..3 { for j in 0..3 { for k in 0..3 { r[3 * i + j] = r[3 * i + j] + turn[3 * i + k] * n.turn[3 * k + j] } }; for k in 0..3 { t[i] = t[i] + turn[3 * i + k] * n.at[k] } }
     for m in n.models { out.push((m, r, t)) }
-    for k in n.kids { vox_walk(nodes, k, r, t, depth + 1, mut out)? }
+    for k in n.kids { vox_walk(nodes, k, r, t, depth + 1, mut visits, mut out)? }
+}
+
+// The palette of files that have none: a cube of six steps per channel without
+// black, then ramps of red, green, blue and gray. Red is the lowest byte.
+fn vox_colors() -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..215 { out.push((255 - 51 * (i / 36)).to_u32() | ((255 - 51 * (i / 6 % 6)).to_u32() << 8) | ((255 - 51 * (i % 6)).to_u32() << 16)) }
+    for shape in [1u32, 256u32, 65536u32, 65793u32] { for v in [238u32, 221u32, 187u32, 170u32, 136u32, 119u32, 85u32, 68u32, 34u32, 17u32] { out.push(v * shape) } }
+    out
 }
 
 fn import_vox(b: Vec<u8>) -> Imported fails { Bad } {
@@ -298,12 +308,16 @@ fn import_vox(b: Vec<u8>) -> Imported fails { Bad } {
         }
     }
     let placed: Vec<(u64, [i64; 9], [i64; 3])> = []
-    if nodes.contains(0) { vox_walk(nodes, 0, [1, 0, 0, 0, 1, 0, 0, 0, 1], [0; 3], 0, mut placed)? } else { for k in 0..models.len() { placed.push((k, [1, 0, 0, 0, 1, 0, 0, 0, 1], if k < sizes.len() { [sizes[k][0] / 2, sizes[k][1] / 2, sizes[k][2] / 2] } else { [0; 3] })) } }
-    if palette.is_empty() { fail Bad { msg: "the VOX file has no palette; save it again with MagicaVoxel" } }
+    let visits: u64 = 0
+    if nodes.contains(0) { vox_walk(nodes, 0, [1, 0, 0, 0, 1, 0, 0, 0, 1], [0; 3], 0, mut visits, mut placed)? } else { for k in 0..models.len() { placed.push((k, [1, 0, 0, 0, 1, 0, 0, 0, 1], if k < sizes.len() { [sizes[k][0] / 2, sizes[k][1] / 2, sizes[k][2] / 2] } else { [0; 3] })) } }
+    if palette.is_empty() { palette = vox_colors() }
+    let total: u64 = 0
     let cells: Map<(i64, i64, i64), u8> = Map.new()
     for p in placed {
         if p.0 >= models.len() || p.0 >= sizes.len() { fail bad_file("VOX") }
         let l = models[p.0].view_of()
+        total = total + l.len() / 4
+        if total > 20000000 { fail Bad { msg: "the VOX file places more than 20 million cubes" } }
         for k in 0..l.len() / 4 {
             // Turn about the middle, in half cubes so that odd sizes work.
             let v: [i64; 3] = [0; 3]
@@ -327,6 +341,7 @@ fn import_vox(b: Vec<u8>) -> Imported fails { Bad } {
             let d: [i64; 3] = [0; 3]
             d[k] = if up { 1 } else { -1 }
             if cells.contains((c.0 + d[0], c.1 + d[1], c.2 + d[2])) { continue }
+            if m.tris.len() > MOST_FACES { import_room(m.tris.len())? }
             let v: [u64; 4] = [0; 4]
             for j in 0..4 {
                 let o: [i64; 3] = [0; 3]

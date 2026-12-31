@@ -43,6 +43,9 @@ pub fn import_file(path: str, bytes: Vec<u8>, unit: f64, segs: u64 = 32, side: S
     out
 }
 
+// Copies of a shape can make a small file very large.
+fn import_room(faces: u64) fails { Bad } { if faces > MOST_FACES { fail Bad { msg: "the file holds more than 50 million triangles" } } }
+
 fn plain(m: Mesh) -> Imported { Imported { mesh: m.clone(), materials: [default_material()] } }
 
 fn bad_file(kind: str) -> Bad { Bad { msg: "invalid or truncated ${kind} file" } }
@@ -113,7 +116,7 @@ fn import_obj(b: Vec<u8>, side: Side) -> Imported fails { Bad } {
             if parts[parts.len() - 1].1.is_empty() { if w[0] == "o" || parts[parts.len() - 1].0 == "part" { parts[parts.len() - 1].0 = name } } else { parts.push((name, [])) }
         } else if w[0] == "mtllib" {
             let link = line.trim()[6..line.trim().len()].trim()
-            if side.find(link) is .Some(data) { read_mtl(text_of(data, "MTL")?, side, mut mats, mut named, mut images, mut notes)? } else { notes.push("its materials '${link}' were not found beside it") }
+            if side.find(link) is .Some(data) { read_mtl(text_of(data, "MTL")?, side.beside(link), mut mats, mut named, mut images, mut notes)? } else { notes.push("its materials '${link}' were not found beside it") }
         } else if w[0] == "usemtl" && w.len() > 1 {
             let name = std.text.join(w.slice(1, w.len()), " ")
             mat = named.lookup(name).unwrap_or(mats.len())
@@ -135,7 +138,17 @@ fn import_obj(b: Vec<u8>, side: Side) -> Imported fails { Bad } {
     let list: Vec<Piece> = []
     for p in parts {
         if p.1.is_empty() { continue }
-        let m = compact(Mesh { positions: all.positions.clone(), tris: p.1.clone() })
+        // Only the vertices in use, without a table of all of them per part.
+        let ids: Map<u64, u64> = Map.new()
+        let m = Mesh.empty()
+        for t in p.1 {
+            let q = t
+            for v in [t.a, t.b, t.c] { if !ids.contains(v) { ids.insert(v, m.vertex(all.positions[v])) } }
+            q.a = ids.lookup(t.a).unwrap_or(0)
+            q.b = ids.lookup(t.b).unwrap_or(0)
+            q.c = ids.lookup(t.c).unwrap_or(0)
+            m.tris.push(q)
+        }
         if any_painted(m.tris) { for i in 0..m.tris.len() { let k = mats[m.tris[i].mat].clone(); if k.name == "default" { let id = named.lookup(" painted").unwrap_or(mats.len()); if id == mats.len() { mats.push(Material { name: "painted", color: v3(1.0, 1.0, 1.0) }); named.insert(" painted", id) }; m.tris[i].mat = id } } }
         list.push(Piece { name: p.0.clone(), group: "", mesh: if y_up { m.rotate(0, 90.0) } else { m } })
     }
@@ -239,6 +252,12 @@ fn ply_value(all: [u8], from: u64, t: str, big: bool) -> f64 fails { Bad } {
     let b: [u8; 8] = [0u8; 8]
     for i in 0..n { b[if big { n - 1 - i } else { i }] = all[from + i] }
     let at: u64 = 0
+    // Signed whole numbers: two's complement.
+    if t == "char" || t == "int8" || t == "short" || t == "int16" || t == "int" || t == "int32" {
+        let x = if n == 1 { b[0].to_f64() } else if n == 2 { u16_at(b, 0).to_f64() } else { u32_at(b, 0).to_f64() }
+        let half = if n == 1 { 128.0 } else if n == 2 { 32768.0 } else { 2147483648.0 }
+        return if x >= half { x - 2.0 * half } else { x }
+    }
     if n == 1 { b[at].to_f64() } else if n == 2 { u16_at(b, at).to_f64() } else if n == 8 {
         std.f64.from_bits(u32_at(b, at).to_u64() | (u32_at(b, at + 4).to_u64() << 32))
     } else if t.starts_with("float") { f32_at(b, at) } else { u32_at(b, at).to_f64() }
@@ -597,6 +616,7 @@ fn Glb.visit(mut g: Glb, id: u64, parent: Affine, path: str, depth: u64) fails {
         let spots: Vec<Affine> = [SAME_PLACE]
         if skin.is_none() { spots = g.copies(n)? }
         for at in spots {
+            import_room(g.mesh.tris.len() + out.tris.len())?
             let placed = if skin.is_some() { out.clone() } else { out.transform(then(world, at)) }
             g.mesh.append(placed)
             if !placed.tris.is_empty() { g.parts.push(Piece { name: if name.is_empty() { "part" } else { name.clone() }, group: path.clone(), mesh: placed }) }

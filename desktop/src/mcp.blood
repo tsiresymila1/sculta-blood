@@ -63,8 +63,8 @@ fn call_tool(mut s: sculta_core.Session, name: str, a: std.json.Value, root: str
             i = i + 1
             if !done.insert(f.clone()) { continue }
             // Files named inside a model are optional; those outside the root are skipped.
-            let from = confine(root, f) catch { sculta_core.Bad { msg } => { if i <= required { fail sculta_core.Bad { msg } }; continue } }
-            let data = std.sys.Fs.read(from) catch { _ => { if i <= required { fail sculta_core.Bad { msg: "cannot read '${f}'" } }; continue } }
+            let from = confine(root, f) catch { sculta_core.Bad { msg } => { if i <= required { fail sculta_core.Bad { msg } }; let _ = s.files.remove(f); continue } }
+            let data = std.sys.Fs.read(from) catch { _ => { if i <= required { fail sculta_core.Bad { msg: "cannot read '${f}'" } }; let _ = s.files.remove(f); continue } }
             for l in sculta_core.linked_files(f, data) { wanted.push(l.clone()) }
             s.files.insert(f, data)
         }

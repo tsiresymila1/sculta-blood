@@ -82,7 +82,7 @@ pub fn export_x3d(s: Scene, stem: str, old: bool) -> str {
 // Fields hold plain text; lists have lost their brackets.
 struct Vnode { kind: str, def: str, use_: str, tag: str, f: Map<str, str>, kids: Vec<u64> }
 
-struct Vrml { n: Vec<Vnode>, defs: Map<str, u64>, mats: Vec<Material>, images: Vec<Image>, notes: Vec<str>, parts: Vec<Piece>, visits: u64, segs: u64, first: bool = false }
+struct Vrml { n: Vec<Vnode>, defs: Map<str, u64>, mats: Vec<Material>, images: Vec<Image>, notes: Vec<str>, parts: Vec<Piece>, visits: u64, segs: u64, first: bool = false, faces: u64 = 0 }
 
 fn x3d_bad() -> Bad { bad_file("X3D or VRML") }
 
@@ -180,6 +180,8 @@ fn Vrml.read_node(mut d: Vrml, w: Vec<str>, mut i: u64, depth: u64) -> u64 fails
             let c = w[i].byte(0)
             let plain = is_digit(c) || c == 45u8 || c == 43u8 || c == 46u8 || c == 34u8 || w[i] == "TRUE" || w[i] == "FALSE" || w[i] == "NULL"
             if !plain { if many { fail x3d_bad() }; break }
+            // Of several addresses, the first is the best one.
+            if name == "url" && !text.is_empty() { i = i + 1; continue }
             if !text.is_empty() { text.push(" ") }
             text.push(if c == 34u8 { w[i][1..w[i].len()].clone() } else { w[i].clone() })
             i = i + 1
@@ -363,6 +365,8 @@ fn Vrml.visit(mut d: Vrml, ref_: u64, parent: Affine, path: str, side: Side, dep
             let r = d.real(g)
             if d.n[r].kind == "Appearance" { continue }
             let m = d.geometry(r)?
+            d.faces = d.faces + m.tris.len()
+            import_room(d.faces)?
             let painted = any_painted(m.tris)
             m.set_material(d.material(q, painted, side)?)
             own.append(m)

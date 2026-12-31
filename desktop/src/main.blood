@@ -98,8 +98,6 @@ fn write_file(path: str, data: Vec<u8>) needs { std.sys.Fs } fails { sculta_core
     std.sys.Fs.write(path, data) catch { _ => fail bad("cannot write '${path}'") }
 }
 
-fn holds_faces(b: Vec<u8>) -> bool { std.bytes.find(b, 0, b.len(), "3DFACE") < b.len() }
-
 // Evaluate the input argument: script file, mesh file, stdin or inline text.
 // With `whole`, files that name their parts keep them apart.
 fn open_input(arg: str, whole: bool, dialect: str, unit: str, extrude: f64) -> sculta_core.Session needs { std.sys.Fs, std.sys.Stdio } fails { sculta_core.Bad } {
@@ -109,7 +107,7 @@ fn open_input(arg: str, whole: bool, dialect: str, unit: str, extrude: f64) -> s
     let dir = ""
     let split = whole && sculta_core.SCENE_FORMATS.split(", ").contains(e)
     // Drawings become a plate; a DXF file may also hold 3D faces.
-    let flat = !arg.contains("(") && (e == "svg" || (e == "dxf" && !holds_faces(read_file(arg)?)))
+    let flat = !arg.contains("(") && (e == "svg" || (e == "dxf" && !sculta_core.dxf_holds_faces(read_file(arg)?)))
     let src = if flat { "part = load(\"${arg}\") | extrude2d(0, ${extrude})" } else if is_mesh && split { "load_scene(\"${arg}\")" } else if is_mesh { "part = load(\"${arg}\")" } else if arg == "-" {
         let b = std.sys.Stdio.read_all_bytes(16777216) catch { _ => fail bad("cannot read the script from stdin") }
         b.to_str() catch { _ => fail bad("the script is not UTF-8 text") }

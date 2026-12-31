@@ -85,7 +85,7 @@ struct Part3mf { id: str, at: Affine }
 
 struct Body3 { name: str, mesh: Mesh, parts: Vec<Part3mf> }
 
-struct Model3 { mats: Vec<Material>, images: Vec<Image>, bodies: Map<str, Body3>, out: Vec<Piece>, visits: u64 }
+struct Model3 { mats: Vec<Material>, images: Vec<Image>, bodies: Map<str, Body3>, out: Vec<Piece>, visits: u64, faces: u64 = 0 }
 
 fn parse_hex_color(t: str) -> (Vec3, f64) {
     let c: Vec<f64> = []
@@ -107,6 +107,8 @@ fn Model3.place(mut d: Model3, id: str, name: str, at: Affine, group: str, depth
     if depth > 64 || d.visits > 5000000 { fail Bad { msg: "the 3MF objects are nested too deeply" } }
     let .Some(b) = d.bodies.lookup(id) else { fail bad_file("3MF") }
     let shown = if !name.is_empty() { name.clone() } else if !b.name.is_empty() { b.name.clone() } else { "part" }
+    d.faces = d.faces + b.mesh.tris.len()
+    import_room(d.faces)?
     if !b.mesh.tris.is_empty() { d.out.push(Piece { name: shown.clone(), group: group.clone(), mesh: b.mesh.transform(at) }) }
     let inner = if depth == 0 && b.parts.len() < 2 { group.clone() } else { joined_path(group, shown.replace("/", "_")) }
     for q in b.parts { d.place(q.id, "", then(at, q.at), inner, depth + 1)? }
@@ -117,6 +119,10 @@ fn import_3mf(b: Vec<u8>, unit: f64) -> Imported fails { Bad } {
     let d = Model3 { mats: [default_material()], images: [], bodies: Map.new(), out: [], visits: 0 }
     let k: f64 = 0.001
     let items: Vec<(str, str, Affine)> = []
+    // The package names its main model; without that, the usual name counts.
+    let start = ""
+    for f in files { if f.name == "_rels/.rels" { for q in read_xml(f.data, "3MF")? { if xml_attr(q.tag, "Type").ends_with("/3dmodel") { start = plain_xml(xml_attr(q.tag, "Target")); if start.starts_with("/") { start = start[1..start.len()].clone() } } } } }
+    if !start.is_empty() { let hit = false; for f in files { if f.name == start { hit = true } }; if !hit { start = "" } }
     let any = false
     for f in files {
         if !f.name.ends_with(".model") { continue }
@@ -126,7 +132,7 @@ fn import_3mf(b: Vec<u8>, unit: f64) -> Imported fails { Bad } {
         let x = read_xml(f.data, "3MF")?
         let paints: Map<str, Paint> = Map.new()
         let pics: Map<str, u64> = Map.new()
-        let main = f.name.lower().ends_with("3dmodel.model")
+        let main = if start.is_empty() { f.name.lower().ends_with("3dmodel.model") } else { f.name == start }
         if main { let u = xml_attr(x[0].tag, "unit"); for q in [1.0f64, 0.001, 0.01, 0.000001, 0.0254, 0.3048] { if unit_name(q) == u { k = q } } }
         for q in x {
             let id = xml_attr(q.tag, "id")
@@ -220,6 +226,8 @@ fn unzip_all(b: Vec<u8>) -> Vec<ZipFile> fails { Bad } {
     while u32_at(b, end) != 101010256u32 { if end == 0 { fail e }; end = end - 1 }
     let at = u32_at(b, end + 16).to_u64()
     let out: Vec<ZipFile> = []
+    // All entries together may not unpack to more than 4 GB.
+    let left: u64 = 4294967296
     for _i in 0..u16_at(b, end + 10) {
         if at + 46 > b.len() || u32_at(b, at) != 33639248u32 { fail e }
         let size = u32_at(b, at + 20).to_u64()
@@ -230,7 +238,12 @@ fn unzip_all(b: Vec<u8>) -> Vec<ZipFile> fails { Bad } {
         let start = from + 30 + u16_at(b, from + 26).to_u64() + u16_at(b, from + 28).to_u64()
         if start + size > b.len() { fail e }
         let data = b[start..start + size]
-        if !name.ends_with("/") { out.push(ZipFile { name, data: if u16_at(b, at + 10) == 0u32 { data.to_vec() } else { std.compress.deflate.inflate(data, std.compress.deflate.Options { max_out: 4294967296 }) catch { _ => fail e } }.clone() }) }
+        if !name.ends_with("/") {
+            let plain = if u16_at(b, at + 10) == 0u32 { data.to_vec() } else { std.compress.deflate.inflate(data, std.compress.deflate.Options { max_out: left }) catch { _ => fail e } }
+            if plain.len() > left { fail e }
+            left = left - plain.len()
+            out.push(ZipFile { name, data: plain })
+        }
         at = at + 46 + nlen + u16_at(b, at + 30).to_u64() + u16_at(b, at + 32).to_u64()
     }
     out
@@ -291,15 +304,17 @@ fn amf_name(x: Vec<Xml>, at: u64, fallback: str) -> str {
     fallback.clone()
 }
 
-fn amf_place(x: Vec<Xml>, sets: Map<str, u64>, meshes: Map<str, (str, Mesh)>, at: u64, base: Affine, k: f64, depth: u64, mut out: Vec<Piece>) fails { Bad } {
-    if depth > 64 || out.len() > 1000000 { fail Bad { msg: "the AMF constellations are nested too deeply" } }
+fn amf_place(x: Vec<Xml>, sets: Map<str, u64>, meshes: Map<str, (str, Mesh)>, at: u64, base: Affine, k: f64, depth: u64, mut used: [u64; 2], mut out: Vec<Piece>) fails { Bad } {
+    // Visits and faces so far.
+    used[0] = used[0] + 1
+    if depth > 64 || used[0] > 1000000 || out.len() > 1000000 { fail Bad { msg: "the AMF constellations are nested too deeply" } }
     for i in x[at].kids {
         if x[i].name != "instance" { continue }
         let n: Vec<f64> = []
         for key in ["deltax", "deltay", "deltaz", "rx", "ry", "rz"] { n.push(amf_num(x, i, key) catch { Bad { .. } => 0.0 }) }
         let a = then(base, then(shifted_by(v3(n[0], n[1], n[2]).scale(k)), euler(v3(n[3], n[4], n[5]), 0)))
         let id = xml_attr(x[i].tag, "objectid")
-        if meshes.lookup(id) is .Some(m) { if !m.1.tris.is_empty() { out.push(Piece { name: m.0.clone(), group: "", mesh: m.1.transform(a) }) } } else if sets.lookup(id) is .Some(q) { amf_place(x, sets, meshes, q, a, k, depth + 1, mut out)? } else { fail bad_file("AMF") }
+        if meshes.lookup(id) is .Some(m) { used[1] = used[1] + m.1.tris.len(); import_room(used[1])?; if !m.1.tris.is_empty() { out.push(Piece { name: m.0.clone(), group: "", mesh: m.1.transform(a) }) } } else if sets.lookup(id) is .Some(q) { amf_place(x, sets, meshes, q, a, k, depth + 1, mut used, mut out)? } else { fail bad_file("AMF") }
     }
 }
 
@@ -356,9 +371,10 @@ fn import_amf(input: Vec<u8>, unit: f64) -> Imported fails { Bad } {
     let placed = false
     let sets: Map<str, u64> = Map.new()
     let inner: Set<str> = Set.new()
+    let used: [u64; 2] = [0; 2]
     for q in x[0].kids { if x[q].name == "constellation" { sets.insert(xml_attr(x[q].tag, "id"), q); for i in x[q].kids { let _ = inner.insert(xml_attr(x[i].tag, "objectid")) } } }
     // Sets used by no other set are the scene.
-    for q in x[0].kids { if x[q].name == "constellation" && !inner.contains(xml_attr(x[q].tag, "id")) { placed = true; amf_place(x, sets, meshes, q, SAME_PLACE, k, 0, mut out)? } }
+    for q in x[0].kids { if x[q].name == "constellation" && !inner.contains(xml_attr(x[q].tag, "id")) { placed = true; amf_place(x, sets, meshes, q, SAME_PLACE, k, 0, mut used, mut out)? } }
     if !placed { for id in order { if meshes.lookup(id) is .Some(m) { if !m.1.tris.is_empty() { out.push(Piece { name: m.0.clone(), group: "", mesh: m.1.clone() }) } } } }
     assembled(out, mats, [])
 }

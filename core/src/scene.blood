@@ -60,6 +60,23 @@ pub struct Decal { name: str, mode: str, at: Vec3, normal: Vec3, up: Vec3, size:
 @derive(Copy)
 pub struct Tangents { radial: bool, origin: Vec3, axis: Vec3 }
 
+// The frame once its origin and the tip of its axis have moved.
+fn Tangents.moved(t: Tangents, origin: Vec3, tip: Vec3) -> Tangents { Tangents { radial: t.radial, origin, axis: tip.sub(origin).norm() } }
+
+// Points that follow a decal: its place, normal, up and right.
+fn Decal.points(d: Decal) -> [Vec3; 4] { [d.at, d.at.add(d.normal), d.at.add(d.up), d.at.add(d.up.cross(d.normal))] }
+
+// The decal once these points have moved.
+fn Decal.moved(old: Decal, p: Vec<Vec3>) -> Decal {
+    let d = old.clone()
+    d.at = p[0]
+    d.up = p[2].sub(p[0]).norm()
+    d.normal = p[3].sub(p[0]).cross(p[2].sub(p[0])).norm()
+    if d.normal.dot(p[1].sub(p[0])) < 0.0 { d.normal = d.normal.neg() }
+    d.size = v3(d.size.x * p[3].dist(p[0]), d.size.y * p[2].dist(p[0]), d.size.z * p[1].dist(p[0]))
+    d
+}
+
 pub struct Item {
     name: str
     mesh: Mesh

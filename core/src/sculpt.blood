@@ -34,7 +34,7 @@ pub fn curve_mesh(m: Mesh, axis: u64, path: Vec<Vec3>, subdivs: u64) -> Mesh fai
     let b = m.bounds()
     let (lo, len) = (b.min.at(axis), b.size().at(axis))
     if len <= 0.0 { fail Bad { msg: "the part is flat along the deform axis" } }
-    let out = refine(m, axis, 1.001 * len / subdivs.to_f64())
+    let out = refine(m, axis, 1.001 * len / subdivs.to_f64())?
     // Tangents at the points, and a frame carried along without twist.
     let tan: Vec<Vec3> = []
     for i in 0..pts.len() {
@@ -71,7 +71,7 @@ pub fn lattice_mesh(m: Mesh, corners: Vec<Vec3>, subdivs: u64) -> Mesh fails { B
     let s = b.size()
     if s.x <= 0.0 || s.y <= 0.0 || s.z <= 0.0 { fail Bad { msg: "the part is flat" } }
     let out = m.clone()
-    for k in 0..3 { out = refine(out, k, 1.001 * s.at(k) / subdivs.to_f64()) }
+    for k in 0..3 { out = refine(out, k, 1.001 * s.at(k) / subdivs.to_f64())? }
     let to: Vec<Vec3> = []
     for p in out.positions {
         let f = v3((p.x - b.min.x) / s.x, (p.y - b.min.y) / s.y, (p.z - b.min.z) / s.z)
@@ -101,7 +101,7 @@ fn value_noise(p: Vec3, seed: u64) -> f64 {
 // Push the surface in and out by up to `amount`, in bumps about `scale` wide.
 pub fn noise_mesh(m: Mesh, amount: f64, scale: f64, octaves: u64, seed: u64) -> Mesh fails { Bad } {
     let out = m.clone()
-    for k in 0..3 { out = refine(out, k, 0.3 * scale) }
+    for k in 0..3 { out = refine(out, k, 0.3 * scale)? }
     let n = Vec.filled<Vec3>(out.positions.len(), Vec3.zero())
     for t in out.tris { let k = out.normal(t); for v in [t.a, t.b, t.c] { n[v] = n[v].add(k) } }
     let to: Vec<Vec3> = []
@@ -165,6 +165,17 @@ pub fn imprint_mesh(input: Mesh, s: Sketch, faces: Vec<u64>, mark: Map<u64, u64>
             if part.normal(t).norm().dot(q.0) < 0.99999 { continue }
             let on = true
             for w in [t.a, t.b, t.c] { if (part.positions[w].dot(q.0) - q.1).abs() > 1e-2 * depth { on = false } }
+            // Other faces of the same plane were not selected.
+            if on {
+                on = false
+                let c = part.positions[t.a].add(part.positions[t.b]).add(part.positions[t.c]).scale(1.0 / 3.0)
+                for f in faces {
+                    let o = input.tris[f]
+                    let e = [input.positions[o.a], input.positions[o.b], input.positions[o.c]]
+                    if q.0.dot(input.normal(o).norm()) < 0.99999 || (q.0.dot(e[0]) - q.1).abs() > 1e-2 * depth { continue }
+                    if e[1].sub(e[0]).cross(c.sub(e[0])).dot(q.0) >= 0.0 && e[2].sub(e[1]).cross(c.sub(e[1])).dot(q.0) >= 0.0 && e[0].sub(e[2]).cross(c.sub(e[2])).dot(q.0) >= 0.0 { on = true; break }
+                }
+            }
             if on { part.tris[i].mat = mark.lookup(t.mat).unwrap_or(t.mat); found = true }
         }
         if !found { continue }

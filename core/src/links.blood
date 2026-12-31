@@ -51,6 +51,12 @@ fn Side.find(s: Side, link: str) -> Option<Vec<u8>> {
     .None
 }
 
+// The same files seen from the folder of a linked one.
+fn Side.beside(s: Side, link: str) -> Side {
+    for p in places(s.dir, link) { if s.files.contains(p) { return Side { dir: folder_of(p), files: s.files.clone() } } }
+    Side { dir: s.dir.clone(), files: s.files.clone() }
+}
+
 // Load a picture once; a missing or unreadable one becomes a note.
 fn Side.picture(s: Side, link: str, mut images: Vec<Image>, mut notes: Vec<str>) -> u64 {
     for i in 0..images.len() { if images[i].name == link { return i } }
@@ -88,7 +94,7 @@ pub fn linked_files(path: str, bytes: Vec<u8>) -> Vec<str> {
             if e == "obj" && w[0] == "mtllib" { links.push(line.trim()[6..line.trim().len()].trim()) }
             if e == "mtl" && (w[0].starts_with("map_") || w[0] == "norm" || w[0] == "bump") { links.push(mtl_picture(w)) }
         }
-    } else if e == "gltf" { links = quoted_after(std.text.from_utf8_lossy(bytes), "\"uri\"", "\"", "\"") } else if e == "usdc" || (e == "usd" && bytes.len() > 8 && std.bytes.find(bytes, 0, 8, "PXR-USDC") == 0) {
+    } else if e == "gltf" || e == "glb" { links = glb_links(bytes) } else if e == "usdc" || (e == "usd" && bytes.len() > 8 && std.bytes.find(bytes, 0, 8, "PXR-USDC") == 0) {
         let (c, _s) = open_crate(bytes) catch { Bad { .. } => return [] }
         for t in c.tokens { let x = extension(t); if x == "png" || x == "jpg" || x == "jpeg" || x == "webp" { links.push(t.clone()) } }
     } else if e == "usda" || e == "usd" { let p = std.text.from_utf8_lossy(bytes).split("@"); let i: u64 = 1; while i < p.len() { links.push(p[i].clone()); i = i + 2 } } else if e == "dae" {
@@ -100,6 +106,19 @@ pub fn linked_files(path: str, bytes: Vec<u8>) -> Vec<str> {
     } else if e == "fbx" { links = fbx_links(bytes) }
     let out: Vec<str> = []
     for l in links { for p in places(folder_of(path), l) { if !out.contains(p) && p != path { out.push(p.clone()) } } }
+    out
+}
+
+// Buffers and pictures a glTF file keeps outside.
+fn glb_links(b: Vec<u8>) -> Vec<str> {
+    let out: Vec<str> = []
+    let (from, to) = (0u64, b.len())
+    if b.len() >= 20 && std.bytes.find(b, 0, 4, "glTF") == 0 { from = 20; to = std.num.min(20 + u32_at(b, 12).to_u64(), b.len()) }
+    let json = std.json.Value.parse_bytes(b[from..to]) catch { std.json.Bad { .. } => return out }
+    for key in ["buffers", "images"] {
+        let .Some(l) = json.get_view(key) else { continue }
+        for i in 0..l.len() { if l.at_view(i) is .Some(q) { if q.get_view("uri") is .Some(u) { let t = u.as_str().unwrap_or(""); if !t.starts_with("data:") { out.push(t.clone()) } } } }
+    }
     out
 }
 

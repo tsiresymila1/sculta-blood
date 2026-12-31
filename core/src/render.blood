@@ -540,6 +540,13 @@ pub fn camera_for(s: Scene, view: str, aspect: f64) -> Camera fails { Bad } {
 }
 
 // The back half of the scene; cut faces keep the colors of the parts.
+fn behind(m: Mesh, y: f64) -> Mesh {
+    let out = split_at(m, 1, y)
+    let p = out.positions.clone()
+    out.tris.retain({ (t: Tri) -> bool => p[t.a].y + p[t.b].y + p[t.c].y > 3.0 * y })
+    compact(out)
+}
+
 fn half_scene(s: Scene) -> Scene {
     let out = s.clone()
     let y = s.bounds().center().y
@@ -547,8 +554,8 @@ fn half_scene(s: Scene) -> Scene {
     for it in s.items {
         let q = it.clone()
         if q.mesh.bounds().max.y <= y { continue }
-        // Open meshes cannot be cut and stay whole.
-        if q.mesh.bounds().min.y < y { q.mesh = bisect_solid(it.mesh, unit_axis(1), y, true) catch { Bad { .. } => it.mesh.clone() } }
+        // Open meshes have no inside: only their faces are cut.
+        if q.mesh.bounds().min.y < y { q.mesh = bisect_solid(it.mesh, unit_axis(1), y, true) catch { Bad { .. } => behind(it.mesh, y) } }
         if !q.mesh.tris.is_empty() { out.items.push(q) }
     }
     out

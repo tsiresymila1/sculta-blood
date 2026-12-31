@@ -16,7 +16,9 @@ pub struct Part {
     copies: Copies = Copies { name: "", count: 0 }
 }
 
-pub struct Copies { name: str, count: u64 }
+// `frames` holds the tangent frame of each copy, when the part has one, and
+// `decals` how many each copy brought along.
+pub struct Copies { name: str, count: u64, frames: Vec<Tangents> = [], decals: u64 = 0 }
 
 pub enum Value {
     Num { v: f64 }
@@ -121,8 +123,17 @@ fn Session.scene_with(s: Session, names: Vec<str>) -> Scene {
         for k in 0..copies.count {
             let one = it.clone()
             one.name = "${copies.name}_${k}"
+            if k < copies.frames.len() { one.tangents = .Some(copies.frames[k]) }
+            one.decals = []
             one.mesh = compact(Mesh { positions: it.mesh.positions.clone(), tris: it.mesh.tris.slice(k * each, (k + 1) * each), surfs: it.mesh.surfs.clone() })
             items.push(one)
+        }
+        // Decals added later go to the nearest copy.
+        let from = items.len() - copies.count
+        for i in 0..it.decals.len() {
+            let to = from
+            if i < copies.count * copies.decals { to = from + i / copies.decals } else { for k in from..items.len() { if items[k].mesh.bounds().center().dist(it.decals[i].at) < items[to].mesh.bounds().center().dist(it.decals[i].at) { to = k } } }
+            items[to].decals.push(it.decals[i].clone())
         }
     }
     let pivots: Vec<(str, Pivot)> = []
@@ -142,6 +153,8 @@ pub fn Session.target(s: Session) -> Scene {
     s.scene_with(names)
 }
 
+const FILE_CALLS: str = " load import load_scene load_solid heightfield include load_csv load_json "
+
 const TEXTURE_WORDS: str = " font fontfile texture map base_color_texture normal_map rough_map emissive_texture emissive_map "
 
 // Paths used in load("...") and texture="...", to be read by the host.
@@ -151,10 +164,9 @@ pub fn script_files(src: str) -> Vec<str> fails { Bad } {
     for i in 2..lx.toks.len() {
         if lx.toks[i] is .Text { s } {
             if lx.toks[i - 1] is .Sym { s: p } {
-                if p == "(" { if lx.toks[i - 2] is .Name { s: f } { if " include load_csv load_json load_solid ".contains(" ${f} ") { out.push(s.clone()) } } }
-                if p == "(" && lx.toks[i - 2] is .Name { s: f } { if f == "load" || f == "import" || f == "load_scene" || f == "heightfield" { out.push(s.clone()) } }
+                if p == "(" { if lx.toks[i - 2] is .Name { s: f } { if FILE_CALLS.contains(" ${f} ") { out.push(s.clone()) } } }
                 // load_scene(path="..."), when this is its first argument.
-                if p == "=" && i >= 4 && lx.toks[i - 2] is .Name { s: key } { if " path file source ".contains(" ${key} ") && lx.toks[i - 3] is .Sym { s: open } { if open == "(" && lx.toks[i - 4] is .Name { s: f } { if f == "load" || f == "import" || f == "load_scene" || f == "heightfield" { out.push(s.clone()) } } } }
+                if p == "=" && i >= 4 && lx.toks[i - 2] is .Name { s: key } { if " path file source ".contains(" ${key} ") && lx.toks[i - 3] is .Sym { s: open } { if open == "(" && lx.toks[i - 4] is .Name { s: f } { if FILE_CALLS.contains(" ${f} ") { out.push(s.clone()) } } } }
                 if p == "=" && lx.toks[i - 2] is .Name { s: f } { if TEXTURE_WORDS.contains(" ${f} ") && !s.is_empty() { out.push(s.clone()) } }
             }
         }
@@ -662,6 +674,8 @@ fn Session.cut_list(s: Session, v: Value) -> Part fails { Bad } {
     if items.len() < 2 { fail Bad { msg: "cut() needs a solid to remove" } }
     let p = s.as_part(items[0], "cut()")?
     p.mesh = boolean(p.mesh, s.as_part(Value.List { items: items.slice(1, items.len()) }, "cut()")?.mesh, .Difference)?
+    if p.mesh.tris.is_empty() { fail Bad { msg: "cut() leaves nothing of the first solid" } }
+    p.copies = Copies { name: "", count: 0 }
     p
 }
 
@@ -684,7 +698,13 @@ fn turn(m: Mesh, r: Vec3) -> Mesh {
 
 fn axis_turn(m: Mesh, axis: u64) -> Mesh { if axis == 0 { m.rotate(1, 90.0) } else if axis == 1 { m.rotate(0, -90.0) } else { m.clone() } }
 
+// Stop before memory runs out, not after.
+fn room_for(faces: f64, what: str) fails { Bad } { if faces > MOST_FACES.to_f64() { fail Bad { msg: "${what} would need more than 50 million faces" } } }
+
+pub const MOST_FACES: u64 = 50000000
+
 fn copies(m: Mesh, at: Vec<Vec3>) -> Mesh fails { Bad } {
+    room_for(m.tris.len().to_f64() * at.len().to_f64(), "at=")?
     if at.len() == 1 { return m.translate(at[0]) }
     if at.len() > 1000000 { fail Bad { msg: "at= is limited to a million placements" } }
     let list: Vec<Mesh> = []
@@ -797,9 +817,8 @@ fn from_csv(t: str) -> Value {
         if line.trim().is_empty() || line.trim().starts_with("#") { continue }
         let row: Vec<Value> = []
         let any = false
-        for c in line.split(sep) {
-            let q = c.trim().replace("\"", "")
-            let x = std.num.parse_f64(q) catch { std.Malformed { .. } => { row.push(Value.Text { s: q }); continue } }
+        for q in csv_fields(line, sep.byte(0)) {
+            let x = std.num.parse_f64(q) catch { std.Malformed { .. } => { row.push(Value.Text { s: q.clone() }); continue } }
             any = true
             row.push(Value.Num { v: x })
         }
@@ -809,6 +828,21 @@ fn from_csv(t: str) -> Value {
     }
     if title && rows.len() > 1 { rows = rows.slice(1, rows.len()) }
     Value.List { items: rows }
+}
+
+// Fields of one line; quotes protect separators, and doubled ones are text.
+fn csv_fields(line: str, sep: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur: Vec<u8> = []
+    let quoted = false
+    let b = std.bytes.of_str(line)
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == 34u8 { if quoted && i + 1 < b.len() && b[i + 1] == 34u8 { cur.push(34u8); i = i + 1 } else { quoted = !quoted } } else if b[i] == sep && !quoted { out.push(std.text.from_utf8_lossy(cur).trim()); cur = [] } else { cur.push(b[i]) }
+        i = i + 1
+    }
+    out.push(std.text.from_utf8_lossy(cur).trim())
+    out
 }
 
 fn Session.math(mut s: Session, name: str, a: Args) -> Option<Value> fails { Bad } {
@@ -925,7 +959,7 @@ fn Session.profile(mut s: Session, name: str, a: Args) -> Option<Value> fails { 
         let .Text { s: path } = a.pos[0] else { return .None }
         if !OUTLINE_FORMATS.split(", ").contains(extension(path)) { return .None }
         // A DXF file of 3D faces is a mesh.
-        if extension(path) == "dxf" { if s.files.lookup(path) is .Some(q) { if std.bytes.find(q, 0, q.len(), "3DFACE") < q.len() { return .None } } }
+        if extension(path) == "dxf" { if s.files.lookup(path) is .Some(q) { if dxf_holds_faces(q) { return .None } } }
         let b = bind(name, "path|file segs|segments", a)?
         let .Some(bytes) = s.files.lookup(path) else { fail Bad { msg: "load(): cannot read '${path}'" } }
         let got = import_outline(path, bytes, s.st.unit, b.count(1, 32, 4, 65536)?)?
@@ -1075,16 +1109,22 @@ fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fa
     } else if name == "sphere" {
         let b = bind(name, "r|radius segs|segments rings", a)?
         let n = s.segs(b, 1, 32, 3, b.positive(0)?)?
-        m = sphere_mesh(b.positive(0)?, n, b.count(2, std.num.max(n / 2, 12), 2, 65536)?)
+        let rings = b.count(2, std.num.max(n / 2, 12), 2, 65536)?
+        room_for(2.0 * n.to_f64() * rings.to_f64(), "sphere()")?
+        m = sphere_mesh(b.positive(0)?, n, rings)
     } else if name == "ellipsoid" {
         let b = bind(name, "rx ry rz segs|segments rings", a)?
         let n = s.segs(b, 3, 32, 3, std.f64.max(b.positive(0)?, b.positive(1)?))?
-        m = sphere_mesh(1.0, n, b.count(4, std.num.max(n / 2, 12), 2, 65536)?).transform(Affine.scaling(v3(b.positive(0)?, b.positive(1)?, b.positive(2)?)))
+        let rings = b.count(4, std.num.max(n / 2, 12), 2, 65536)?
+        room_for(2.0 * n.to_f64() * rings.to_f64(), "ellipsoid()")?
+        m = sphere_mesh(1.0, n, rings).transform(Affine.scaling(v3(b.positive(0)?, b.positive(1)?, b.positive(2)?)))
     } else if name == "capsule" {
         let b = bind(name, "r|radius h|height|len|length segs|segments", a)?
         let r = b.positive(0)?
         if b.positive(1)? < 2.0 * r { fail Bad { msg: "capsule(): 'h' must be at least twice 'r'" } }
-        m = capsule_mesh(r, b.positive(1)?, s.segs(b, 2, 32, 4, r)?)
+        let n = s.segs(b, 2, 32, 4, r)?
+        room_for(n.to_f64() * n.to_f64(), "capsule()")?
+        m = capsule_mesh(r, b.positive(1)?, n)
     } else if name == "icosphere" {
         let b = bind(name, "r|radius subdiv|subdivisions|level|levels", a)?
         m = icosphere_mesh(b.positive(0)?, b.count(1, 1, 0, 9)?)
@@ -1092,7 +1132,9 @@ fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fa
         let b = bind(name, "R|major r|minor segs|segments rings", a)?
         if b.positive(1)? >= b.positive(0)? { fail Bad { msg: "torus(): 'R' must be greater than 'r'" } }
         let n = s.segs(b, 2, 32, 3, b.positive(0)? + b.positive(1)?)?
-        m = torus_mesh(b.positive(0)?, b.positive(1)?, n, b.count(3, std.num.max(n / 2, 12), 3, 65536)?)
+        let rings = b.count(3, std.num.max(n / 2, 12), 3, 65536)?
+        room_for(2.0 * n.to_f64() * rings.to_f64(), "torus()")?
+        m = torus_mesh(b.positive(0)?, b.positive(1)?, n, rings)
     } else if name == "revolve" {
         let b = bind(name, "profile|points|pts segs|segments", a)?
         let v = b.need(0)?
@@ -1102,14 +1144,19 @@ fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fa
         if p.len() < 2 { fail Bad { msg: "revolve() needs at least two points" } }
         let wide: f64 = 0.0
         for q in p { wide = std.f64.max(wide, q.x) }
-        m = revolve_mesh(p, s.segs(b, 1, 32, 3, wide)?)
+        let n = s.segs(b, 1, 32, 3, wide)?
+        room_for(2.0 * n.to_f64() * p.len().to_f64(), "revolve()")?
+        m = revolve_mesh(p, n)
     } else if name == "arc_tube" {
         let b = bind(name, "center rx|r_x rz|r_z start|start_deg|a0 end|end_deg|a1 r|tube_r|radius segs|segments", a)?
         let c = if b.vals[0] is .Some(v) { to_vec3(v, b.what(0))? } else { Vec3.zero() }
         m = arc_tube_mesh(c, b.positive(1)?, b.positive(2)?, b.num_or(3, -90.0)?, b.num_or(4, 90.0)?, if b.vals[5].is_some() { b.positive(5)? } else { 0.08 }, b.count(6, 16, 3, 65536)?)?
     } else if name == "tube" {
         let b = bind(name, "points|pts r|radius segs|segments closed", a)?
-        m = tube_mesh(to_points3(b.need(0)?, b.what(0))?, if b.vals[1].is_some() { b.positive(1)? } else { 0.08 }, b.count(2, 16, 3, 65536)?, b.flag(3, false)?)?
+        let line = to_points3(b.need(0)?, b.what(0))?
+        let n = b.count(2, 16, 3, 65536)?
+        room_for(2.0 * n.to_f64() * line.len().to_f64(), "tube()")?
+        m = tube_mesh(line, if b.vals[1].is_some() { b.positive(1)? } else { 0.08 }, n, b.flag(3, false)?)?
     } else if name == "pipe" {
         let b = bind(name, "ro|r_out|outer|r ri|r_in|inner h|height|len|length segs|segments", a)?
         let ro = b.positive(0)?
@@ -1143,6 +1190,7 @@ fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fa
         }
         if b.flag(2, false)? { for q in list { if q.1.len() != list[0].1.len() { fail Bad { msg: "loft(exact=true): sections have different point counts" } } } }
         let n = b.count(1, 24, 8, 65536)?
+        room_for(2.0 * n.to_f64() * list.len().to_f64() * (if b.text(4, "linear")? == "linear" { 1.0 } else { b.count(5, 6, 1, 4096)?.to_f64() }), "loft()")?
         let curve = b.text(4, "linear")?
         if curve == "cubic" { curve = "spline" }
         if curve != "linear" && curve != "pchip" && curve != "spline" { fail Bad { msg: "loft(): 'interp' must be \"linear\", \"pchip\" or \"spline\"" } }
@@ -1271,6 +1319,7 @@ fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fa
         let sk = to_sketch(b.need(0)?, b.what(0))?
         let path = to_points3(b.need(1)?, b.what(1))?
         if sk.loops.len() > 2 { fail Bad { msg: "sweep() takes an outline with at most one hole" } }
+        room_for(2.0 * sk.loops[0].len().to_f64() * path.len().to_f64(), "sweep()")?
         let loose = !b.flag(4, false)?
         let o = SweepOptions { scales: [1.0, b.at_least_zero(2, 1.0)?], twist: b.num_or(3, 0.0)?, closed: !loose }
         if b.vals[5] is .Some(.List { items }) {
@@ -1311,7 +1360,7 @@ fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fa
         let got = import_file(path, bytes, s.st.unit, b.count(2, 32, 8, 65536)?, Side { dir: folder_of(path), files: s.files.clone(), pose: pose_of(b, 4)? })?
         if b.vals[1].is_some() && !path.ends_with(".glb") && b.flag(1, false)? { got.mesh = got.mesh.rotate(0, 90.0) }
         // Shells that overlap become one solid.
-        if name == "load_solid" || b.flag(3, false)? { let l: Vec<Mesh> = []; for q in shell_parts(got.mesh) { l.push(q.clone()) }; got.mesh = union_all(l)? }
+        if name == "load_solid" || b.flag(3, false)? { let l: Vec<Mesh> = []; for q in solid_parts(got.mesh) { l.push(q.clone()) }; got.mesh = union_all(l)? }
         m = got.mesh.clone()
         let ids = s.adopt(path, got)?
         for i in 0..m.tris.len() { m.tris[i].mat = ids[m.tris[i].mat] }
@@ -1435,7 +1484,9 @@ fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Optio
     let m = part.mesh.clone()
     // Decals ride along as loose points.
     let loose = m.positions.len()
-    if moves { for d in part.decals { for p in [d.at, d.at.add(d.normal), d.at.add(d.up), d.at.add(d.up.cross(d.normal))] { let _ = m.vertex(p) } } }
+    if moves { if part.tangents is .Some(q) { let _ = m.vertex(q.origin); let _ = m.vertex(q.origin.add(q.axis)) } }
+    let first = m.positions.len()
+    if moves { for d in part.decals { for p in d.points() { let _ = m.vertex(p) } } }
     let a = input.clone()
     if name == "add" || name == "union" || name == "cut" || name == "sub" || name == "diff" || name == "intersect" {
         // union([a, b]) has nothing left to combine.
@@ -1455,7 +1506,11 @@ fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Optio
         if op != .Union { long = m.bounds().size() }
         // Cells along the longest side; a voxel size sets their width.
         let n = b.count(3, 48, 16, 65536)?
-        if b.vals[4].is_some() && b.num(4)? > 0.0 { n = std.num.max((std.f64.max(long.x, std.f64.max(long.y, long.z)) / b.positive(4)?).ceil().to_u64(), 4) }
+        if b.vals[4].is_some() && b.num(4)? > 0.0 {
+            let k = std.f64.max(long.x, std.f64.max(long.y, long.z)) / b.positive(4)?
+            if !(k < 1e6) { fail Bad { msg: "${name}(): 'voxel_size' is too small for this part" } }
+            n = std.num.max(k.ceil().to_u64(), 4)
+        }
         part.mesh = smooth_boolean(m, tool, op, b.positive(1)?, n)?
         if part.mesh.tris.is_empty() { fail Bad { msg: "${name}() leaves nothing of the solid" } }
     } else if name == "bevel" {
@@ -1520,8 +1575,10 @@ fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Optio
     } else if name == "subsurf" || name == "subdiv" {
         let b = bind(name, "levels|level|n crease", a)?
         let n = b.count(0, 1, 0, 8)?
+        // A cell with k corners becomes k quads, then each quad four.
         let faces = m.tris.len()
-        for _i in 0..n { faces = faces * 4 }
+        if n > 0 { faces = 0; for c in quad_cells(weld_mesh(m)) { faces = faces + 2 * c.v.len() } }
+        for _i in 1..n { faces = faces * 4 }
         if faces > 20000000 { fail Bad { msg: "subsurf() would create ${faces} faces; the limit is 20 million" } }
         // crease=true keeps edges over 30 degrees; a number sets the angle.
         let keep = if b.vals[1] is .Some(.Num { v: x }) { x } else if b.flag(1, false)? { 30.0 } else { 0.0 }
@@ -1689,6 +1746,8 @@ fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Optio
         part.pivot = .Some(to_pivot(b.need(0)?, b.what(0))?)
     } else if name == "vcolor" {
         s.vcolor(mut part.mesh, part.smooth, a)?
+        // Steps of color may cut the copies differently.
+        if part.mesh.tris.len() != m.tris.len() { part.copies = Copies { name: "", count: 0 } }
     } else {
         // inst(proto, at=..., rot=, scale=): copies kept as separate shells.
         let b = bind(name, "at|pos rot|rotate scale group name", a)?
@@ -1696,29 +1755,35 @@ fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Optio
         let turns: Vec<Vec3> = if b.vals[1] is .Some(v) { per_copy(v, at.len(), b.what(1))? } else { [Vec3.zero()] }
         let sizes: Vec<Vec3> = if b.vals[2] is .Some(v) { if v is .Num { v: x } { [v3(x, x, x)] } else { per_copy(v, at.len(), b.what(2))? } } else { [v3(1.0, 1.0, 1.0)] }
         part.mesh = Mesh.empty()
+        room_for(m.tris.len().to_f64() * at.len().to_f64(), "inst()")?
+        let marks = Mesh.empty()
+        for d in part.decals { for p in d.points() { let _ = marks.vertex(p) } }
+        if part.tangents is .Some(q) { let _ = marks.vertex(q.origin); let _ = marks.vertex(q.origin.add(q.axis)) }
+        let stickers: Vec<Decal> = []
+        let frames: Vec<Tangents> = []
         for i in 0..at.len() {
             let k = sizes[i % sizes.len()]
             if k.x <= 0.0 || k.y <= 0.0 || k.z <= 0.0 { fail Bad { msg: "inst(): 'scale' must be greater than 0" } }
             part.mesh.append(turn(m.transform(Affine.scaling(k)), turns[i % turns.len()]).translate(at[i]))
+            let to = turn(marks.transform(Affine.scaling(k)), turns[i % turns.len()]).translate(at[i]).positions
+            for j in 0..part.decals.len() { stickers.push(part.decals[j].moved(to.slice(4 * j, 4 * j + 4))) }
+            if part.tangents is .Some(q) { let j = 4 * part.decals.len(); frames.push(q.moved(to[j], to[j + 1])) }
         }
         if b.vals[3].is_some() { part.group = b.text(3, "")? }
-        part.copies = if b.vals[4].is_some() { Copies { name: b.text(4, "")?, count: at.len() } } else { Copies { name: "", count: 0 } }
+        part.copies = if b.vals[4].is_some() { Copies { name: b.text(4, "")?, count: at.len(), frames: frames.clone(), decals: stickers.len() / std.num.max(at.len(), 1) } } else { Copies { name: "", count: 0 } }
+        part.decals = stickers
+        // Copies merged into one part can only keep one frame.
+        if frames.len() > 0 { part.tangents = .Some(frames[0]) }
+        if frames.len() > 1 && part.copies.count == 0 { s.notes.push("inst(): copies in one part share the tangents of the first; name= keeps them apart") }
     }
-    if moves && !part.decals.is_empty() {
-        for i in 0..part.decals.len() {
-            let p = part.mesh.positions.slice(loose + 4 * i, loose + 4 * i + 4)
-            let d = part.decals[i].clone()
-            d.at = p[0]
-            d.up = p[2].sub(p[0]).norm()
-            d.normal = p[3].sub(p[0]).cross(p[2].sub(p[0])).norm()
-            if d.normal.dot(p[1].sub(p[0])) < 0.0 { d.normal = d.normal.neg() }
-            d.size = v3(d.size.x * p[3].dist(p[0]), d.size.y * p[2].dist(p[0]), d.size.z * p[1].dist(p[0]))
-            part.decals[i] = d
-        }
+    if moves {
+        for i in 0..part.decals.len() { part.decals[i] = part.decals[i].moved(part.mesh.positions.slice(first + 4 * i, first + 4 * i + 4)) }
+        if part.tangents is .Some(q) { part.tangents = .Some(q.moved(part.mesh.positions[loose], part.mesh.positions[loose + 1])) }
+        // Named copies move together.
         part.mesh.positions.truncate(loose)
     }
     fill_uvs(mut part.mesh, s.st.materials)
-    if part.mesh.tris.len() > 50000000 { fail Bad { msg: "${name}() creates more than 50 million faces" } }
+    if part.mesh.tris.len() > MOST_FACES { fail Bad { msg: "${name}() creates more than 50 million faces" } }
     if !valid_coordinates(part.mesh) { fail Bad { msg: "${name}() moves geometry outside the supported range" } }
     .Some(Value.Solid { p: part })
 }
@@ -2021,6 +2086,10 @@ fn Session.command(mut s: Session, name: str, a: Args) -> Option<Value> fails { 
         let loose: Vec<Mesh> = []
         if b.vals[0] is .Some(.List { items }) { for i in items { loose.push(s.as_part(i, b.what(0))?.mesh.clone()) } } else if b.vals[0].is_none() { for it in s.scene().items { loose.push(it.mesh.clone()) } }
         if loose.len() > 1 {
+            // One entry may hold several bodies.
+            let bodies: Vec<Mesh> = []
+            for q in loose { for k in solid_parts(q) { bodies.push(k.clone()) } }
+            loose = bodies
             let parent: Vec<u64> = []
             for i in 0..loose.len() { parent.push(i) }
             for i in 0..loose.len() { for j in 0..i { if find_set(mut parent, i) != find_set(mut parent, j) && clearance(loose[i], loose[j]) <= b.num_or(1, 1e-4)? { join_sets(mut parent, i, j) } } }
@@ -2053,6 +2122,26 @@ fn Session.command(mut s: Session, name: str, a: Args) -> Option<Value> fails { 
         return .Some(Value.Flag { b: true })
     }
     .None
+}
+
+// Bodies of a mesh, each with the cavities inside it.
+fn solid_parts(m: Mesh) -> Vec<Mesh> {
+    let out: Vec<Mesh> = []
+    let holes: Vec<Mesh> = []
+    for q in shell_parts(m) { if q.volume() < 0.0 { holes.push(q.clone()) } else { out.push(q.clone()) } }
+    let whole = out.clone()
+    for h in holes {
+        // The smallest body around the cavity owns it.
+        let best: Option<u64> = .None
+        let p = h.positions[h.tris[0].a]
+        for i in 0..whole.len() {
+            if !whole[i].bounds().overlaps(h.bounds(), 0.0) || winding_number(whole[i], p) < 0.5 { continue }
+            if best is .Some(k) { if whole[k].volume() <= whole[i].volume() { continue } }
+            best = .Some(i)
+        }
+        if best is .Some(k) { out[k].append(h) } else { let q = h.clone(); q.flip(); out.push(q) }
+    }
+    out
 }
 
 // Shells with positive volume: cavities do not count as separate bodies.

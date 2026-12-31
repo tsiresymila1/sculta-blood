@@ -44,7 +44,7 @@ pub fn lint_scene(s: Scene) -> Vec<str> {
         for j in 0..s.items.len() {
             if i == j { continue }
             let o = s.items[j]
-            if !it.mesh.bounds().overlaps(o.mesh.bounds(), 5e-4 * it.mesh.bounds().join(o.mesh.bounds()).size().len()) { continue }
+            if !it.mesh.bounds().overlaps(o.mesh.bounds(), std.f64.max(tol, 5e-4 * it.mesh.bounds().join(o.mesh.bounds()).size().len())) { continue }
             let v = overlap_volume(it.mesh, o.mesh)
             if j > i && v > 1e-6 * it.mesh.volume() && it.intent != "seated" && o.intent != "seated" { out.push("${it.name} and ${o.name}: overlap by volume ${short(v)}") }
             let gap = clearance(it.mesh, o.mesh)

@@ -212,7 +212,7 @@ pub fn map_onto(input: Mesh, target: Mesh, o: Wrap) -> Mesh fails { Bad } {
     // Details lie in the xy plane, except for "project".
     let up = if o.mode == "project" { o.dir } else { unit_axis(2) }
     let limit = if o.subdivs > 0 { std.f64.max(size.x, std.f64.max(size.y, size.z)) / o.subdivs.to_f64() } else { 0.04 * target.diag() }
-    for k in 0..3 { if up.at(k).abs() < 0.99 { m = refine(m, k, limit) } }
+    for k in 0..3 { if up.at(k).abs() < 0.99 { m = refine(m, k, limit)? } }
     let low: f64 = 1e300
     let high: f64 = -1e300
     for p in m.positions { low = std.f64.min(low, p.dot(up)); high = std.f64.max(high, p.dot(up)) }

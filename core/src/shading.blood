@@ -105,6 +105,7 @@ pub fn parse_hdr(b: Vec<u8>) -> Environment fails { Bad } {
     let h = std.num.parse_u64(f[1]) catch { _ => fail bad }
     let w = std.num.parse_u64(f[3]) catch { _ => fail bad }
     if w == 0 || h == 0 || w > 65536 || h > 32768 { fail bad }
+    if w * h > MAX_PIXELS / 2 { fail Bad { msg: "the .hdr picture is larger than 134 megapixels; make it smaller" } }
     let e = Environment { width: w, height: h, data: [] }
     for _y in 0..h {
         if i + 4 > b.len() { fail bad }

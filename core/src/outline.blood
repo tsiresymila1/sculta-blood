@@ -507,21 +507,22 @@ fn svg_path(mut d: Drawing, data: str, st: SvgState) fails { Bad } {
 const SVG_HIDDEN: str = " defs clippath mask symbol pattern marker lineargradient radialgradient filter style script title desc metadata foreignobject "
 const SVG_SHAPES: str = " path polygon polyline line rect circle ellipse "
 
-// Class rules of <style>: ".name { fill: none }".
-fn svg_classes(x: Vec<Xml>) -> Map<str, str> {
-    let out: Map<str, str> = Map.new()
+// Class rules of <style>: ".name { fill: none }", with their place in the file.
+fn svg_classes(x: Vec<Xml>) -> Map<str, Vec<(u64, str)>> {
+    let out: Map<str, Vec<(u64, str)>> = Map.new()
+    let n: u64 = 0
     for q in x {
         if q.name != "style" { continue }
         for rule in q.text.split("}") {
             let p = rule.split("{")
             if p.len() != 2 { continue }
-            for s in p[0].split(",") { let t = s.trim(); if t.starts_with(".") { let k = t[1..t.len()].clone(); out.insert(k.clone(), "${out.lookup(k).unwrap_or("")}${p[1].replace("\n", " ")};") } }
+            for s in p[0].split(",") { let t = s.trim(); if t.starts_with(".") { let k = t[1..t.len()].clone(); let l = out.remove(k).unwrap_or([]); l.push((n, "${p[1].replace("\n", " ")};")); out.insert(k, l); n = n + 1 } }
         }
     }
     out
 }
 
-struct SvgDoc { x: Vec<Xml>, ids: Map<str, u64>, classes: Map<str, str>, budget: u64 }
+struct SvgDoc { x: Vec<Xml>, ids: Map<str, u64>, classes: Map<str, Vec<(u64, str)>>, budget: u64 }
 
 // Placement of the contents of an <svg> element, y still pointing down.
 fn svg_window(tag: str, w: f64, h: f64) -> (Flat2, f64, f64) fails { Bad } {
@@ -560,22 +561,32 @@ fn SvgDoc.letters(s: SvgDoc, mut d: Drawing, at: u64, st: SvgState, w: f64, h: f
     }
 }
 
-fn SvgDoc.draw(mut s: SvgDoc, mut d: Drawing, at: u64, parent: SvgState, w: f64, h: f64, depth: u64) fails { Bad } {
-    if depth > 200 || s.budget == 0 { fail Bad { msg: "the SVG drawing is nested too deeply or too large" } }
-    s.budget = s.budget - 1
+// State inside an element; none when it is hidden.
+fn SvgDoc.styled(s: SvgDoc, tag: str, parent: SvgState) -> Option<SvgState> {
     let st = parent
-    let name = s.x[at].name.clone()
-    let tag = s.x[at].tag.clone()
-    // The own style comes last and wins.
+    // Later rules win, whatever the order of the names; the own style is last.
+    let rules: Vec<(u64, str)> = []
+    for c in words(xml_attr(tag, "class")) { if s.classes.lookup(c) is .Some(l) { for r in l { rules.push(r.clone()) } } }
+    rules.sort_by({ (a: (u64, str), b: (u64, str)) -> std.Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } })
     let style = ""
-    for c in words(xml_attr(tag, "class")) { style.push(s.classes.lookup(c).unwrap_or("")) }
+    for r in rules { style.push(r.1) }
     style.push(xml_attr(tag, "style"))
-    if svg_rule(style, tag, "display") == "none" || SVG_HIDDEN.contains(" ${name.lower()} ") { return }
-    st.m = st.m.after(svg_transform(xml_attr(tag, "transform"))?)
+    if svg_rule(style, tag, "display") == "none" { return .None }
     let fill = svg_rule(style, tag, "fill")
     if !fill.is_empty() && fill != "inherit" { st.filled = fill != "none" }
     let stroke = svg_rule(style, tag, "stroke")
     if !stroke.is_empty() && stroke != "inherit" { st.stroked = stroke != "none" }
+    .Some(st)
+}
+
+fn SvgDoc.draw(mut s: SvgDoc, mut d: Drawing, at: u64, parent: SvgState, w: f64, h: f64, depth: u64) fails { Bad } {
+    if depth > 200 || s.budget == 0 { fail Bad { msg: "the SVG drawing is nested too deeply or too large" } }
+    s.budget = s.budget - 1
+    let name = s.x[at].name.clone()
+    let tag = s.x[at].tag.clone()
+    if SVG_HIDDEN.contains(" ${name.lower()} ") { return }
+    let .Some(st) = s.styled(tag, parent) else { return }
+    st.m = st.m.after(svg_transform(xml_attr(tag, "transform"))?)
     if name == "image" { d.skip("<${name}>"); return }
     let (iw, ih) = (w, h)
     if name == "text" { s.letters(mut d, at, st, w, h)?; return }
@@ -595,6 +606,8 @@ fn SvgDoc.draw(mut s: SvgDoc, mut d: Drawing, at: u64, parent: SvgState, w: f64,
         if s.x[k].name == "symbol" {
             let size = " width=\"${xml_attr(tag, "width")}\" height=\"${xml_attr(tag, "height")}\" viewBox=\"${xml_attr(s.x[k].tag, "viewBox")}\" "
             let (m, a, b) = svg_window(size, w, h)?
+            let .Some(inner) = s.styled(s.x[k].tag, st) else { return }
+            st = inner
             st.m = st.m.after(m)
             for q in s.x[k].kids.clone() { s.draw(mut d, q, st, a, b, depth + 1)? }
         } else { s.draw(mut d, k, st, w, h, depth + 1)? }
@@ -618,11 +631,7 @@ fn read_svg(b: Vec<u8>, mut d: Drawing) -> f64 fails { Bad } {
     let page = m.cy.y * h
     let flip = Flat2 { cx: v2(1.0, 0.0), cy: v2(0.0, -1.0), t: v2(0.0, page) }
     let st = SvgState { m: flip.after(m), filled: true, stroked: false, hidden: false }
-    let fill = svg_style(s.x[0].tag, "fill")
-    if fill == "none" { st.filled = false }
-    let stroke = svg_style(s.x[0].tag, "stroke")
-    if !stroke.is_empty() { st.stroked = stroke != "none" }
-    for k in s.x[0].kids.clone() { s.draw(mut d, k, st, w, h, 1)? }
+    if s.styled(s.x[0].tag, st) is .Some(inner) { for k in s.x[0].kids.clone() { s.draw(mut d, k, inner, w, h, 1)? } }
     0.0254 / 96.0
 }
 
@@ -696,6 +705,9 @@ fn import_dxf(b: Vec<u8>, unit: f64) -> Imported fails { Bad } {
     let meshes: Vec<Mesh> = []
     let face = false
     let layer = ""
+    // Faces of a block are only a pattern for its copies.
+    let block = false
+    let missed = false
     let v = Vec.filled<f64>(12, 0.0)
     for i in 0..rows.len() / 2 + 1 {
         let last = i == rows.len() / 2
@@ -711,14 +723,31 @@ fn import_dxf(b: Vec<u8>, unit: f64) -> Imported fails { Bad } {
         }
         if last { break }
         let t = rows[2 * i + 1].clone()
-        if code == 0 { face = t == "3DFACE"; layer = ""; v = Vec.filled<f64>(12, 0.0) }
+        if code == 0 && t == "BLOCK" { block = true }
+        if code == 0 && t == "ENDBLK" { block = false }
+        if code == 0 && block && t == "3DFACE" { missed = true }
+        if code == 0 { face = t == "3DFACE" && !block; layer = ""; v = Vec.filled<f64>(12, 0.0) }
         if i > 0 && rows[2 * i - 1] == "$$INSUNITS" && code == 70 { k = dxf_unit(t, unit) }
         if face && code == 8 { layer = t.clone() }
         if face && code >= 10 && code < 40 && code % 10 < 4 { v[3 * (code % 10) + code / 10 - 1] = dxf_num(t)? }
     }
     let out: Vec<Piece> = []
     for i in 0..names.len() { out.push(Piece { name: if names[i].is_empty() { "part" } else { names[i].clone() }, group: "", mesh: weld_mesh(meshes[i].scale(k / unit)) }) }
-    assembled(out, [default_material()], [])
+    let all = assembled(out, [default_material()], [])
+    if missed { all.notes.push("faces inside blocks were left out; explode the blocks first") }
+    all
+}
+
+// Whether a DXF file draws 3D faces, not just names something so.
+pub fn dxf_holds_faces(b: Vec<u8>) -> bool {
+    if std.bytes.find(b, 0, b.len(), "3DFACE") >= b.len() { return false }
+    let rows = dxf_rows(b) catch { Bad { .. } => return false }
+    let block = false
+    for i in 0..rows.len() / 2 {
+        if rows[2 * i] != "0" { continue }
+        if rows[2 * i + 1] == "BLOCK" { block = true } else if rows[2 * i + 1] == "ENDBLK" { block = false } else if rows[2 * i + 1] == "3DFACE" && !block { return true }
+    }
+    false
 }
 
 struct DxfBlock { base: Vec2, items: Vec<DxfEntity> }

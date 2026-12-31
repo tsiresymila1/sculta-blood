@@ -5,7 +5,7 @@ namespace sculta_core
 
 struct UsdPrim { kind: str, name: str, path: str, parent: u64, props: Map<str, str>, kids: Vec<u64> }
 
-struct Usd { p: Vec<UsdPrim>, at: Map<str, u64>, meta: str, mats: Vec<Material>, mat_of: Map<u64, u64>, images: Vec<Image>, notes: Vec<str>, parts: Vec<Piece>, segs: u64, values: Map<str, Vec<f64>> }
+struct Usd { p: Vec<UsdPrim>, at: Map<str, u64>, meta: str, mats: Vec<Material>, mat_of: Map<u64, u64>, images: Vec<Image>, notes: Vec<str>, parts: Vec<Piece>, segs: u64, values: Map<str, Vec<f64>>, up: Affine = SAME_PLACE, faces: u64 = 0 }
 
 fn usd_bad() -> Bad { bad_file("USD") }
 
@@ -128,6 +128,19 @@ fn Usd.nums(d: Usd, at: u64, name: str) -> Vec<f64> fails { Bad } {
 }
 
 fn Usd.triples(d: Usd, at: u64, name: str) -> Vec<Vec3> fails { Bad } { let v = d.nums(at, name)?; let out: Vec<Vec3> = []; for i in 0..v.len() / 3 { out.push(v3(v[3 * i], v[3 * i + 1], v[3 * i + 2])) }; out }
+
+// Value after "key =" in the header of a file, whatever the spacing.
+fn usd_meta(meta: str, key: str) -> Option<str> {
+    let parts = meta.split(key)
+    for i in 1..parts.len() {
+        let t = parts[i].trim()
+        if !t.starts_with("=") { continue }
+        t = t[1..t.len()].clone()
+        let w = words(t.replace("\n", " ").replace(")", " "))
+        return .Some(if w.is_empty() { "" } else { w[0].clone() })
+    }
+    .None
+}
 
 fn usd_word(t: str) -> str { t.replace("\"", "").replace("'", "").trim() }
 
@@ -307,12 +320,13 @@ fn Usd.visit(mut d: Usd, at: u64, parent: Affine, path: str, side: Side) fails {
     let kind = d.p[at].kind.clone()
     if kind == "class" || kind == "Material" || usd_word(d.get(at, "visibility")) == "invisible" || usd_word(d.get(at, "purpose")) == "guide" { return }
     if kind == "PointInstancer" { d.note("instances made by a PointInstancer were left out"); return }
-    let base = if d.get(at, "xformOpOrder").contains("!resetXformStack!") { SAME_PLACE } else { parent }
+    let base = if d.get(at, "xformOpOrder").contains("!resetXformStack!") { d.up } else { parent }
     let world = then(base, d.local(at)?)
     if " Mesh Cube Sphere Cylinder Cone Capsule ".contains(" ${kind} ") {
         let m = d.mesh(at, side)?
+        d.faces = d.faces + m.tris.len()
+        import_room(d.faces)?
         if !m.tris.is_empty() { d.parts.push(Piece { name: d.p[at].name.clone(), group: path.clone(), mesh: m.transform(world) }) }
-        return
     }
     // The outermost prim is the file itself.
     let inner = if d.p[at].parent == std.u64.MAX { path.clone() } else { joined_path(path, d.p[at].name) }
@@ -329,12 +343,12 @@ fn import_usd(b: Vec<u8>, unit: f64, segs: u64, side: Side) -> Imported fails { 
         let _ = d.body(b, i, std.u64.MAX, 0)?
     }
     let k: f64 = 0.01
-    let meta = d.meta.replace(" ", "")
-    let units = d.meta.replace(" = ", "=").split("metersPerUnit=")
-    if units.len() > 1 { k = read_num(words(units[1].replace("\n", " ").replace(")", " "))[0], "USD")? }
+    let units = usd_meta(d.meta, "metersPerUnit")
+    if units is .Some(t) { k = read_num(t, "USD")? }
     if !(k > 0.0 && k < 1e9) { fail usd_bad() }
     k = k / unit
-    let up = if meta.contains("upAxis=\"Z\"") { Affine.scaling(v3(k, k, k)) } else { Affine { cx: v3(k, 0.0, 0.0), cy: v3(0.0, 0.0, k), cz: v3(0.0, -k, 0.0), t: Vec3.zero() } }
+    let up = if usd_word(usd_meta(d.meta, "upAxis").unwrap_or("")) == "Z" { Affine.scaling(v3(k, k, k)) } else { Affine { cx: v3(k, 0.0, 0.0), cy: v3(0.0, 0.0, k), cz: v3(0.0, -k, 0.0), t: Vec3.zero() } }
+    d.up = up
     for q in 0..d.p.len() { if d.p[q].parent == std.u64.MAX { d.visit(q, up, "", side)? } }
     let out = assembled(d.parts, d.mats, d.images)
     out.notes = d.notes.clone()
