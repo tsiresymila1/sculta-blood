@@ -8,7 +8,7 @@ extern service Sdl {
     fn poll_view(mut out: [f32]) = "sculta_poll_view"
     fn delay(ms: u32) = "sculta_delay"
     fn wgpu_init(win: u64, width: u32, height: u32, vertices: [f32]) -> u64 = "sculta_wgpu_init"
-    fn wgpu_set_images(ctx: u64, size: u32, pixels: [u8]) -> i32 = "sculta_wgpu_set_images"
+    fn wgpu_set_images(ctx: u64, size: u32, colors: u64, pixels: [u8]) -> i32 = "sculta_wgpu_set_images"
     fn wgpu_render_frame(ctx: u64, params: [f32]) -> i32 = "sculta_wgpu_render_frame"
     fn wgpu_capture(ctx: u64, params: [f32], mut out: [u8]) -> i32 = "sculta_wgpu_capture"
     fn wgpu_shutdown(ctx: u64) = "sculta_wgpu_shutdown"
@@ -98,8 +98,15 @@ fn send_images(ctx: u64, s: sculta_core.Scene) -> bool needs { Sdl } {
     let size: u64 = 1
     while size < side && size < 2048 && size * size * 16 * pics.len() <= 268435456 { size = size * 2 }
     let px: Vec<u8> = []
-    for id in pics { px.push_bytes(s.images[id].square(size)) }
-    Sdl.wgpu_set_images(ctx, size.to_u32(), px) == 0
+    // One bit per layer that holds colors.
+    let colors: u64 = 0
+    for k in 0..pics.len() {
+        let color = false
+        for m in s.materials { if m.texture == pics[k] { color = true } }
+        if color { colors = colors | (1u64 << k) }
+        px.push_bytes(s.images[pics[k]].square(size, color))
+    }
+    Sdl.wgpu_set_images(ctx, size.to_u32(), colors, px) == 0
 }
 
 // One frame rendered off screen, as RGBA bytes.

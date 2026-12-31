@@ -153,13 +153,23 @@ pub fn offset_mesh(m: Mesh, d: f64, open_top: bool) -> Mesh {
     }
     let out = m.clone()
     for v in 0..m.positions.len() { out.positions[v] = m.positions[v].add(solve_offsets(rows[v])) }
-    for i in 0..m.surfs.len() {
-        for t in m.tris {
-            if t.surf != i + 1 { continue }
-            let c = m.positions[t.a].add(m.positions[t.b]).add(m.positions[t.c]).scale(1.0 / 3.0)
-            if m.surfs[i].offset(d, m.surfs[i].eval(c).1.dot(m.normal(t)) < 0.0) is .Some(s) { out.surfs[i] = s } else { out.forget_surfs(); return out }
-            break
+    // One surface may carry faces looking out and faces looking in, which move
+    // apart: each side gets its own.
+    let sides: Map<(u64, bool), u64> = Map.new()
+    out.surfs = []
+    for i in 0..m.tris.len() {
+        let t = m.tris[i]
+        let .Some(f) = m.surf_of(t) else { continue }
+        let c = m.positions[t.a].add(m.positions[t.b]).add(m.positions[t.c]).scale(1.0 / 3.0)
+        let inward = f.eval(c).1.dot(m.normal(t)) < 0.0
+        let id = sides.lookup((t.surf, inward)).unwrap_or(0)
+        if id == 0 {
+            let .Some(s) = f.offset(d, inward) else { out.forget_surfs(); return out }
+            out.surfs.push(s)
+            id = out.surfs.len()
+            sides.insert((t.surf, inward), id)
         }
+        out.tris[i].surf = id
     }
     out
 }
@@ -639,6 +649,15 @@ test "concave seams are filled" {
     let k = union_solid(box_mesh(4.0, 2.0, 1.0), box_mesh(1.0, 2.0, 3.0))?
     let g = bevel_solid(k, "seam", 0.3, 4)?
     assert (g.bounds().size().y - 2.0).abs() < 1e-9 && g.volume() > k.volume()
+}
+
+test "opposite faces of one cylinder move apart" {
+    let m = revolve_mesh([v2(0.0, 0.0), v2(2.0, 0.0), v2(2.0, 1.0), v2(3.0, 1.0), v2(3.0, 3.0), v2(2.0, 3.0), v2(2.0, 2.0), v2(0.0, 2.0)], 48)
+    let o = offset_mesh(m, -0.1, false)
+    let radii: Vec<f64> = []
+    for s in o.surfs { if s.kind == .Cylinder { radii.push(s.r) } }
+    radii.sort_by({ (a: f64, b: f64) -> std.Ordering => order_f64(a, b) })
+    assert radii.len() == 3 && (radii[0] - 1.9).abs() < 1e-9 && (radii[1] - 2.1).abs() < 1e-9 && (radii[2] - 2.9).abs() < 1e-9
 }
 
 test "shell and face operations" {

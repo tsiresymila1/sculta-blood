@@ -845,11 +845,12 @@ pub fn simplify_flat(m: Mesh, eps: f64) -> Mesh {
                     } else {
                         let uv = t.uv
                         if t.has_uvs() {
-                            // Take it from the one in the same plane.
+                            // Take it from the one in the same plane, on this side of
+                            // a border between materials.
                             let n = tri_normal(m.positions, t).norm()
                             let best: f64 = -2.0
                             let at = v2(0.0, 0.0)
-                            for g in gone { let k = tri_normal(m.positions, g).norm().dot(n); if k > best { best = k; at = g.uv_of(u) } }
+                            for g in gone { let k = tri_normal(m.positions, g).norm().dot(n) + (if kin(g, t) { 4.0 } else { 0.0 }); if k > best { best = k; at = g.uv_of(u) } }
                             if t.a == v { uv.a = at } else if t.b == v { uv.b = at } else { uv.c = at }
                         }
                         tris[i] = Tri { a: if t.a == v { u } else { t.a }, b: if t.b == v { u } else { t.b }, c: if t.c == v { u } else { t.c }, mat: t.mat, uv, surf: t.surf }

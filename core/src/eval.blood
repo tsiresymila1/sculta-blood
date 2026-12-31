@@ -118,7 +118,7 @@ pub fn script_files(src: str) -> Vec<str> fails { Bad } {
         if lx.toks[i] is .Text { s } {
             if lx.toks[i - 1] is .Sym { s: p } {
                 if p == "(" && lx.toks[i - 2] is .Name { s: f } { if f == "load" || f == "import" { out.push(s.clone()) } }
-                if p == "=" && lx.toks[i - 2] is .Name { s: f } { if TEXTURE_WORDS.contains(" ${f} ") { out.push(s.clone()) } }
+                if p == "=" && lx.toks[i - 2] is .Name { s: f } { if TEXTURE_WORDS.contains(" ${f} ") && !s.is_empty() { out.push(s.clone()) } }
             }
         }
     }
@@ -964,14 +964,24 @@ fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fa
         if b.vals[1].is_some() && !path.ends_with(".glb") && b.flag(1, false)? { got.mesh = got.mesh.rotate(0, 90.0) }
         m = got.mesh
         let ids: Vec<u64> = []
-        let base = s.images.len()
-        if base + got.images.len() > 64 { fail Bad { msg: "a session is limited to 64 textures" } }
-        for q in got.images { let im = q.clone(); im.name = "${path}#${s.images.len() - base}"; s.images.push(im) }
+        // Pictures already in the session are shared.
+        let slot: Vec<u64> = []
+        for q in got.images {
+            let at: u64 = 0
+            while at < s.images.len() && s.images[at].file != q.file { at = at + 1 }
+            if at == s.images.len() {
+                if at >= 64 { fail Bad { msg: "a session is limited to 64 textures" } }
+                let im = q.clone()
+                im.name = "${path}#${slot.len()}"
+                s.images.push(im)
+            }
+            slot.push(at)
+        }
         for q in got.materials {
             let k = q.clone()
-            if k.texture != NO_IMAGE { k.texture = k.texture + base }
-            if k.normal_map != NO_IMAGE { k.normal_map = k.normal_map + base }
-            if k.rough_map != NO_IMAGE { k.rough_map = k.rough_map + base }
+            if k.texture != NO_IMAGE { k.texture = slot[k.texture] }
+            if k.normal_map != NO_IMAGE { k.normal_map = slot[k.normal_map] }
+            if k.rough_map != NO_IMAGE { k.rough_map = slot[k.rough_map] }
             ids.push(add_material(mut s.st.materials, k))
         }
         for i in 0..m.tris.len() { m.tris[i].mat = ids[m.tris[i].mat] }
@@ -1199,12 +1209,15 @@ fn Session.image(mut s: Session, b: Bound, i: u64, role: str) -> u64 fails { Bad
     let path = b.text(i, "")?
     if path.is_empty() { return NO_IMAGE }
     let name = "${role}${if role.is_empty() { "" } else { ":" }}${path}"
-    for k in 0..s.images.len() { if s.images[k].name == name { return k } }
-    if s.images.len() >= 64 { fail Bad { msg: "a session is limited to 64 textures" } }
     let .Some(bytes) = s.files.lookup(path) else { fail Bad { msg: "${b.what(i)}: cannot read '${path}' (texture paths must be plain text in the script)" } }
+    // The file may have changed since the last run; older parts keep theirs.
+    let source = crc32(bytes)
+    for k in 0..s.images.len() { if s.images[k].name == name && s.images[k].source == source { return k } }
+    if s.images.len() >= 64 { fail Bad { msg: "a session is limited to 64 textures" } }
     let m = decode_image(path, bytes)?
     if role == "rough" { m = m.as_roughness() }
     m.name = name
+    m.source = source
     s.images.push(m)
     s.images.len() - 1
 }

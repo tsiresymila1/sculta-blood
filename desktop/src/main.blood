@@ -167,7 +167,7 @@ fn run_command(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Task
         let stem = name[name.len() - 1][0..name[name.len() - 1].len() - 4].clone()
         write_file(path, std.bytes.of_str(sculta_core.export_obj(scene, name[name.len() - 1])))?
         write_file(mtl, std.bytes.of_str(sculta_core.export_mtl(scene, stem)))?
-        for id in sculta_core.used_images(scene) { write_file(std.path.join(std.path.parent(path) ?? "", sculta_core.texture_file(scene, stem, id)), scene.images[id].file)? }
+        for f in sculta_core.mtl_files(scene, stem) { write_file(std.path.join(std.path.parent(path) ?? "", f.name), f.data)? }
     } else {
         write_file(path, sculta_core.export_scene(scene, ext)?)?
     }

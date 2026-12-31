@@ -71,6 +71,18 @@ with tempfile.TemporaryDirectory() as tmp:
     exact = (root / "exact.step").read_text()
     assert not note and exact.count("CYLINDRICAL_SURFACE(") == 6 and "POLY_LOOP" not in exact
 
+    # OBJ: the MTL names exactly the pictures written, for the exported parts only.
+    textures = examples / "textures"
+    paint = f'mat("m", texture="{textures}/bricks.jpg", rough_map="{textures}/bricks_rough.png")'
+    run("export", f"a = box(1) | {paint}", root / "tex.obj")
+    named = set(re.findall(r"^(?:map_\w+|norm) (.+)$", (root / "tex.mtl").read_text(), re.M))
+    assert named == {"tex_tex0.jpg", "tex_rough1.png"} and all((root / n).exists() for n in named)
+    run("export", f"a = box(1) | {paint}\nb = box(1)", root / "plain.obj")
+    assert "map_" not in (root / "plain.mtl").read_text()
+    run("inspect", 'box(1) | mat("m", texture="")')
+    (root / "cut.jpg").write_bytes((textures / "bricks.jpg").read_bytes()[:40000])
+    assert "damaged JPEG" in run("inspect", f'box(1) | mat("m", texture="{root}/cut.jpg")', succeeds=False).stderr
+
     # Every example evaluates, renders and exports.
     for script in sorted(examples.glob("*.sculta")):
         run("export", script, root / "scene.glb", "--scene")

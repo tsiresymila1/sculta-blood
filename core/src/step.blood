@@ -426,8 +426,9 @@ fn write_surface(mut w: Step, s: Surf) -> u64 {
     if s.kind == .Cylinder { let f = w.frame(s.o, s.z, s.x); return w.add("CYLINDRICAL_SURFACE('',#${f},${fmt_f64(s.r)})") }
     if s.kind == .Sphere { let f = w.frame(s.o, s.z, s.x); return w.add("SPHERICAL_SURFACE('',#${f},${fmt_f64(s.r)})") }
     if s.kind == .Torus { let f = w.frame(s.o, s.z, s.x); return w.add("TOROIDAL_SURFACE('',#${f},${fmt_f64(s.r)},${fmt_f64(s.k)})") }
-    // The half angle must be positive: point the axis to the wide end.
-    let f = w.frame(s.o, if s.k < 0.0 { s.z.neg() } else { s.z }, s.x)
+    // The half angle must be positive: point the axis to the wide end. Past the
+    // apex the radius would be negative: refer to the apex itself.
+    let f = w.frame(if s.r < 0.0 { s.o.sub(s.z.scale(s.r / s.k)) } else { s.o }, if s.k < 0.0 { s.z.neg() } else { s.z }, s.x)
     w.add("CONICAL_SURFACE('',#${f},${fmt_f64(std.f64.max(s.r, 0.0))},${fmt_f64(s.k.abs().atan())})")
 }
 

@@ -97,14 +97,34 @@ pub fn used_images(s: Scene) -> Vec<u64> {
     out
 }
 
+fn used_materials(s: Scene) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for it in s.items { for t in it.mesh.tris { if !out.contains(t.mat) { out.push(t.mat) } } }
+    out
+}
+
+// Every picture the MTL file refers to.
+pub fn mtl_files(s: Scene, stem: str) -> Vec<ZipFile> {
+    let out: Vec<ZipFile> = []
+    let names: Set<str> = Set.new()
+    for i in used_materials(s) {
+        let m = s.materials[i]
+        for id in [m.texture, m.normal_map] { if id != NO_IMAGE { let name = texture_file(s, stem, id); if names.insert(name.clone()) { out.push(ZipFile { name, data: s.images[id].file.clone() }) } } }
+        if m.rough_map != NO_IMAGE { let name = rough_file(stem, m.rough_map); if names.insert(name.clone()) { out.push(ZipFile { name, data: s.images[m.rough_map].gray_roughness() }) } }
+    }
+    out
+}
+
+fn rough_file(stem: str, id: u64) -> str { "${stem}_rough${id}.png" }
+
 pub fn export_mtl(s: Scene, stem: str) -> str {
     let out = "# sculta-blood\n"
-    for i in 0..s.materials.len() {
+    for i in used_materials(s) {
         let m = s.materials[i]
         out.push("newmtl m${i}\n# ${m.name}\nKd ${xyz(m.color, " ")}\nd ${fmt_f64(m.alpha)}\nPm ${fmt_f64(m.metallic)}\nPr ${fmt_f64(m.roughness)}\nKe ${xyz(m.emissive, " ")}\nNi ${fmt_f64(m.ior)}\n")
         if m.texture != NO_IMAGE { out.push("map_Kd ${texture_file(s, stem, m.texture)}\n") }
         if m.normal_map != NO_IMAGE { out.push("norm ${texture_file(s, stem, m.normal_map)}\n") }
-        if m.rough_map != NO_IMAGE { out.push("map_Pr ${texture_file(s, stem, m.rough_map)}\n") }
+        if m.rough_map != NO_IMAGE { out.push("map_Pr ${rough_file(stem, m.rough_map)}\n") }
     }
     out
 }
