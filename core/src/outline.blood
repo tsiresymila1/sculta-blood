@@ -8,20 +8,23 @@ pub const OUTLINE_FORMATS: str = "svg, dxf"
 pub struct Outline { sketch: Sketch, notes: Vec<str> }
 
 // Contours collected while reading: closed ones, and pieces still to be joined.
-struct Drawing { closed: Vec<Vec<Vec2>>, open: Vec<Vec<Vec2>>, skipped: Vec<str>, segs: u64, points: u64 }
+struct Drawing { closed: Vec<Vec<Vec2>>, open: Vec<Vec<Vec2>>, skipped: Vec<str>, segs: u64, points: u64, hatch: Vec<Vec<Vec2>>, drawn: bool }
 
 pub fn import_outline(path: str, bytes: Vec<u8>, unit: f64, segs: u64) -> Outline fails { Bad } {
-    let d = Drawing { closed: [], open: [], skipped: [], segs, points: 0 }
+    let d = Drawing { closed: [], open: [], skipped: [], segs, points: 0, hatch: [], drawn: false }
     let k = if extension(path) == "svg" { read_svg(bytes, mut d)? / unit } else { read_dxf(bytes, mut d, unit)? / unit }
     let box = Aabb.empty()
-    for list in [d.closed.clone(), d.open.clone()] { for l in list { for p in l { box = box.include_point(v3(p.x, p.y, 0.0)) } } }
+    for list in [d.closed.clone(), d.open.clone(), d.hatch.clone()] { for l in list { for p in l { box = box.include_point(v3(p.x, p.y, 0.0)) } } }
     let notes: Vec<str> = []
     if !d.skipped.is_empty() { notes.push("load(): '${path}' also contains ${std.text.join(d.skipped, ", ")}, which was ignored") }
-    if d.closed.is_empty() && d.open.is_empty() { fail Bad { msg: "'${path}' contains no outline${if d.skipped.is_empty() { "" } else { ", only ${std.text.join(d.skipped, ", ")}; convert it to paths first" }}" } }
+    if d.closed.is_empty() && d.open.is_empty() && d.hatch.is_empty() { fail Bad { msg: "'${path}' contains no outline${if d.skipped.is_empty() { "" } else { ", only ${std.text.join(d.skipped, ", ")}; convert it to paths first" }}" } }
     let size = box.size().len()
     if !(size * k < 1e9) || size <= 0.0 { fail Bad { msg: "'${path}' has invalid coordinates" } }
     let tol = 1e-5 * size
     let left = join_open(mut d, tol)
+    if d.drawn { notes.push("load(): text in '${path}' is drawn in the built-in font") }
+    // A filled area counts when nothing else outlines it.
+    if !d.hatch.is_empty() { if d.closed.is_empty() { d.closed = d.hatch.clone() } else { notes.push("load(): hatches in '${path}' were ignored: its outlines are used") } }
     if left > 0 { notes.push("load(): ${left} open lines in '${path}' were ignored") }
     let loops: Vec<Vec<Vec2>> = []
     for l in d.closed {
@@ -38,7 +41,10 @@ pub fn import_outline(path: str, bytes: Vec<u8>, unit: f64, segs: u64) -> Outlin
 
 // Profile from outlines in any order. Those that cross are merged: shapes
 // drawn the same way are joined, others are cut out of them.
-fn settled(loops: Vec<Vec<Vec2>>, what: str) -> Sketch fails { Bad } {
+fn settled(input: Vec<Vec<Vec2>>, what: str) -> Sketch fails { Bad } {
+    if first_crossing(input).is_none() { return nested(input) }
+    let loops: Vec<Vec<Vec2>> = []
+    for l in input { if first_crossing([l.clone()]).is_none() { loops.push(l.clone()) } else { for q in untangled(l) { loops.push(q.clone()) } } }
     if first_crossing(loops).is_none() { return nested(loops) }
     let boxes: Vec<Aabb> = []
     let parent: Vec<u64> = []
@@ -61,6 +67,98 @@ fn settled(loops: Vec<Vec<Vec2>>, what: str) -> Sketch fails { Bad } {
     }
     nested(out)
 }
+
+// Where the edge a-b meets the edge c-d.
+fn meeting(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> Vec2 { let u = b.sub(a); let v = d.sub(c); a.add(u.scale(c.sub(a).cross(v) / u.cross(v))) }
+
+// Turns of the outline around a point.
+fn turns_around(p: Vec2, l: Vec<Vec2>) -> i64 {
+    let n: i64 = 0
+    for i in 0..l.len() {
+        let (a, b) = (l[i], l[(i + 1) % l.len()])
+        if a.y <= p.y && b.y > p.y && orient2(a, b, p) > 0.0 { n = n + 1 }
+        if a.y > p.y && b.y <= p.y && orient2(a, b, p) < 0.0 { n = n - 1 }
+    }
+    n
+}
+
+// Borders of the area a self-crossing outline goes around. Edges are cut where
+// they cross; the pieces with paint on one side only are chained again.
+fn untangled(l: Vec<Vec2>) -> Vec<Vec<Vec2>> {
+    let n = l.len()
+    let size = loop_box(l).size().len()
+    let pts = l.clone()
+    let on = Vec.filled<Vec<(f64, u64)>>(n, [])
+    for i in 0..n { for j in i + 2..n {
+        let (a, b, c, d) = (l[i], l[i + 1], l[j], l[(j + 1) % n])
+        if (i == 0 && j == n - 1) || !crosses(a, b, c, d) { continue }
+        let x = meeting(a, b, c, d)
+        on[i].push((x.sub(a).len(), pts.len()))
+        on[j].push((x.sub(c).len(), pts.len()))
+        pts.push(x)
+    } }
+    let next: Map<u64, Vec<u64>> = Map.new()
+    let starts: Vec<u64> = []
+    for i in 0..n {
+        let row = on[i].clone()
+        row.sort_by({ (a: (f64, u64), b: (f64, u64)) -> std.Ordering => order_f64(a.0, b.0) })
+        let ids: Vec<u64> = [i]
+        for q in row { ids.push(q.1) }
+        ids.push((i + 1) % n)
+        for k in 1..ids.len() {
+            let (u, v) = (ids[k - 1], ids[k])
+            let along = pts[v].sub(pts[u])
+            if along.len() == 0.0 { continue }
+            let mid = pts[u].add(pts[v]).scale(0.5)
+            let side = v2(-along.y, along.x).scale(1.0 / along.len()).scale(std.f64.min(1e-7 * size, 0.01 * along.len()))
+            let (left, right) = (turns_around(mid.add(side), l) != 0, turns_around(mid.sub(side), l) != 0)
+            if left == right { continue }
+            // Paint stays on the left.
+            let (a, b) = if left { (u, v) } else { (v, u) }
+            let q: Vec<u64> = next.remove(a).unwrap_or([])
+            q.push(b)
+            next.insert(a, q)
+            starts.push(a)
+        }
+    }
+    let shared: Set<u64> = Set.new()
+    for v in next.keys_view() { if next.lookup(v).unwrap_or([]).len() > 1 { let _ = shared.insert(v) } }
+    let out: Vec<Vec<Vec2>> = []
+    for s in starts {
+        let row: Vec<u64> = []
+        let v = s
+        let back = v2(0.0, 0.0)
+        loop {
+            let q: Vec<u64> = next.remove(v).unwrap_or([])
+            if q.is_empty() { break }
+            // Where areas touch, the sharpest left turn stays with its own.
+            let best: u64 = 0
+            if row.len() > 0 { for k in 1..q.len() { if turn_left(back, pts[q[k]].sub(pts[v])) > turn_left(back, pts[q[best]].sub(pts[v])) { best = k } } }
+            let to = q[best]
+            q[best] = q[q.len() - 1]
+            q.truncate(q.len() - 1)
+            if !q.is_empty() { next.insert(v, q) }
+            row.push(v)
+            back = pts[to].sub(pts[v])
+            v = to
+            if v == s { break }
+        }
+        if row.len() < 3 { continue }
+        let ring: Vec<Vec2> = []
+        for k in 0..row.len() {
+            let x = pts[row[k]]
+            if !shared.contains(row[k]) { ring.push(x); continue }
+            // Areas that touch in a point draw back from it.
+            let (a, b) = (pts[row[(k + row.len() - 1) % row.len()]], pts[row[(k + 1) % row.len()]])
+            ring.push(x.add(a.sub(x).norm().add(b.sub(x).norm()).scale(1e-6 * size)))
+        }
+        out.push(ring)
+    }
+    out
+}
+
+// Angle from one direction to another, positive to the left.
+fn turn_left(a: Vec2, b: Vec2) -> f64 { std.f64.atan2(a.cross(b), a.dot(b)) }
 
 fn scaled(s: Sketch, k: f64) -> Sketch {
     let out = s.clone()
@@ -436,6 +534,32 @@ fn svg_window(tag: str, w: f64, h: f64) -> (Flat2, f64, f64) fails { Bad } {
     (Flat2 { cx: v2(k, 0.0), cy: v2(0.0, k), t: v2(-v[0] * k, -v[1] * k) }, v[2], v[3])
 }
 
+// Text in the built-in font, whatever font the drawing asks for.
+fn SvgDoc.letters(s: SvgDoc, mut d: Drawing, at: u64, st: SvgState, w: f64, h: f64) fails { Bad } {
+    let runs: Vec<u64> = [at]
+    for k in s.x[at].kids { if s.x[k].name == "tspan" { runs.push(k) } }
+    let pen = v2(0.0, 0.0)
+    for r in runs {
+        let q = s.x[r]
+        let size = svg_length(attr_or(q.tag, "font-size", svg_style(s.x[at].tag, "font-size")), h, 16.0)?
+        if svg_style(q.tag, "font-size").len() > 0 { size = svg_length(svg_style(q.tag, "font-size"), h, 16.0)? }
+        if !xml_attr(q.tag, "x").is_empty() { pen.x = svg_length(xml_attr(q.tag, "x").split(" ")[0], w, 0.0)? }
+        if !xml_attr(q.tag, "y").is_empty() { pen.y = svg_length(xml_attr(q.tag, "y").split(" ")[0], h, 0.0)? }
+        pen = pen.add(v2(svg_length(xml_attr(q.tag, "dx"), w, 0.0)?, svg_length(xml_attr(q.tag, "dy"), h, 0.0)?))
+        let t = std.text.join(words(q.text.replace("\n", " ")), " ")
+        if t.is_empty() || size <= 0.0 { continue }
+        let sk = text_sketch(t, 0.72 * size) catch { Bad { .. } => { d.skip("<text> with letters the built-in font lacks"); continue } }
+        let box = Aabb.empty()
+        for l in sk.loops { box = box.join(loop_box(l)) }
+        let wide = box.size().x
+        let anchor = attr_or(q.tag, "text-anchor", svg_style(s.x[at].tag, "text-anchor"))
+        let left = pen.x - (if anchor == "middle" { wide / 2.0 } else if anchor == "end" { wide } else { 0.0 })
+        for l in sk.loops { d.add(l, true, st.m.after(Flat2 { cx: v2(1.0, 0.0), cy: v2(0.0, -1.0), t: v2(left - box.min.x, pen.y) }))? }
+        if anchor != "end" { pen.x = left + wide + 0.2 * size }
+        d.drawn = true
+    }
+}
+
 fn SvgDoc.draw(mut s: SvgDoc, mut d: Drawing, at: u64, parent: SvgState, w: f64, h: f64, depth: u64) fails { Bad } {
     if depth > 200 || s.budget == 0 { fail Bad { msg: "the SVG drawing is nested too deeply or too large" } }
     s.budget = s.budget - 1
@@ -452,8 +576,9 @@ fn SvgDoc.draw(mut s: SvgDoc, mut d: Drawing, at: u64, parent: SvgState, w: f64,
     if !fill.is_empty() && fill != "inherit" { st.filled = fill != "none" }
     let stroke = svg_rule(style, tag, "stroke")
     if !stroke.is_empty() && stroke != "inherit" { st.stroked = stroke != "none" }
-    if name == "text" || name == "image" { d.skip("<${name}>"); return }
+    if name == "image" { d.skip("<${name}>"); return }
     let (iw, ih) = (w, h)
+    if name == "text" { s.letters(mut d, at, st, w, h)?; return }
     if name == "svg" {
         let (m, a, b) = svg_window(tag, w, h)?
         st.m = st.m.after(Flat2 { cx: v2(1.0, 0.0), cy: v2(0.0, 1.0), t: v2(svg_length(xml_attr(tag, "x"), w, 0.0)?, svg_length(xml_attr(tag, "y"), h, 0.0)?) }).after(m)
@@ -659,6 +784,51 @@ fn bulged(d: Drawing, pts: Vec<Vec2>, bulges: Vec<f64>, closed: bool) -> Vec<Vec
     out
 }
 
+// Borders of a hatch, as polylines or as runs of edges.
+fn Dxf.hatch(f: Dxf, mut d: Drawing, e: DxfEntity, m: Flat2) fails { Bad } {
+    let c = e.codes.clone()
+    let i: u64 = 0
+    while i < c.len() {
+        if c[i].0 != 92 { i = i + 1; continue }
+        let kind = dxf_num(c[i].1)?.abs().to_u64()
+        i = i + 1
+        let l: Vec<Vec2> = []
+        if (kind / 2) % 2 == 1 {
+            let bulges: Vec<f64> = []
+            while i < c.len() && c[i].0 != 92 && c[i].0 != 97 {
+                if c[i].0 == 10 { l.push(v2(dxf_num(c[i].1)?, 0.0)); bulges.push(0.0) }
+                if !l.is_empty() { if c[i].0 == 20 { l[l.len() - 1].y = dxf_num(c[i].1)? }; if c[i].0 == 42 { bulges[l.len() - 1] = dxf_num(c[i].1)? } }
+                i = i + 1
+            }
+            if !l.is_empty() { l = bulged(d, l, bulges, true) }
+        } else {
+            while i < c.len() && c[i].0 != 92 && c[i].0 != 97 {
+                if c[i].0 != 72 { i = i + 1; continue }
+                let edge = DxfEntity { kind: c[i].1.clone(), codes: [] }
+                i = i + 1
+                while i < c.len() && c[i].0 != 72 && c[i].0 != 92 && c[i].0 != 97 { edge.codes.push(c[i].clone()); i = i + 1 }
+                let o = edge.point(10)?
+                if edge.kind == "1" { l.push(o); l.push(edge.point(11)?) } else if edge.kind == "2" || edge.kind == "3" {
+                    let turn = if edge.num(73, 1.0)? == 0.0 { -1.0 } else { 1.0 }
+                    let (a, b) = (deg_to_rad(edge.num(50, 0.0)?) * turn, deg_to_rad(edge.num(51, 360.0)?) * turn)
+                    let major = if edge.kind == "2" { v2(edge.num(40, 0.0)?, 0.0) } else { edge.point(11)? }
+                    let side = v2(-major.y, major.x).scale(if edge.kind == "2" { 1.0 } else { edge.num(40, 1.0)? })
+                    let n = d.steps(b - a)
+                    for k in 0..=n { let t = a + (b - a) * k.to_f64() / n.to_f64(); l.push(o.add(major.scale(t.cos())).add(side.scale(t.sin()))) }
+                } else if edge.kind == "4" {
+                    let (x, y) = (edge.all(10)?, edge.all(20)?)
+                    let w = edge.all(42)?
+                    for p in spline_points(d, x, y, if w.len() == x.len() { w } else { Vec.filled<f64>(x.len(), 1.0) }, edge.all(40)?, edge.num(94, 3.0)?.abs().to_u64())? { l.push(p) }
+                }
+            }
+        }
+        let q: Vec<Vec2> = []
+        for p in l { q.push(m.apply(p)) }
+        d.points = d.points + q.len()
+        if q.len() >= 3 { d.hatch.push(q) }
+    }
+}
+
 fn Dxf.draw(mut f: Dxf, mut d: Drawing, items: Vec<DxfEntity>, m: Flat2, depth: u64) fails { Bad } {
     if depth > 16 { fail Bad { msg: "DXF blocks are nested too deeply" } }
     let i: u64 = 0
@@ -732,6 +902,7 @@ fn Dxf.draw(mut f: Dxf, mut d: Drawing, items: Vec<DxfEntity>, m: Flat2, depth: 
                 continue
             }
             d.add(spline_points(d, x, y, if w.len() == x.len() { w } else { Vec.filled<f64>(x.len(), 1.0) }, e.all(40)?, e.num(71, 3.0)?.abs().to_u64())?, false, own)?
+        } else if e.kind == "HATCH" { f.hatch(mut d, e, own)?
         } else if e.kind == "INSERT" {
             let .Some(b) = f.blocks.lookup(e.text(2)) else { fail Bad { msg: "the DXF drawing uses an unknown block '${e.text(2)}'" } }
             let place = turn2(deg_to_rad(e.num(50, 0.0)?))
@@ -780,6 +951,16 @@ fn spline_points(d: Drawing, x: Vec<f64>, y: Vec<f64>, w: Vec<f64>, knots: Vec<f
 
 fn outline_of(path: str, text: str) -> Outline fails { Bad } { import_outline(path, std.bytes.of_str(text), 0.001, 64)? }
 
+test "outlines that cross themselves" {
+    let star: Vec<Vec2> = []
+    for i in 0..5 { let a = std.f64.TAU * (2 * i).to_f64() / 5.0; star.push(v2(a.cos(), a.sin())) }
+    // Ten corners once the inside is filled.
+    let s = settled([star], "star")?
+    assert s.loops.len() == 1 && s.loops[0].len() == 10 && (s.area() - 1.1226).abs() < 1e-3
+    let eight = settled([[v2(0.0, 0.0), v2(2.0, 2.0), v2(2.0, 0.0), v2(0.0, 2.0)]], "eight")?
+    assert eight.loops.len() == 2 && (eight.area() - 2.0).abs() < 1e-4 && is_closed_oriented(extrude_mesh(eight, 0.0, 1.0)?)
+}
+
 test "svg shapes, holes, units and transforms" {
     // 100 px wide page shown 50 mm wide: one user unit is half a millimeter.
     let page = "<svg xmlns='x' width=\"50mm\" height=\"50mm\" viewBox=\"0 0 100 100\">"
@@ -797,8 +978,10 @@ test "svg shapes, holes, units and transforms" {
         assert (outline_of("a.svg", "${mm}<path d=\"${p}\"/></svg>")?.sketch.area() - want).abs() < 0.01 * want
     }
     assert (outline_of("a.svg", "${mm}<!-- <rect width='9' height='9'/> --><g fill='none' stroke='red'><path d='M0 0L10 0'/><path d='M10 10L10 0'/><path d='M10 10L0 0'/></g></svg>")?.sketch.area() - 50.0 * k * k).abs() < 1e-9
-    assert outline_of("a.svg", "${mm}<rect width='9' height='9'/><text>hi</text></svg>")?.notes.len() == 1
-    assert (try outline_of("a.svg", "${mm}<text>hi</text></svg>")).is_err()
+    assert outline_of("a.svg", "${mm}<rect width='9' height='9'/><image/></svg>")?.notes.len() == 1
+    assert (try outline_of("a.svg", "${mm}<image/></svg>")).is_err()
+    let word = outline_of("a.svg", "${mm}<text x='48' y='50' font-size='20' text-anchor='middle'>HI</text></svg>")?.sketch
+    assert word.loops.len() == 2 && (loop_box(word.loops[0]).min.y - 46.0 * k).abs() < 0.3
     // Shapes that cross are merged; reused shapes and class rules count.
     assert (outline_of("a.svg", "${mm}<rect width='9' height='9'/><rect x='5' y='5' width='9' height='9'/></svg>")?.sketch.area() - 146.0 * k * k).abs() < 1e-9
     let r2 = outline_of("a.svg", "${mm}<style>.no{fill:none}</style><defs><g id='two'><rect width='4' height='4'/></g></defs><use href='#two'/><use xlink:href='#two' x='20'/><rect class='no' width='90' height='90'/></svg>")?

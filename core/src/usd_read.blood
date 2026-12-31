@@ -5,7 +5,7 @@ namespace sculta_core
 
 struct UsdPrim { kind: str, name: str, path: str, parent: u64, props: Map<str, str>, kids: Vec<u64> }
 
-struct Usd { p: Vec<UsdPrim>, at: Map<str, u64>, meta: str, mats: Vec<Material>, mat_of: Map<u64, u64>, images: Vec<Image>, notes: Vec<str>, parts: Vec<Piece>, segs: u64 }
+struct Usd { p: Vec<UsdPrim>, at: Map<str, u64>, meta: str, mats: Vec<Material>, mat_of: Map<u64, u64>, images: Vec<Image>, notes: Vec<str>, parts: Vec<Piece>, segs: u64, values: Map<str, Vec<f64>> }
 
 fn usd_bad() -> Bad { bad_file("USD") }
 
@@ -107,6 +107,8 @@ fn Usd.get(d: Usd, at: u64, name: str) -> str { d.p[at].props.lookup(name).unwra
 
 // Numbers of a value; animated ones give their first sample.
 fn Usd.nums(d: Usd, at: u64, name: str) -> Vec<f64> fails { Bad } {
+    // Binary files come with their numbers read.
+    if d.values.len() > 0 { if d.values.lookup("${at} ${name}") is .Some(v) { for x in v { if !(x.abs() < 1e100) { fail usd_bad() } }; return v } }
     let t = d.get(at, name)
     if t.is_empty() { t = d.get(at, "${name}.timeSamples"); if !t.is_empty() { let a = t.find(":") catch { NotFound {} => 0 }; let q = std.bytes.of_str(t); let s = usd_space(q, a + 1); t = t[s..usd_skip(q, s)?].clone() } }
     let out: Vec<f64> = []
@@ -318,15 +320,17 @@ fn Usd.visit(mut d: Usd, at: u64, parent: Affine, path: str, side: Side) fails {
 }
 
 fn import_usd(b: Vec<u8>, unit: f64, segs: u64, side: Side) -> Imported fails { Bad } {
-    if b.len() > 8 && std.bytes.find(b, 0, 8, "PXR-USDC") == 0 { fail Bad { msg: "this USD file is in binary form (usdc), which cannot be read; convert it with 'usdcat in.usdc -o out.usda'" } }
-    if b.len() < 6 || std.bytes.find(b, 0, 6, "#usda ") != 0 { fail usd_bad() }
-    let d = Usd { p: [], at: Map.new(), meta: "", mats: [default_material()], mat_of: Map.new(), images: [], notes: [], parts: [], segs }
-    let i = usd_space(b, std.bytes.find_byte(b, 0, b.len(), 10u8))
-    if i < b.len() && b[i] == 40u8 { let e = usd_skip(b, i)?; d.meta = std.text.from_utf8_lossy(b[i..e]); i = e }
-    let _ = d.body(b, i, std.u64.MAX, 0)?
+    let binary = b.len() > 8 && std.bytes.find(b, 0, 8, "PXR-USDC") == 0
+    if !binary && (b.len() < 6 || std.bytes.find(b, 0, 6, "#usda ") != 0) { fail usd_bad() }
+    let d = Usd { p: [], at: Map.new(), meta: "", mats: [default_material()], mat_of: Map.new(), images: [], notes: [], parts: [], segs, values: Map.new() }
+    if binary { d.from_crate(b)? } else {
+        let i = usd_space(b, std.bytes.find_byte(b, 0, b.len(), 10u8))
+        if i < b.len() && b[i] == 40u8 { let e = usd_skip(b, i)?; d.meta = std.text.from_utf8_lossy(b[i..e]); i = e }
+        let _ = d.body(b, i, std.u64.MAX, 0)?
+    }
     let k: f64 = 0.01
     let meta = d.meta.replace(" ", "")
-    let units = meta.split("metersPerUnit=")
+    let units = d.meta.replace(" = ", "=").split("metersPerUnit=")
     if units.len() > 1 { k = read_num(words(units[1].replace("\n", " ").replace(")", " "))[0], "USD")? }
     if !(k > 0.0 && k < 1e9) { fail usd_bad() }
     k = k / unit

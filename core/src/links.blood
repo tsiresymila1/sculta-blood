@@ -88,7 +88,10 @@ pub fn linked_files(path: str, bytes: Vec<u8>) -> Vec<str> {
             if e == "obj" && w[0] == "mtllib" { links.push(line.trim()[6..line.trim().len()].trim()) }
             if e == "mtl" && (w[0].starts_with("map_") || w[0] == "norm" || w[0] == "bump") { links.push(mtl_picture(w)) }
         }
-    } else if e == "gltf" { links = quoted_after(std.text.from_utf8_lossy(bytes), "\"uri\"", "\"", "\"") } else if e == "usda" { let p = std.text.from_utf8_lossy(bytes).split("@"); let i: u64 = 1; while i < p.len() { links.push(p[i].clone()); i = i + 2 } } else if e == "dae" {
+    } else if e == "gltf" { links = quoted_after(std.text.from_utf8_lossy(bytes), "\"uri\"", "\"", "\"") } else if e == "usdc" || (e == "usd" && bytes.len() > 8 && std.bytes.find(bytes, 0, 8, "PXR-USDC") == 0) {
+        let (c, _s) = open_crate(bytes) catch { Bad { .. } => return [] }
+        for t in c.tokens { let x = extension(t); if x == "png" || x == "jpg" || x == "jpeg" || x == "webp" { links.push(t.clone()) } }
+    } else if e == "usda" || e == "usd" { let p = std.text.from_utf8_lossy(bytes).split("@"); let i: u64 = 1; while i < p.len() { links.push(p[i].clone()); i = i + 2 } } else if e == "dae" {
         let x = read_xml(bytes, "DAE") catch { Bad { .. } => return [] }
         for q in x { if q.name == "init_from" || q.name == "ref" { links.push(q.text.trim()) } }
     } else if e == "x3d" || e == "wrl" {

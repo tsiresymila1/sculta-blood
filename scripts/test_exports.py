@@ -99,9 +99,9 @@ with tempfile.TemporaryDirectory() as tmp:
     # Drawings: exact arcs survive into STEP, and leftovers are reported.
     run("export", examples / "drawings.sculta", root / "plate.step", "--part", "plate")
     assert (root / "plate.step").read_text().count("CYLINDRICAL_SURFACE(") == 16
-    (root / "logo.svg").write_text('<svg width="10mm" height="10mm"><rect width="5mm" height="5mm"/><text>x</text></svg>')
+    (root / "logo.svg").write_text('<svg width="10mm" height="10mm"><rect width="5mm" height="5mm"/><image/></svg>')
     out = run("inspect", "-", stdin=f'units("mm")\na = load("{root}/logo.svg") | extrude2d(0, 2)').stdout
-    assert "volume=50 " in out and "<text>, which was ignored" in out
+    assert "volume=50 " in out and "<image>, which was ignored" in out
 
     # Collada: every reference resolves, and pictures are written alongside.
     run("export", examples / "textured.sculta", root / "scene.dae", "--scene")
