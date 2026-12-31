@@ -315,6 +315,8 @@ fn json_f64(v: std.json.Value, key: str, fallback: f64) -> f64 {
     fallback
 }
 
+fn json_word(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(s) { s.as_str().unwrap_or("") } else { "" } }
+
 fn json_list(v: std.json.Value, key: str) -> Vec<f64> {
     let out: Vec<f64> = []
     if v.get_view(key) is .Some(l) { for i in 0..l.len() { if l.at_view(i) is .Some(x) { out.push(x.as_f64().unwrap_or(0.0)) } } }
@@ -322,7 +324,7 @@ fn json_list(v: std.json.Value, key: str) -> Vec<f64> {
 }
 
 // All buffers in one run of bytes; `bases` tells where each one starts.
-struct Glb { json: std.json.Value, bin: Vec<u8>, bases: Vec<u64>, mesh: Mesh, parts: Vec<Piece>, side: Side, notes: Vec<str> }
+struct Glb { json: std.json.Value, bin: Vec<u8>, bases: Vec<u64>, unpacked: Map<u64, (u64, u64)>, mesh: Mesh, parts: Vec<Piece>, side: Side, notes: Vec<str> }
 
 fn Glb.item(g: Glb, list: str, i: u64) -> std.json.Value fails { Bad } {
     if g.json.get_view(list) is .Some(l) { if l.at_view(i) is .Some(v) { return v.to_owned() } }
@@ -332,7 +334,7 @@ fn Glb.item(g: Glb, list: str, i: u64) -> std.json.Value fails { Bad } {
 // Range of a buffer view inside the joined buffers, and its stride.
 fn Glb.view(g: Glb, id: u64, tight: u64) -> (u64, u64, u64) fails { Bad } {
     let v = g.item("bufferViews", id)?
-    if v.get_view("extensions") is .Some(x) { if x.get_view("EXT_meshopt_compression").is_some() { fail Bad { msg: "this glTF file has compressed meshes (meshopt); save it without compression" } } }
+    if g.unpacked.lookup(id) is .Some(u) { return (u.0, u.1, std.num.max(json_u64(v, "byteStride", tight), 1)) }
     let k = json_u64(v, "buffer", 0)
     if k >= g.bases.len() { fail bad_file("glTF") }
     let at = g.bases[k] + json_u64(v, "byteOffset", 0)
@@ -455,6 +457,60 @@ fn Glb.copies(g: Glb, n: std.json.Value) -> Vec<Affine> fails { Bad } {
     out
 }
 
+// A primitive packed with Draco.
+fn Glb.draco(mut g: Glb, p: std.json.Value, q: std.json.Value, mut out: Mesh) fails { Bad } {
+    let (at, n, _s) = g.view(json_u64(q, "bufferView", 0), 1)?
+    let (faces, points, data) = unpack_draco(g.bin[at..at + n].to_vec())?
+    let mat = if p.get_view("material").is_some() { json_u64(p, "material", 0) + 1 } else { 0 }
+    let .Some(names) = q.get_view("attributes") else { fail bad_file("glTF") }
+    let base = out.positions.len()
+    let uvs: Vec<Vec2> = []
+    let hues: Vec<u32> = []
+    for a in data {
+        for i in a.of_point { if a.parts * (i + 1) > a.value.len() && a.kind != 1 { fail draco_bad() } }
+        if json_id(names, "POSITION") == .Some(a.id) {
+            if a.parts != 3 { fail draco_bad() }
+            // Coordinates may be stored as shares of one.
+            let k = g.share(p, "POSITION")?
+            for i in 0..points { let e = 3 * a.of_point[i]; let _ = out.vertex(v3(a.value[e], a.value[e + 1], a.value[e + 2]).scale(k)) }
+        } else if json_id(names, "TEXCOORD_0") == .Some(a.id) && a.parts == 2 {
+            let k = g.share(p, "TEXCOORD_0")?
+            let moved = g.uv_move(mat)?
+            for i in 0..points { let e = 2 * a.of_point[i]; let q = moved.apply(v2(a.value[e] * k, a.value[e + 1] * k)); uvs.push(v2(q.x, 1.0 - q.y)) }
+        } else if json_id(names, "COLOR_0") == .Some(a.id) && a.parts >= 3 {
+            let k = g.share(p, "COLOR_0")?
+            for i in 0..points { let e = a.parts * a.of_point[i]; hues.push(pack_color(v3(to_srgb(a.value[e] * k), to_srgb(a.value[e + 1] * k), to_srgb(a.value[e + 2] * k)))) }
+        }
+    }
+    if out.positions.len() != base + points { fail draco_bad() }
+    for f in 0..faces.len() / 3 {
+        let (a, b, c) = (faces[3 * f], faces[3 * f + 1], faces[3 * f + 2])
+        if a >= points || b >= points || c >= points { fail draco_bad() }
+        let t = Tri { a: base + a, b: base + b, c: base + c, mat }
+        if !hues.is_empty() { t.tint = Tint { a: hues[a], b: hues[b], c: hues[c] } }
+        if !uvs.is_empty() { t.uv = Uvs { a: uvs[a], b: uvs[b], c: uvs[c] }; if !t.has_uvs() { t.uv = Uvs { a: v2(1.0, 0.0), b: v2(1.0, 0.0), c: v2(1.0, 0.0) } } }
+        out.tris.push(t)
+    }
+}
+
+fn json_id(v: std.json.Value, key: str) -> Option<u64> { if v.get_view(key) is .Some(x) { return x.as_u64() }; .None }
+
+// Factor that turns stored integers into shares of one.
+fn Glb.share(g: Glb, p: std.json.Value, name: str) -> f64 fails { Bad } {
+    let .Some(l) = p.get_view("attributes") else { return 1.0 }
+    if l.get_view(name).is_none() { return 1.0 }
+    let a = g.item("accessors", json_u64(l, name, 0))?
+    let kind = json_u64(a, "componentType", 5126)
+    let on = if a.get_view("normalized") is .Some(q) { q.as_bool().unwrap_or(false) } else { false }
+    if !on && name == "POSITION" { return 1.0 }
+    if kind == 5120 { 1.0 / 127.0 } else if kind == 5121 { 1.0 / 255.0 } else if kind == 5122 { 1.0 / 32767.0 } else if kind == 5123 { 1.0 / 65535.0 } else { 1.0 }
+}
+
+fn Glb.uv_move(g: Glb, mat: u64) -> UvMove fails { Bad } {
+    if mat > 0 { if g.item("materials", mat - 1)?.get_view("pbrMetallicRoughness") is .Some(q) { if q.get_view("baseColorTexture") is .Some(t) { return glb_uv_move(.Some(t.to_owned())) } } }
+    glb_uv_move(.None)
+}
+
 fn Glb.visit(mut g: Glb, id: u64, parent: Affine, path: str, depth: u64) fails { Bad } {
     if depth > 64 { fail bad_file("GLB") }
     let n = g.item("nodes", id)?
@@ -479,7 +535,7 @@ fn Glb.visit(mut g: Glb, id: u64, parent: Affine, path: str, depth: u64) fails {
                 let .Some(p) = prims.at_view(i) else { continue }
                 let mode = json_u64(p, "mode", 4)
                 if mode < 4 { g.note("points and lines were left out"); continue }
-                if p.get_view("extensions") is .Some(x) { if x.get_view("KHR_draco_mesh_compression").is_some() { fail Bad { msg: "this glTF file has compressed meshes (Draco); save it without compression" } } }
+                if p.get_view("extensions") is .Some(x) { if x.get_view("KHR_draco_mesh_compression") is .Some(q) { g.draco(p.to_owned(), q.to_owned(), mut out)?; continue } }
                 let .Some(attrs) = p.get_view("attributes") else { fail bad_file("glTF") }
                 let base = out.positions.len()
                 let pos = g.numbers(json_u64(attrs, "POSITION", std.u64.MAX), 3, false)?
@@ -489,8 +545,7 @@ fn Glb.visit(mut g: Glb, id: u64, parent: Affine, path: str, depth: u64) fails {
                 let mat = if p.get_view("material").is_some() { json_u64(p, "material", 0) + 1 } else { 0 }
                 let uvs: Vec<Vec2> = []
                 if attrs.get_view("TEXCOORD_0").is_some() {
-                    let moved = glb_uv_move(.None)
-                    if mat > 0 { if g.item("materials", mat - 1)?.get_view("pbrMetallicRoughness") is .Some(q) { if q.get_view("baseColorTexture") is .Some(t) { moved = glb_uv_move(.Some(t.to_owned())) } } }
+                    let moved = g.uv_move(mat)?
                     let v = g.numbers(json_u64(attrs, "TEXCOORD_0", 0), 2, true)?
                     if v.len() == 2 * count { for k in 0..count { let q = moved.apply(v2(v[2 * k], v[2 * k + 1])); uvs.push(v2(q.x, 1.0 - q.y)) } }
                 }
@@ -543,6 +598,8 @@ fn import_glb(b: Vec<u8>, unit: f64, side: Side) -> Imported fails { Bad } {
     if json.get_view("buffers") is .Some(l) {
         for i in 0..l.len() {
             let .Some(q) = l.at_view(i) else { continue }
+            // A buffer without data only stands in for packed ones.
+            if q.get_view("uri").is_none() && !(binary && i == 0) { bases.push(bin.len()); continue }
             if q.get_view("uri") is .Some(u) {
                 let link = u.as_str().unwrap_or("")
                 let .Some(data) = side.find(link) else { fail Bad { msg: "the glTF file needs '${if link.starts_with("data:") { "data" } else { link }}' beside it" } }
@@ -552,7 +609,24 @@ fn import_glb(b: Vec<u8>, unit: f64, side: Side) -> Imported fails { Bad } {
             } else { bases.push(0) }
         }
     }
-    let g = Glb { json, bin, bases, mesh: Mesh.empty(), parts: [], side: Side { dir: side.dir.clone(), files: side.files.clone() }, notes: [] }
+    // Packed views are opened once, behind the other data.
+    let unpacked: Map<u64, (u64, u64)> = Map.new()
+    if json.get_view("bufferViews") is .Some(l) {
+        for i in 0..l.len() {
+            let .Some(v) = l.at_view(i) else { continue }
+            let .Some(x) = v.get_view("extensions") else { continue }
+            let q = if x.get_view("EXT_meshopt_compression") is .Some(e) { e.to_owned() } else if x.get_view("KHR_meshopt_compression") is .Some(e) { e.to_owned() } else { continue }
+            let k = json_u64(q, "buffer", 0)
+            if k >= bases.len() { fail bad_file("glTF") }
+            let (at, n) = (bases[k] + json_u64(q, "byteOffset", 0), json_u64(q, "byteLength", 0))
+            if at > bin.len() || n > bin.len() - at { fail bad_file("glTF") }
+            let data = meshopt_unpack(bin[at..at + n].to_vec(), json_word(q, "mode"), json_u64(q, "count", 0), json_u64(q, "byteStride", 0), json_word(q, "filter"))?
+            while bin.len() % 4 != 0 { bin.push(0u8) }
+            unpacked.insert(i, (bin.len(), data.len()))
+            bin.push_bytes(data)
+        }
+    }
+    let g = Glb { json, bin, bases, unpacked, mesh: Mesh.empty(), parts: [], side: Side { dir: side.dir.clone(), files: side.files.clone() }, notes: [] }
     // Y-up meters to Z-up scene units.
     let k = 1.0 / unit
     let up = Affine { cx: v3(k, 0.0, 0.0), cy: v3(0.0, 0.0, k), cz: v3(0.0, -k, 0.0), t: Vec3.zero() }
