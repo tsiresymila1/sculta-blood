@@ -1076,7 +1076,7 @@ fn inverse_frame(a: Affine) -> Affine {
 }
 
 // A solid, its place in meters, and the units it is written in.
-struct Placed { id: u64, at: Affine, units: (f64, f64), name: str, group: str }
+struct Placed { id: u64, at: Affine, units: (f64, f64), name: str, group: str, alone: bool = true }
 
 struct Assembly {
     // Equivalent representations share a root.
@@ -1125,10 +1125,12 @@ fn Assembly.walk(mut a: Assembly, f: StepFile, root: u64, at: Affine, path: str,
     if depth > 32 || a.visits > 50000 || a.placed.len() > 20000 { fail Bad { msg: "the STEP assembly is nested too deeply or has too many parts" } }
     let name = ""
     for i in 0..a.reps.len() { if name.is_empty() && find_set(mut a.parent, i) == root { name = a.names.lookup(a.reps[i]).unwrap_or("") } }
+    let bodies: u64 = 0
+    for i in 0..a.reps.len() { if find_set(mut a.parent, i) == root { for v in arg_list(step_first(f, a.reps[i])?, 1)? { if v is .Ref { id } { if is_body(f, id) { bodies = bodies + 1 } } } } }
     for i in 0..a.reps.len() {
         if find_set(mut a.parent, i) != root { continue }
         let items = arg_list(step_first(f, a.reps[i])?, 1)?
-        for v in items { if v is .Ref { id } { if is_body(f, id) { a.placed.push(Placed { id, at, units: a.units[i], name: name.clone(), group: path.clone() }) } } }
+        for v in items { if v is .Ref { id } { if is_body(f, id) { a.placed.push(Placed { id, at, units: a.units[i], name: name.clone(), group: path.clone(), alone: bodies == 1 }) } } }
     }
     for l in a.links.clone() { if find_set(mut a.parent, l.0) == root { a.walk(f, find_set(mut a.parent, l.1), then(at, l.2), joined_path(path, name.replace("/", "_")), depth + 1)? } }
 }
@@ -1185,7 +1187,7 @@ fn StepFile.bodies(f: StepFile) -> Vec<Placed> fails { Bad } {
     let seen: Set<u64> = Set.new()
     for p in a.placed { let _ = seen.insert(p.id) }
     for i in 0..a.reps.len() {
-        for v in arg_list(step_first(f, a.reps[i])?, 1)? { if v is .Ref { id } { if is_body(f, id) && seen.insert(id) { a.placed.push(Placed { id, at: same, units: a.units[i], name: a.names.lookup(a.reps[i]).unwrap_or(""), group: "" }) } } }
+        for v in arg_list(step_first(f, a.reps[i])?, 1)? { if v is .Ref { id } { if is_body(f, id) && seen.insert(id) { a.placed.push(Placed { id, at: same, units: a.units[i], name: a.names.lookup(a.reps[i]).unwrap_or(""), group: "", alone: false }) } } }
     }
     // Solids outside any representation.
     for id in f.order { if is_body(f, id) && !seen.contains(id) { a.placed.push(Placed { id, at: same, units: a.usual, name: "", group: "" }) } }
@@ -1299,9 +1301,9 @@ pub fn import_step(bytes: Vec<u8>, unit: f64, segs: u64) -> Imported fails { Bad
         if done.lookup(p.id) is .Some(m) {
             let q = m.transform(p.at).scale(1.0 / unit)
             out.append(q)
-            // A product of one solid names it; otherwise solids may have names.
+            // A product of one solid names it; several solids may have names.
             let own = if (try step_first(f, p.id)) is .Ok(a) { if !a.is_empty() && a[0] is .Text { s } { s.clone() } else { "" } } else { "" }
-            parts.push(Piece { name: if !p.name.is_empty() { p.name.clone() } else if !own.is_empty() { own } else { "part" }, group: p.group.clone(), mesh: q })
+            parts.push(Piece { name: if !own.is_empty() && !p.alone { own } else if !p.name.is_empty() { p.name.clone() } else if !own.is_empty() { own } else { "part" }, group: p.group.clone(), mesh: q })
         }
         if out.tris.len() > 2000000 { fail Bad { msg: "the STEP file needs more than 2000000 triangles; use a lower segs=" } }
     }

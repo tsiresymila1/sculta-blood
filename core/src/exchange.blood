@@ -47,6 +47,29 @@ fn dae_source(id: str, v: Vec<f64>, names: str) -> str {
     "<source id=\"${id}\"><float_array id=\"${id}-a\" count=\"${v.len()}\">${floats(v)}</float_array><technique_common><accessor source=\"#${id}-a\" count=\"${v.len() / n}\" stride=\"${n}\">${params}</accessor></technique_common></source>"
 }
 
+// Name allowed by Collada: letters, digits, - . and _, not starting with a digit.
+fn xml_name(t: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(t) {
+        let word = is_letter(b) || b >= 128u8
+        if out.len() == 0 && !word { out.push_byte(95u8) }
+        if word || is_digit(b) || b == 45u8 || b == 46u8 { out.push_byte(b) } else if out.len() > 1 || word { out.push_byte(95u8) }
+    }
+    out.to_str() catch { std.Malformed { .. } => "part" }
+}
+
+fn uri_text(t: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(t) {
+        if is_letter(b) || is_digit(b) || b == 45u8 || b == 46u8 || b == 47u8 || b == 126u8 { out.push_byte(b & 127u8) } else {
+            out.push("%")
+            out.push_byte(std.enc.hex_digit_upper((b >> 4).to_u64()) & 127u8)
+            out.push_byte(std.enc.hex_digit_upper((b & 15u8).to_u64()) & 127u8)
+        }
+    }
+    out
+}
+
 fn dae_color(tag: str, c: Vec3, a: f64) -> str { "<${tag}><color>${xyz(c, " ")} ${fmt_f64(a)}</color></${tag}>" }
 
 // Pictures are referred to as files next to the model; without a stem they are
@@ -58,7 +81,7 @@ pub fn export_dae(s: Scene, stem: str) -> str {
     if !stem.is_empty() { for i in mats { let id = s.materials[i].texture; if id != NO_IMAGE && !pics.contains(id) { pics.push(id) } } }
     if !pics.is_empty() {
         x.push("<library_images>")
-        for id in pics { x.push("<image id=\"pic${id}\"><init_from>${xml_text(texture_file(s, stem, id))}</init_from></image>") }
+        for id in pics { x.push("<image id=\"pic${id}\"><init_from>${uri_text(texture_file(s, stem, id))}</init_from></image>") }
         x.push("</library_images>\n")
     }
     x.push("<library_effects>")
@@ -73,7 +96,7 @@ pub fn export_dae(s: Scene, stem: str) -> str {
         x.push("${dae_color("specular", v3(0.04, 0.04, 0.04).lerp(m.color, m.metallic), 1.0)}<shininess><float>${fmt_f64(std.f64.min(shine, 1000.0))}</float></shininess><transparency><float>${fmt_f64(m.alpha * (1.0 - 0.8 * m.transmission))}</float></transparency></phong></technique></profile_COMMON></effect>")
     }
     x.push("</library_effects>\n<library_materials>")
-    for i in mats { x.push("<material id=\"mat${i}\" name=\"${xml_text(s.materials[i].name)}\"><instance_effect url=\"#fx${i}\"/></material>") }
+    for i in mats { x.push("<material id=\"mat${i}\" name=\"${xml_name(s.materials[i].name)}\"><instance_effect url=\"#fx${i}\"/></material>") }
     x.push("</library_materials>\n<library_geometries>")
     for k in 0..s.items.len() {
         let it = s.items[k]
@@ -114,13 +137,13 @@ fn part_materials(m: Mesh) -> Vec<u64> {
 fn dae_group(s: Scene, all: Vec<Group3>, at: u64, mut x: str) {
     for k in 0..s.items.len() {
         if group_of(all, s.items[k].group) != at { continue }
-        x.push("<node id=\"n${k}\" name=\"${xml_text(s.items[k].name)}\"><instance_geometry url=\"#g${k}\"><bind_material><technique_common>")
+        x.push("<node id=\"n${k}\" name=\"${xml_name(s.items[k].name)}\"><instance_geometry url=\"#g${k}\"><bind_material><technique_common>")
         for i in part_materials(s.items[k].mesh) { x.push("<instance_material symbol=\"m${i}\" target=\"#mat${i}\"><bind_vertex_input semantic=\"UV\" input_semantic=\"TEXCOORD\" input_set=\"0\"/></instance_material>") }
         x.push("</technique_common></bind_material></instance_geometry></node>")
     }
     for i in 1..all.len() {
         if all[i].parent != at { continue }
-        x.push("<node id=\"grp${i}\" name=\"${xml_text(last_name(all[i].path))}\">")
+        x.push("<node id=\"grp${i}\" name=\"${xml_name(last_name(all[i].path))}\">")
         dae_group(s, all, i, mut x)
         x.push("</node>")
     }

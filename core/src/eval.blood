@@ -118,6 +118,8 @@ pub fn script_files(src: str) -> Vec<str> fails { Bad } {
         if lx.toks[i] is .Text { s } {
             if lx.toks[i - 1] is .Sym { s: p } {
                 if p == "(" && lx.toks[i - 2] is .Name { s: f } { if f == "load" || f == "import" || f == "load_scene" || f == "heightfield" { out.push(s.clone()) } }
+                // load_scene(path="..."), when this is its first argument.
+                if p == "=" && i >= 4 && lx.toks[i - 2] is .Name { s: key } { if " path file source ".contains(" ${key} ") && lx.toks[i - 3] is .Sym { s: open } { if open == "(" && lx.toks[i - 4] is .Name { s: f } { if f == "load" || f == "import" || f == "load_scene" || f == "heightfield" { out.push(s.clone()) } } } }
                 if p == "=" && lx.toks[i - 2] is .Name { s: f } { if TEXTURE_WORDS.contains(" ${f} ") && !s.is_empty() { out.push(s.clone()) } }
             }
         }
@@ -1067,7 +1069,7 @@ fn part_name(t: str) -> str {
     }
     while out.ends_with("_") { out = out[0..out.len() - 1].clone() }
     if out.is_empty() { return "part" }
-    if is_digit(out.byte(0)) || " if else for in and or not def true false True False ".contains(" ${out} ") { "p_${out}" } else { out }
+    if is_digit(out.byte(0)) || " if else for in and or not def assert pi true false True False ".contains(" ${out} ") { "p_${out}" } else { out }
 }
 
 fn extend_path(p: Vec<Vec3>) -> Vec<Vec3> {
@@ -1327,7 +1329,9 @@ fn Session.command(mut s: Session, name: str, a: Args) -> Option<Value> fails { 
         let got = import_file(path, bytes, s.st.unit, b.count(1, 32, 8, 256)?)?
         if got.parts.len() > 5000 { fail Bad { msg: "load_scene(): '${path}' has more than 5000 parts; use load()" } }
         let ids = s.adopt(path, got)?
+        // Parts that are already there keep their names.
         let taken: Set<str> = Set.new()
+        for n in s.st.vars.keys_view() { let _ = taken.insert(n.clone()) }
         let names: Vec<str> = []
         for p in got.parts {
             let m = p.mesh.clone()

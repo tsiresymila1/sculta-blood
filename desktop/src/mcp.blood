@@ -83,10 +83,12 @@ fn call_tool(mut s: sculta_core.Session, name: str, a: std.json.Value, root: str
     }
     if name == "export" {
         let path = get_text(a, "path", "")
-        let data = sculta_core.export_scene(chosen(s, a)?, sculta_core.extension(path))?
-        let full = confine(root, path)?
-        std.sys.Fs.write(full, data)?
-        return text_result("wrote ${path} (${data.len()} bytes)", false)
+        let list: Vec<str> = []
+        for f in sculta_core.model_files(chosen(s, a)?, path)? {
+            std.sys.Fs.write(confine(root, f.name)?, f.data)?
+            list.push("${f.name} (${f.data.len()} bytes)")
+        }
+        return text_result("wrote ${std.text.join(list, ", ")}", false)
     }
     if name == "tx" {
         let action = get_text(a, "action", "")

@@ -116,6 +116,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len(re.findall(r"closed=ok", run("inspect", root / "two.sculta").stdout)) == 2
     run("export", root / "two.step", root / "two.glb", "--scene")
     assert len(re.findall(r"closed=ok", run("inspect", root / "two.glb").stdout)) == 1
+    assert len(re.findall(r"closed=ok", run("inspect", root / "two.glb", "--scene").stdout)) == 2
+    (root / "two.sculta").write_text('a = box(9)\nload_scene(path="two.step")')
+    assert len(re.findall(r"closed=ok", run("inspect", root / "two.sculta").stdout)) == 3
 
     # Every example evaluates, renders and exports.
     for script in sorted(examples.glob("*.sculta")):

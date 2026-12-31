@@ -307,7 +307,7 @@ fn Glb.visit(mut g: Glb, id: u64, parent: Affine, path: str, depth: u64) fails {
         if !valid_coordinates(out) { fail bad_file("GLB") }
         let placed = out.transform(world)
         g.mesh.append(placed)
-        g.parts.push(Piece { name: if name.is_empty() { "part" } else { name.clone() }, group: path.clone(), mesh: placed })
+        if !placed.tris.is_empty() { g.parts.push(Piece { name: if name.is_empty() { "part" } else { name.clone() }, group: path.clone(), mesh: placed }) }
     }
     for c in json_list(n, "children") { g.visit(c.to_u64(), world, joined_path(path, name.replace("/", "_")), depth + 1)? }
 }

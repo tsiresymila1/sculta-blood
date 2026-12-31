@@ -162,21 +162,8 @@ fn run_command(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Task
         let (text, rough) = sculta_core.export_step(scene)?
         write_file(path, std.bytes.of_str(text))?
         for n in rough { std.sys.Stdio.eprintln("note: part '${n}' is written as flat facets: its curved surfaces could not be rebuilt exactly; a higher segs= often helps") }
-    } else if ext == "dae" {
-        let name = path.split("/")
-        let stem = name[name.len() - 1][0..name[name.len() - 1].len() - 4].clone()
-        write_file(path, std.bytes.of_str(sculta_core.export_dae(scene, stem)))?
-        for f in sculta_core.dae_files(scene, stem) { write_file(std.path.join(std.path.parent(path) ?? "", f.name), f.data)? }
-    } else if ext == "obj" {
-        // Colors live in a material file next to the model.
-        let mtl = "${path[0..path.len() - 4]}.mtl"
-        let name = mtl.split("/")
-        let stem = name[name.len() - 1][0..name[name.len() - 1].len() - 4].clone()
-        write_file(path, std.bytes.of_str(sculta_core.export_obj(scene, name[name.len() - 1])))?
-        write_file(mtl, std.bytes.of_str(sculta_core.export_mtl(scene, stem)))?
-        for f in sculta_core.mtl_files(scene, stem) { write_file(std.path.join(std.path.parent(path) ?? "", f.name), f.data)? }
     } else {
-        write_file(path, sculta_core.export_scene(scene, ext)?)?
+        for f in sculta_core.model_files(scene, path)? { write_file(f.name, f.data)? }
     }
     std.sys.Stdio.write_out("wrote ${path}\n")?
 }

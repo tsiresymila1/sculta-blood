@@ -85,6 +85,8 @@ pub fn read_heights(path: str, b: Vec<u8>, unit: f64) -> Heights fails { Bad } {
     let g = Heights { rows: [], cell: 1.0, missing: 0 }
     let hole: Option<f64> = .None
     let cols: u64 = 0
+    let count: u64 = 0
+    let side: f64 = 0.0
     let all: Vec<f64> = []
     let esri = false
     let low: f64 = 1e300
@@ -96,6 +98,8 @@ pub fn read_heights(path: str, b: Vec<u8>, unit: f64) -> Heights fails { Bad } {
             let x = read_num(w[1], "height")?
             esri = true
             if key == "ncols" { cols = if x >= 2.0 && x < 1e6 { x.to_u64() } else { fail bad_file("height") } }
+            if key == "nrows" { count = if x >= 2.0 && x < 1e6 { x.to_u64() } else { fail bad_file("height") } }
+            if key == "dy" { side = x / unit }
             // Survey grids are in meters.
             if key == "cellsize" || key == "dx" { g.cell = x / unit }
             if key == "nodata_value" { hole = .Some(x) }
@@ -112,6 +116,8 @@ pub fn read_heights(path: str, b: Vec<u8>, unit: f64) -> Heights fails { Bad } {
         if all.len() > 400000 { fail Bad { msg: "'${path}' has more than 400000 heights" } }
     }
     if esri {
+        if side > 0.0 && (side / g.cell - 1.0).abs() > 1e-9 { fail Bad { msg: "'${path}' has cells that are not square; resample the grid first" } }
+        if count > 0 && cols * count != all.len() { fail Bad { msg: "'${path}' announces ${cols} x ${count} heights but holds ${all.len()}" } }
         if cols < 2 || all.len() % cols != 0 || !(g.cell > 0.0) { fail bad_file("height") }
         for j in 0..all.len() / cols { g.rows.push(all.slice(j * cols, (j + 1) * cols)) }
         for j in 0..g.rows.len() { for i in 0..cols {
@@ -239,6 +245,7 @@ test "sheets and terrain" {
     let t = heightfield_mesh(h, 2.0, false, 0.0, 1.0)?
     assert is_closed_oriented(t) && t.volume() > 16.0 && t.bounds().max.z == 4.0 && t.bounds().size().x == 4.0
     let g = read_heights("a.asc", std.bytes.of_str("ncols 2\nnrows 2\ncellsize 10\nNODATA_value -9999\n5 6\n7 -9999\n"), 1.0)?
+    for bad in ["ncols 2\nnrows 3\ncellsize 1\n1 2\n3 4\n", "ncols 2\nnrows 2\ndx 2\ndy 3\n1 2\n3 4\n"] { assert (try read_heights("a.asc", std.bytes.of_str(bad), 1.0)).is_err() }
     assert g.rows.len() == 2 && g.rows[1][1] == 5.0 && g.cell == 10.0 && g.missing == 1
 }
 
