@@ -37,6 +37,9 @@ struct Edge {
     n2: Vec3
     // Angle between the normals, negative when concave, in degrees.
     angle: f64
+    // Exact surfaces of the two faces, as face tags.
+    s1: u64
+    s2: u64
 }
 
 fn mesh_edges(m: Mesh) -> Vec<Edge> {
@@ -51,7 +54,7 @@ fn mesh_edges(m: Mesh) -> Vec<Edge> {
             let n2 = m.normal(m.tris[j]).norm()
             let d = m.positions[e.1].sub(m.positions[e.0]).norm()
             let angle = std.f64.atan2(n1.cross(n2).dot(d), n1.dot(n2)) * 180.0 / std.f64.PI
-            out.push(Edge { a: e.0, b: e.1, n1, n2, angle })
+            out.push(Edge { a: e.0, b: e.1, n1, n2, angle, s1: t.surf, s2: m.tris[j].surf })
         }
     }
     out
@@ -150,6 +153,24 @@ pub fn offset_mesh(m: Mesh, d: f64, open_top: bool) -> Mesh {
     }
     let out = m.clone()
     for v in 0..m.positions.len() { out.positions[v] = m.positions[v].add(solve_offsets(rows[v])) }
+    // One surface may carry faces looking out and faces looking in, which move
+    // apart: each side gets its own.
+    let sides: Map<(u64, bool), u64> = Map.new()
+    out.surfs = []
+    for i in 0..m.tris.len() {
+        let t = m.tris[i]
+        let .Some(f) = m.surf_of(t) else { continue }
+        let c = m.positions[t.a].add(m.positions[t.b]).add(m.positions[t.c]).scale(1.0 / 3.0)
+        let inward = f.eval(c).1.dot(m.normal(t)) < 0.0
+        let id = sides.lookup((t.surf, inward)).unwrap_or(0)
+        if id == 0 {
+            let .Some(s) = f.offset(d, inward) else { out.forget_surfs(); return out }
+            out.surfs.push(s)
+            id = out.surfs.len()
+            sides.insert((t.surf, inward), id)
+        }
+        out.tris[i].surf = id
+    }
     out
 }
 
@@ -166,7 +187,7 @@ pub fn shell_solid(m: Mesh, t: f64, open_top: bool) -> Mesh fails { Bad } {
 // One run of connected selected edges: vertices in order, plus the edges.
 struct Chain { verts: Vec<u64>, edges: Vec<Edge>, closed: bool }
 
-fn reverse_edge(e: Edge) -> Edge { Edge { a: e.b, b: e.a, n1: e.n2, n2: e.n1, angle: e.angle } }
+fn reverse_edge(e: Edge) -> Edge { Edge { a: e.b, b: e.a, n1: e.n2, n2: e.n1, angle: e.angle, s1: e.s2, s2: e.s1 } }
 
 fn build_chains(m: Mesh, picked: Vec<Edge>) -> Vec<Chain> {
     let at: Map<u64, Vec<u64>> = Map.new()
@@ -226,6 +247,49 @@ fn follow(m: Mesh, picked: Vec<Edge>, at: Map<u64, Vec<u64>>, e: Edge, used: Vec
 
 // Closed sliver between the edge and its chamfer or fillet. Convex edges are
 // cut with it, concave edges are filled with it.
+fn exact_normal(m: Mesh, tag: u64, n: Vec3, p: Vec3) -> Vec3 {
+    if tag == 0 || tag > m.surfs.len() { return n }
+    let k = m.surfs[tag - 1].eval(p).1
+    if k.dot(n) < 0.0 { k.neg() } else { k }
+}
+
+// Exact surface of the chamfer or fillet along one edge: a cylinder between
+// flat faces, a torus or cone where a cylinder meets a square end.
+fn bevel_surf(m: Mesh, edge: Edge, w: f64, segs: u64) -> Option<Surf> {
+    let s = if edge.angle > 0.0 { 1.0 } else { -1.0 }
+    let v = m.positions[edge.a]
+    if edge.s1 == 0 && edge.s2 == 0 {
+        if segs == 1 { return .None }
+        let r = w / (deg_to_rad(edge.angle.abs()) / 2.0).tan()
+        let z = m.positions[edge.b].sub(v).norm()
+        let x = z.perp()
+        return .Some(Surf { kind: .Cylinder, o: v.sub(edge.n1.add(edge.n2).norm().scale(s * (w * w + r * r).sqrt())), x, y: z.cross(x), z, r })
+    }
+    let e = if edge.s1 != 0 && edge.s2 == 0 { reverse_edge(edge) } else { edge }
+    if e.s1 != 0 || e.s2 > m.surfs.len() { return .None }
+    let c = m.surfs[e.s2 - 1]
+    let a = e.n1.dot(c.z)
+    if c.kind != .Cylinder || a.abs() < 0.999999 { return .None }
+    let side = if c.eval(v).1.dot(e.n2) > 0.0 { 1.0 } else { -1.0 }
+    let ring = c.r - s * side * w
+    let foot = c.o.add(c.z.scale(v.sub(c.o).dot(c.z)))
+    let drop = -s * w * std.f64.signum(a)
+    let out = c
+    if segs == 1 {
+        out.kind = .Cone
+        out.o = foot
+        out.r = ring
+        out.k = (c.r - ring) / drop
+    } else {
+        if ring <= w * 1.001 { return .None }
+        out.kind = .Torus
+        out.o = foot.add(c.z.scale(drop))
+        out.r = ring
+        out.k = w
+    }
+    .Some(out)
+}
+
 fn bevel_tool(m: Mesh, c: Chain, w: f64, segs: u64) -> Mesh {
     let convex = c.edges[0].angle > 0.0
     let s = if convex { 1.0 } else { -1.0 }
@@ -236,6 +300,11 @@ fn bevel_tool(m: Mesh, c: Chain, w: f64, segs: u64) -> Mesh {
         let e = if i > 0 { c.edges[i - 1] } else if c.closed { c.edges[ne - 1] } else { c.edges[0] }
         let f = if i < ne { c.edges[i] } else { c.edges[ne - 1] }
         let v = m.positions[c.verts[i]]
+        // Tessellated sides use the exact normal, so arcs join tangentially.
+        e.n1 = exact_normal(m, e.s1, e.n1, v)
+        e.n2 = exact_normal(m, e.s2, e.n2, v)
+        f.n1 = exact_normal(m, f.s1, f.n1, v)
+        f.n2 = exact_normal(m, f.s2, f.n2, v)
         let te = m.positions[e.b].sub(m.positions[e.a]).norm()
         let tf = m.positions[f.b].sub(m.positions[f.a]).norm()
         let t = te.add(tf).norm()
@@ -280,6 +349,13 @@ fn bevel_tool(m: Mesh, c: Chain, w: f64, segs: u64) -> Mesh {
         rings.push(ring)
     }
     let tool = skin(rings, c.closed)
+    let width = rings[0].len()
+    for j in 0..ne {
+        if bevel_surf(m, c.edges[j], w, segs) is .Some(q) {
+            let tag = tool.add_surf(q)
+            for i in 0..segs { for k in 0..2 { tool.tris[(j * width + i) * 2 + k].surf = tag } }
+        }
+    }
     if tool.volume() < 0.0 { tool.flip() }
     tool
 }
@@ -396,6 +472,7 @@ pub fn deform_mesh(m: Mesh, mode: str, axis: u64, degrees: f64, factor: f64, sub
     let side = unit_axis((axis + 1) % 3)
     let c = b.center()
     let rad = deg_to_rad(degrees)
+    out.forget_surfs()
     for i in 0..out.positions.len() {
         let p = out.positions[i]
         let f = (p.at(axis) - lo) / len
@@ -473,10 +550,7 @@ pub fn subdivide(input: Mesh, levels: u64, crease: bool) -> Mesh {
                 }
                 q.push(id)
             }
-            out.tris.push(Tri { a: t.a, b: q[0], c: q[2], mat: t.mat })
-            out.tris.push(Tri { a: q[0], b: t.b, c: q[1], mat: t.mat })
-            out.tris.push(Tri { a: q[2], b: q[1], c: t.c, mat: t.mat })
-            out.tris.push(Tri { a: q[0], b: q[1], c: q[2], mat: t.mat })
+            split_four(t, q, mut out)
         }
         m = out
         sharp = next
@@ -514,7 +588,7 @@ pub fn repair_mesh(input: Mesh, tol: f64, fill: bool) -> Mesh {
                     seen[j] = true
                     let u = m.tris[j]
                     if (u.a == e.0 && u.b == e.1) || (u.b == e.0 && u.c == e.1) || (u.c == e.0 && u.a == e.1) {
-                        m.tris[j] = Tri { a: u.a, b: u.c, c: u.b, mat: u.mat }
+                        m.tris[j] = u.turned()
                     }
                     queue.push(j)
                 }
@@ -575,6 +649,15 @@ test "concave seams are filled" {
     let k = union_solid(box_mesh(4.0, 2.0, 1.0), box_mesh(1.0, 2.0, 3.0))?
     let g = bevel_solid(k, "seam", 0.3, 4)?
     assert (g.bounds().size().y - 2.0).abs() < 1e-9 && g.volume() > k.volume()
+}
+
+test "opposite faces of one cylinder move apart" {
+    let m = revolve_mesh([v2(0.0, 0.0), v2(2.0, 0.0), v2(2.0, 1.0), v2(3.0, 1.0), v2(3.0, 3.0), v2(2.0, 3.0), v2(2.0, 2.0), v2(0.0, 2.0)], 48)
+    let o = offset_mesh(m, -0.1, false)
+    let radii: Vec<f64> = []
+    for s in o.surfs { if s.kind == .Cylinder { radii.push(s.r) } }
+    radii.sort_by({ (a: f64, b: f64) -> std.Ordering => order_f64(a, b) })
+    assert radii.len() == 3 && (radii[0] - 1.9).abs() < 1e-9 && (radii[1] - 2.1).abs() < 1e-9 && (radii[2] - 2.9).abs() < 1e-9
 }
 
 test "shell and face operations" {

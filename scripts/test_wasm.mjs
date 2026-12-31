@@ -12,5 +12,13 @@ assert.deepEqual([...png.slice(1, 4)], [80, 78, 71]);
 assert.match(s.drawSvg(script), /<svg/);
 assert.match(s.spec(), /Primitives/);
 assert.throws(() => s.inspect("a = nope(1)"), /line 1: unknown function 'nope'/);
+const files = {
+  "part.stl": s.exportMesh(script, "stl"),
+  "t.jpg": await readFile(new URL("../examples/textures/bricks.jpg", import.meta.url)),
+};
+const loaded = 'b = load("part.stl") | mat("t", texture="t.jpg")';
+assert.match(s.inspect(loaded, { files }), /closed=ok .*holes=1/);
+assert.match(new TextDecoder("latin1").decode(s.exportMesh(loaded, "glb", { files })), /image\/jpeg/);
+assert.throws(() => s.inspect(loaded), /cannot read 'part.stl'/);
 if (process.argv[3]) await writeFile(process.argv[3], png);
 console.log("WASM API tests passed");

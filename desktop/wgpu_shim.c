@@ -10,9 +10,11 @@
 #define SAMPLES 4
 #define SHADOW_SIZE 2048
 
-/* 16 floats: position, normal, linear color, roughness, metallic, pattern
-   scale (> 0 checker, < 0 wood), emission (red -1 marks the floor), alpha. */
-typedef struct { float v[16]; } Vertex;
+/* 21 floats: position, normal, linear color, roughness, metallic, pattern
+   scale (> 0 checker, < 0 wood), emission (red -1 marks the floor), alpha,
+   texture coordinate (v down), and the layers of the color, normal and
+   roughness pictures (-1 for none). */
+typedef struct { float v[21]; } Vertex;
 
 /* Scene parameters from Blood, see gpu.blood. */
 enum { P_EYE = 0, P_TARGET = 3, P_FOV = 6, P_SUN = 7, P_SUN_COLOR = 10, P_CENTER = 13, P_RADIUS = 16, P_FLOOR = 17, P_COUNT = 18 };
@@ -21,7 +23,7 @@ typedef struct {
     float mvp[16];
     float light_mvp[16];
     float eye[4];     /* w: scene radius */
-    float sun[4];     /* w: textured */
+    float sun[4];     /* w: unused */
     float sun_color[4]; /* w: floor visible */
     float right[4];   /* w: tan(fov/2) * aspect */
     float up[4];      /* w: tan(fov/2) */
@@ -39,11 +41,10 @@ typedef struct {
     WGPURenderPipeline pipeline, sky, shadow_pipeline;
     WGPUBindGroup group, sky_group, shadow_group;
     WGPUTexture shadow_texture, color_texture, depth_texture, msaa_texture, capture_texture;
-    WGPUTextureView shadow_view, color_view, depth_view, msaa_view;
+    WGPUTextureView shadow_view, color_view, data_view, depth_view, msaa_view;
     WGPUSampler shadow_sampler, color_sampler;
     WGPUBuffer vertices, uniforms;
     uint32_t vertex_count, width, height;
-    int textured;
 } Ctx;
 
 /* The lighting mirrors core/src/render.blood (preview) and shading.blood. */
@@ -52,11 +53,12 @@ static const char *WGSL =
 "@group(0) @binding(0) var<uniform> u: U;\n"
 "@group(0) @binding(1) var shadow_tex: texture_depth_2d;\n"
 "@group(0) @binding(2) var shadow_smp: sampler_comparison;\n"
-"@group(0) @binding(3) var color_tex: texture_2d<f32>;\n"
-"@group(0) @binding(4) var color_smp: sampler;\n"
-"struct In { @location(0) pos: vec3f, @location(1) nor: vec3f, @location(2) col: vec3f, @location(3) mat: vec3f, @location(4) glow: vec4f };\n"
-"struct Out { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) col: vec3f, @location(3) mat: vec3f, @location(4) glow: vec4f };\n"
-"@vertex fn vs(i: In) -> Out { return Out(u.mvp * vec4f(i.pos, 1.0), i.pos, i.nor, i.col, i.mat, i.glow); }\n"
+"@group(0) @binding(3) var pics: texture_2d_array<f32>;\n"
+"@group(0) @binding(4) var pic_smp: sampler;\n"
+"@group(0) @binding(5) var data: texture_2d_array<f32>;\n"
+"struct In { @location(0) pos: vec3f, @location(1) nor: vec3f, @location(2) col: vec3f, @location(3) mat: vec3f, @location(4) glow: vec4f, @location(5) uv: vec2f, @location(6) layer: vec3f };\n"
+"struct Out { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) col: vec3f, @location(3) mat: vec3f, @location(4) glow: vec4f, @location(5) uv: vec2f, @location(6) @interpolate(flat) layer: vec3f };\n"
+"@vertex fn vs(i: In) -> Out { return Out(u.mvp * vec4f(i.pos, 1.0), i.pos, i.nor, i.col, i.mat, i.glow, i.uv, i.layer); }\n"
 "@vertex fn vs_shadow(i: In) -> @builtin(position) vec4f { return u.light_mvp * vec4f(i.pos, 1.0); }\n"
 "struct Sky { @builtin(position) p: vec4f, @location(0) d: vec3f };\n"
 "@vertex fn vs_sky(@builtin(vertex_index) i: u32) -> Sky {\n"
@@ -91,13 +93,19 @@ static const char *WGSL =
 "  return (0.84 + 0.14 * g1 + 0.06 * g2 * g3 - seam) * (1.0 + 0.055 * sin(plank * 2.7 + 0.6)); }\n"
 "fn checker(p: vec3f) -> f32 { let k = floor(p.x + 1e-4) + floor(p.y + 1e-4) + floor(p.z + 1e-4); return select(1.0, 0.55, fract(k * 0.5) > 0.25); }\n"
 "@fragment fn fs_sky(i: Sky) -> @location(0) vec4f { return vec4f(film(backdrop(normalize(i.d))), 1.0); }\n"
+"fn datum(i: Out, k: f32, dx: vec2f, dy: vec2f) -> vec3f { return textureSampleGrad(data, pic_smp, i.uv, i32(k), dx, dy).rgb; }\n"
 "@fragment fn fs(i: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {\n"
-"  let uvw = i.w / u.eye.w; let tx = textureSample(color_tex, color_smp, uvw.yz).rgb; let ty = textureSample(color_tex, color_smp, uvw.zx).rgb; let tz = textureSample(color_tex, color_smp, uvw.xy).rgb;\n"
+"  let tx = dpdx(i.uv); let ty = dpdy(i.uv); let px = dpdx(i.w); let py = dpdy(i.w);\n"
 "  let away = i.w - u.eye.xyz; let d = normalize(away); let v = -d; var n = normalize(i.n); if (!front) { n = -n; }\n"
 "  if (dot(n, d) > -0.01) { n = normalize(n - d * (dot(n, d) + 0.01)); }\n"
-"  let floor_hit = i.glow.x < 0.0; let rough = max(i.mat.x, 0.03); let metal = i.mat.y; var base = i.col;\n"
+"  let floor_hit = i.glow.x < 0.0; var rough = i.mat.x; var metal = i.mat.y; var base = i.col;\n"
 "  if (i.mat.z < 0.0) { base *= wood(i.w * -i.mat.z); } else if (i.mat.z > 0.0) { base *= checker((i.w - n * 1e-4) * i.mat.z); }\n"
-"  if (u.sun.w > 0.5 && !floor_hit) { let k = abs(n) / (abs(n.x) + abs(n.y) + abs(n.z)); base *= tx * k.x + ty * k.y + tz * k.z; }\n"
+"  if (i.layer.x >= 0.0) { base *= textureSampleGrad(pics, pic_smp, i.uv, i32(i.layer.x), tx, ty).rgb; }\n"
+"  if (i.layer.z >= 0.0) { let q = datum(i, i.layer.z, tx, ty); rough *= q.y; metal *= q.z; }\n"
+"  rough = max(rough, 0.03);\n"
+"  if (i.layer.y >= 0.0) { let q = datum(i, i.layer.y, tx, ty) * 2.0 - 1.0; let a = cross(py, n); let b = cross(n, px);\n"
+"    let t = a * tx.x + b * ty.x; let o = a * tx.y + b * ty.y; let m = min(dot(t, t), dot(o, o)); let g = sign(dot(px, a));\n"
+"    if (m > 0.0) { n = normalize(normalize(t) * g * q.x - normalize(o) * g * q.y + n * max(q.z, 0.05)); } }\n"
 "  let f0 = mix(vec3f(0.04), base, metal); let l = u.sun.xyz; let nl = dot(n, l); let nv = max(dot(n, v), 1e-4); var c = max(i.glow.xyz, vec3f(0.0));\n"
 "  if (nl > 0.0) { let h = normalize(v + l); let nh = max(dot(n, h), 0.0); let a2 = max(rough * rough * rough * rough, 1e-6);\n"
 "    let q = nh * nh * (a2 - 1.0) + 1.0; let f = f0 + (1.0 - f0) * pow(1.0 - clamp(dot(v, h), 0.0, 1.0), 5.0);\n"
@@ -180,7 +188,7 @@ static void fill_uniforms(const Ctx *ctx, Uniforms *u, const float *p) {
     lproj[0] = lproj[5] = 1 / e; lproj[10] = -1 / (6 * radius); lproj[15] = 1;
     mat_mul(u->light_mvp, lproj, lview);
     memcpy(u->eye, p + P_EYE, 12); u->eye[3] = radius;
-    memcpy(u->sun, p + P_SUN, 12); u->sun[3] = (float)ctx->textured;
+    memcpy(u->sun, p + P_SUN, 12); u->sun[3] = 0;
     memcpy(u->sun_color, p + P_SUN_COLOR, 12); u->sun_color[3] = p[P_FLOOR];
     u->right[3] = t * aspect; u->up[3] = t;
 }
@@ -193,35 +201,80 @@ static WGPUTexture make_texture(Ctx *ctx, uint32_t w, uint32_t h, WGPUTextureFor
     return wgpuDeviceCreateTexture(ctx->device, &d);
 }
 
-static int set_color_pixels(Ctx *ctx, const uint8_t *px, uint32_t w, uint32_t h, uint32_t pitch) {
-    if (!px || !w || !h || w > 8192 || h > 8192 || pitch < w * 4) return 0;
-    WGPUTexture tex = make_texture(ctx, w, h, WGPUTextureFormat_RGBA8UnormSrgb, WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst, 1);
-    if (!tex) return 0;
-    WGPUTexelCopyTextureInfo dst = {0};
-    dst.texture = tex;
-    WGPUTexelCopyBufferLayout lay = {0};
-    lay.bytesPerRow = pitch; lay.rowsPerImage = h;
-    WGPUExtent3D size = {w, h, 1};
-    wgpuQueueWriteTexture(ctx->queue, &dst, px, (size_t)pitch * h, &lay, &size);
-    if (ctx->color_view) wgpuTextureViewRelease(ctx->color_view);
-    if (ctx->color_texture) wgpuTextureRelease(ctx->color_texture);
-    ctx->color_texture = tex;
-    ctx->color_view = wgpuTextureCreateView(tex, NULL);
-    return ctx->color_view != NULL;
-}
-
 static void bind_scene(Ctx *ctx) {
     WGPUBindGroupLayout l = wgpuRenderPipelineGetBindGroupLayout(ctx->pipeline, 0);
-    WGPUBindGroupEntry e[5] = {0};
-    for (uint32_t i = 0; i < 5; i++) e[i].binding = i;
+    WGPUBindGroupEntry e[6] = {0};
+    for (uint32_t i = 0; i < 6; i++) e[i].binding = i;
     e[0].buffer = ctx->uniforms; e[0].size = sizeof(Uniforms);
     e[1].textureView = ctx->shadow_view; e[2].sampler = ctx->shadow_sampler;
     e[3].textureView = ctx->color_view; e[4].sampler = ctx->color_sampler;
+    e[5].textureView = ctx->data_view;
     WGPUBindGroupDescriptor d = {0};
-    d.layout = l; d.entryCount = 5; d.entries = e;
+    d.layout = l; d.entryCount = 6; d.entries = e;
     if (ctx->group) wgpuBindGroupRelease(ctx->group);
     ctx->group = wgpuDeviceCreateBindGroup(ctx->device, &d);
     wgpuBindGroupLayoutRelease(l);
+}
+
+static float to_light(uint8_t v) { float c = v / 255.0f; return c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f); }
+static uint8_t from_light(float c) { return (uint8_t)((c <= 0.0031308f ? c * 12.92f : 1.055f * powf(c, 1.0f / 2.4f) - 0.055f) * 255.0f + 0.5f); }
+
+/* Square RGBA pictures of `size` pixels, one after another. Bit n of `colors`
+   tells that picture n holds sRGB colors rather than plain numbers; the same
+   texture is bound through one view for each reading. */
+int32_t sculta_wgpu_set_images(uint64_t ptr, uint32_t size, uint64_t colors, const uint8_t *px, size_t len) {
+    Ctx *ctx = (Ctx *)(uintptr_t)ptr;
+    size_t one = (size_t)size * size * 4;
+    if (!ctx || !size || size > 4096 || !len || len % one) return -1;
+    uint32_t layers = (uint32_t)(len / one), levels = 1;
+    for (uint32_t w = size; w > 1; w /= 2) levels++;
+    WGPUTextureDescriptor d = {0};
+    d.size = (WGPUExtent3D){size, size, layers};
+    d.format = WGPUTextureFormat_RGBA8Unorm;
+    static const WGPUTextureFormat srgb = WGPUTextureFormat_RGBA8UnormSrgb;
+    d.viewFormatCount = 1; d.viewFormats = &srgb;
+    d.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
+    d.dimension = WGPUTextureDimension_2D; d.mipLevelCount = levels; d.sampleCount = 1;
+    WGPUTexture tex = wgpuDeviceCreateTexture(ctx->device, &d);
+    uint8_t *tmp = (uint8_t *)malloc(one);
+    if (!tex || !tmp) { free(tmp); if (tex) wgpuTextureRelease(tex); return -1; }
+    float light[256];
+    for (int i = 0; i < 256; i++) light[i] = to_light((uint8_t)i);
+    for (uint32_t l = 0; l < layers; l++) {
+        uint32_t w = size;
+        int color = l < 64 && (colors >> l) & 1;
+        memcpy(tmp, px + l * one, one);
+        for (uint32_t m = 0; m < levels; m++) {
+            WGPUTexelCopyTextureInfo dst = {0};
+            dst.texture = tex; dst.mipLevel = m; dst.origin.z = l;
+            WGPUTexelCopyBufferLayout lay = {0};
+            lay.bytesPerRow = w * 4; lay.rowsPerImage = w;
+            WGPUExtent3D ext = {w, w, 1};
+            wgpuQueueWriteTexture(ctx->queue, &dst, tmp, (size_t)w * w * 4, &lay, &ext);
+            /* Halve in place: each write lands before unread input. */
+            for (uint32_t y = 0; y + 1 < w; y += 2) for (uint32_t x = 0; x + 1 < w; x += 2) for (int c = 0; c < 4; c++) {
+                const uint8_t *s = tmp + ((size_t)y * w + x) * 4 + c;
+                tmp[((size_t)(y / 2) * (w / 2) + x / 2) * 4 + c] = color
+                    ? from_light((light[s[0]] + light[s[4]] + light[s[w * 4]] + light[s[w * 4 + 4]]) / 4)
+                    : (uint8_t)((s[0] + s[4] + s[w * 4] + s[w * 4 + 4] + 2) / 4);
+            }
+            w /= 2;
+        }
+    }
+    free(tmp);
+    if (ctx->color_view) wgpuTextureViewRelease(ctx->color_view);
+    if (ctx->data_view) wgpuTextureViewRelease(ctx->data_view);
+    if (ctx->color_texture) wgpuTextureRelease(ctx->color_texture);
+    ctx->color_texture = tex;
+    WGPUTextureViewDescriptor vd = {0};
+    vd.format = d.format; vd.dimension = WGPUTextureViewDimension_2DArray;
+    vd.mipLevelCount = levels; vd.arrayLayerCount = layers; vd.aspect = WGPUTextureAspect_All;
+    ctx->data_view = wgpuTextureCreateView(tex, &vd);
+    vd.format = srgb;
+    ctx->color_view = wgpuTextureCreateView(tex, &vd);
+    if (!ctx->color_view || !ctx->data_view) return -1;
+    bind_scene(ctx);
+    return 0;
 }
 
 static WGPUBindGroup bind_uniforms(Ctx *ctx, WGPURenderPipeline p) {
@@ -236,13 +289,14 @@ static WGPUBindGroup bind_uniforms(Ctx *ctx, WGPURenderPipeline p) {
 }
 
 static WGPURenderPipeline make_pipeline(Ctx *ctx, WGPUShaderModule sh, const char *vs, const char *fs, int vertices) {
-    static const struct { WGPUVertexFormat f; uint64_t o; } layout[5] = {
+    static const struct { WGPUVertexFormat f; uint64_t o; } layout[7] = {
         {WGPUVertexFormat_Float32x3, 0}, {WGPUVertexFormat_Float32x3, 12}, {WGPUVertexFormat_Float32x3, 24},
-        {WGPUVertexFormat_Float32x3, 36}, {WGPUVertexFormat_Float32x4, 48}};
-    WGPUVertexAttribute at[5] = {0};
-    for (uint32_t i = 0; i < 5; i++) { at[i].format = layout[i].f; at[i].offset = layout[i].o; at[i].shaderLocation = i; }
+        {WGPUVertexFormat_Float32x3, 36}, {WGPUVertexFormat_Float32x4, 48},
+        {WGPUVertexFormat_Float32x2, 64}, {WGPUVertexFormat_Float32x3, 72}};
+    WGPUVertexAttribute at[7] = {0};
+    for (uint32_t i = 0; i < 7; i++) { at[i].format = layout[i].f; at[i].offset = layout[i].o; at[i].shaderLocation = i; }
     WGPUVertexBufferLayout vb = {0};
-    vb.arrayStride = sizeof(Vertex); vb.stepMode = WGPUVertexStepMode_Vertex; vb.attributeCount = 5; vb.attributes = at;
+    vb.arrayStride = sizeof(Vertex); vb.stepMode = WGPUVertexStepMode_Vertex; vb.attributeCount = 7; vb.attributes = at;
     WGPUBlendState blend = {0};
     blend.color.operation = blend.alpha.operation = WGPUBlendOperation_Add;
     blend.color.srcFactor = WGPUBlendFactor_SrcAlpha; blend.color.dstFactor = WGPUBlendFactor_OneMinusSrcAlpha;
@@ -277,7 +331,7 @@ void sculta_wgpu_shutdown(uint64_t ptr) {
 #define FREE(kind, x) do { if (x) wgpu##kind##Release(x); } while (0)
     FREE(BindGroup, c->group); FREE(BindGroup, c->sky_group); FREE(BindGroup, c->shadow_group);
     FREE(RenderPipeline, c->pipeline); FREE(RenderPipeline, c->sky); FREE(RenderPipeline, c->shadow_pipeline);
-    FREE(TextureView, c->shadow_view); FREE(TextureView, c->color_view); FREE(TextureView, c->depth_view); FREE(TextureView, c->msaa_view);
+    FREE(TextureView, c->shadow_view); FREE(TextureView, c->color_view); FREE(TextureView, c->data_view); FREE(TextureView, c->depth_view); FREE(TextureView, c->msaa_view);
     FREE(Texture, c->shadow_texture); FREE(Texture, c->color_texture); FREE(Texture, c->depth_texture); FREE(Texture, c->msaa_texture); FREE(Texture, c->capture_texture);
     FREE(Sampler, c->shadow_sampler); FREE(Sampler, c->color_sampler);
     FREE(Buffer, c->vertices); FREE(Buffer, c->uniforms);
@@ -339,7 +393,7 @@ uint64_t sculta_wgpu_init(uint64_t window, uint32_t width, uint32_t height, cons
         ctx->capture_texture = make_texture(ctx, width, height, ctx->format, WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc, 1);
         if (!ctx->capture_texture) goto fail;
     }
-    ctx->vertex_count = (uint32_t)(floats / 16);
+    ctx->vertex_count = (uint32_t)(floats / 21);
     {
         WGPUBufferDescriptor b = {0};
         b.size = (uint64_t)ctx->vertex_count * sizeof(Vertex);
@@ -360,11 +414,12 @@ uint64_t sculta_wgpu_init(uint64_t window, uint32_t width, uint32_t height, cons
     {
         WGPUSamplerDescriptor s = {0};
         s.addressModeU = s.addressModeV = s.addressModeW = WGPUAddressMode_ClampToEdge;
-        s.magFilter = s.minFilter = WGPUFilterMode_Linear; s.mipmapFilter = WGPUMipmapFilterMode_Nearest;
+        s.magFilter = s.minFilter = WGPUFilterMode_Linear; s.mipmapFilter = WGPUMipmapFilterMode_Linear; s.lodMaxClamp = 32;
         s.compare = WGPUCompareFunction_LessEqual; s.maxAnisotropy = 1;
         ctx->shadow_sampler = wgpuDeviceCreateSampler(ctx->device, &s);
         s.compare = WGPUCompareFunction_Undefined;
         s.addressModeU = s.addressModeV = WGPUAddressMode_Repeat;
+        s.maxAnisotropy = 8;
         ctx->color_sampler = wgpuDeviceCreateSampler(ctx->device, &s);
         WGPUShaderSourceWGSL w = {0};
         w.chain.sType = WGPUSType_ShaderSourceWGSL; w.code = sv(WGSL);
@@ -380,32 +435,13 @@ uint64_t sculta_wgpu_init(uint64_t window, uint32_t width, uint32_t height, cons
     if (!ctx->pipeline || !ctx->sky || !ctx->shadow_pipeline) goto fail;
     {
         const uint8_t white[4] = {255, 255, 255, 255};
-        if (!set_color_pixels(ctx, white, 1, 1, 4)) goto fail;
+        if (sculta_wgpu_set_images(self, 1, 1, white, 4) != 0) goto fail;
     }
-    bind_scene(ctx);
     ctx->sky_group = bind_uniforms(ctx, ctx->sky);
     ctx->shadow_group = bind_uniforms(ctx, ctx->shadow_pipeline);
     return self;
 fail:
     sculta_wgpu_shutdown(self);
-    return 0;
-}
-
-int32_t sculta_wgpu_set_texture(uint64_t ptr, const uint8_t *path, size_t len) {
-    Ctx *ctx = (Ctx *)(uintptr_t)ptr;
-    char name[4096];
-    if (!ctx || !path || !len || len >= sizeof name) return -1;
-    memcpy(name, path, len); name[len] = 0;
-    SDL_Surface *bmp = SDL_LoadBMP(name);
-    if (!bmp) return -1;
-    SDL_Surface *rgba = SDL_ConvertSurface(bmp, SDL_PIXELFORMAT_RGBA32);
-    SDL_DestroySurface(bmp);
-    if (!rgba) return -1;
-    int ok = set_color_pixels(ctx, (const uint8_t *)rgba->pixels, (uint32_t)rgba->w, (uint32_t)rgba->h, (uint32_t)rgba->pitch);
-    SDL_DestroySurface(rgba);
-    if (!ok) return -1;
-    ctx->textured = 1;
-    bind_scene(ctx);
     return 0;
 }
 

@@ -1,6 +1,6 @@
 Package {
     name: "sculta_wasm"
-    version: "0.2.0"
+    version: "0.3.0"
     entry: "sculta_wasm.main"
     deps: [
         Dep { name: "sculta_core", source: .Path { path: "../core" } }

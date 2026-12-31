@@ -28,6 +28,7 @@ bash scripts/build_wasm.sh && node scripts/test_wasm.mjs   # si core/ ou wasm/ c
 ## Conventions
 - Erreurs utilisateur : `fail Bad { msg }`, avec la cause et si possible le remède. Jamais d'opération ignorée en silence.
 - Toute opération sur solide renvoie un maillage qui passe `is_closed_oriented`, ou échoue.
+- Une opération qui déplace des sommets doit mettre à jour ou effacer les surfaces exactes (`Mesh.surfs`, `Tri.surf`) : voir `surface.blood`.
 - Tolérances relatives à la taille du modèle (`Mesh.diag()`), jamais absolues.
 - Nouvelle fonction du langage : l'ajouter dans `eval.blood`, dans `FUNCTIONS` (suggestions) et dans `language_help()` (`report.blood`).
 - L'éclairage existe en double : `shading.blood`/`render.blood` et le WGSL de `wgpu_shim.c`. Modifier les deux.

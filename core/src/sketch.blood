@@ -153,6 +153,20 @@ pub fn extrude_mesh(s: Sketch, z0: f64, z1: f64) -> Mesh fails { Bad } {
             let e = (i + 1) % l.len()
             m.quad(base + i, base + e, base + e + n, base + i + n)
         }
+        // Arcs of the outline become cylinders.
+        let first = m.tris.len() - 2 * l.len()
+        for a in find_arcs(l) {
+            let from = l[a.from].sub(a.c).norm()
+            let x = v3(from.x, from.y, 0.0)
+            let y = v3(-from.y, from.x, 0.0).scale(std.f64.signum(a.step))
+            let wide = a.step.abs() * a.count.to_f64() > 3.0
+            let tag = m.add_surf(Surf { kind: .Cylinder, o: v3(a.c.x, a.c.y, 0.0), x, y, z: unit_axis(2), r: a.r, su: if wide { a.step.abs() } else { 0.0 }, cu: a.count / 2 })
+            for k in 0..a.count {
+                let i = first + 2 * ((a.from + k) % l.len())
+                m.tris[i].surf = tag
+                m.tris[i + 1].surf = tag
+            }
+        }
         base = base + l.len()
     }
     let why = manifold_error(m)

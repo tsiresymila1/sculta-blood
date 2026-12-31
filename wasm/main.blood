@@ -1,7 +1,8 @@
 namespace sculta_wasm
 
 // WASI entry point used by sculta.mjs. Reads one JSON request on stdin:
-//   {"script": "...", "output": "glb", "all": true, "width": 800, ...}
+//   {"script": "...", "output": "glb", "all": true, "width": 800, ...,
+//    "files": [{"path": "a.png", "data": "<base64>"}]}
 // and writes the result on stdout. Failures go to stderr with exit code 1.
 
 fn text(v: std.json.Value, key: str, fallback: str) -> str {
@@ -19,6 +20,14 @@ pub fn answer(request: str) -> Vec<u8> needs { std.tasks.Tasks } fails { sculta_
     let output = text(v, "output", "inspect")
     if output == "spec" { return std.bytes.of_str(sculta_core.language_help()) }
     let s = sculta_core.Session.new()
+    if v.get_view("files") is .Some(l) {
+        for i in 0..l.len() {
+            let .Some(f) = l.at_view(i) else { continue }
+            let data: Vec<u8> = []
+            let _ = std.enc.base64_decode(text(f, "data", ""), .Standard, mut data.items) catch { std.Malformed { .. } => fail sculta_core.Bad { msg: "file data is not valid base64" } }
+            s.files.insert(text(f, "path", ""), data)
+        }
+    }
     s.run(text(v, "script", ""))?
     let all = if v.get_view("all") is .Some(x) { x.as_bool().unwrap_or(true) } else { true }
     let scene = if all { s.scene() } else { s.target() }

@@ -1,0 +1,189 @@
+namespace sculta_core
+
+// Exact surfaces behind tessellated faces. Faces carry an index into the
+// surfaces of their mesh; STEP export turns connected faces of one surface
+// back into a single exact face.
+
+@derive(Copy, Eq)
+pub enum SurfKind { Cylinder, Cone, Sphere, Torus }
+
+@derive(Copy)
+pub struct Surf {
+    kind: SurfKind
+    // Frame: z is the axis.
+    o: Vec3
+    x: Vec3
+    y: Vec3
+    z: Vec3
+    // Radius (of the ring for a torus, at the origin for a cone).
+    r: f64
+    // Cone: radius gained per unit of z. Torus: tube radius.
+    k: f64 = 0.0
+    // Facet angle, and the facet where a face that goes all around is cut, around
+    // the axis and around the tube. Zero means no cut. Spheres are cut twice, in
+    // thirds: STEP readers cannot tell two exact halves apart.
+    su: f64 = 0.0
+    cu: u64 = 0
+    sv: f64 = 0.0
+    cv: u64 = 0
+}
+
+// Revolved surface about `axis` through `o`, tessellated in `segs` facets that
+// start on `x`.
+fn turned_surf(kind: SurfKind, o: Vec3, r: f64, k: f64, segs: u64) -> Surf {
+    Surf { kind, o, x: unit_axis(0), y: unit_axis(1), z: unit_axis(2), r, k, su: std.f64.TAU / segs.to_f64(), cu: if kind == .Sphere { segs / 3 } else { segs / 2 } }
+}
+
+// Signed distance and outward unit direction.
+pub fn Surf.eval(s: Surf, p: Vec3) -> (f64, Vec3) {
+    let d = p.sub(s.o)
+    let h = d.dot(s.z)
+    let flat = d.sub(s.z.scale(h))
+    let rad = flat.len()
+    let out = if rad > 1e-300 { flat.scale(1.0 / rad) } else { s.x }
+    if s.kind == .Cylinder { return (rad - s.r, out) }
+    if s.kind == .Sphere { let l = d.len(); return (l - s.r, if l > 1e-300 { d.scale(1.0 / l) } else { s.z }) }
+    if s.kind == .Cone {
+        let c = 1.0 / (1.0 + s.k * s.k).sqrt()
+        return ((rad - s.r - s.k * h) * c, out.sub(s.z.scale(s.k)).scale(c))
+    }
+    let e = out.scale(rad - s.r).add(s.z.scale(h))
+    let l = e.len()
+    (l - s.k, if l > 1e-300 { e.scale(1.0 / l) } else { out })
+}
+
+fn turn_fraction(x: f64, y: f64) -> f64 {
+    let a = std.f64.atan2(y, x)
+    if a < 0.0 { a + std.f64.TAU } else { a }
+}
+
+fn Surf.angle_u(s: Surf, p: Vec3) -> f64 { let d = p.sub(s.o); turn_fraction(d.dot(s.x), d.dot(s.y)) }
+
+fn Surf.angle_v(s: Surf, p: Vec3) -> f64 {
+    let d = p.sub(s.o)
+    let h = d.dot(s.z)
+    turn_fraction(d.sub(s.z.scale(h)).len() - s.r, h)
+}
+
+// Angles of the cuts around the axis.
+fn Surf.cuts(s: Surf) -> Vec<f64> {
+    let c = s.cu.to_f64() * s.su
+    if s.kind == .Sphere { [0.0, c, 2.0 * c] } else { [0.0, c] }
+}
+
+// Sector a facet centre belongs to: around the axis, plus four around the tube.
+fn Surf.sector(s: Surf, p: Vec3) -> u64 {
+    let u: u64 = 0
+    if s.su > 0.0 { let i = (s.angle_u(p) / s.su).to_u64(); u = if i < s.cu { 0 } else if s.kind == .Sphere && i >= 2 * s.cu { 2 } else { 1 } }
+    let v: u64 = if s.sv > 0.0 && (s.angle_v(p) / s.sv).to_u64() >= s.cv { 4 } else { 0 }
+    u + v
+}
+
+// The surface after an affine map, when it keeps its kind.
+fn Surf.mapped(s: Surf, a: Affine) -> Option<Surf> {
+    let base = a.apply(Vec3.zero())
+    let x = a.apply(s.x).sub(base)
+    let y = a.apply(s.y).sub(base)
+    let z = a.apply(s.z).sub(base)
+    let lx = x.len()
+    let ly = y.len()
+    let lz = z.len()
+    let tol = 1e-9 * lx * lx
+    if (lx - ly).abs() > 1e-9 * lx || x.dot(y).abs() > tol || x.dot(z).abs() > 1e-9 * lx * lz || y.dot(z).abs() > 1e-9 * lx * lz { return .None }
+    let round = s.kind == .Sphere || s.kind == .Torus
+    if round && (lx - lz).abs() > 1e-9 * lx { return .None }
+    let out = s
+    out.o = a.apply(s.o)
+    out.x = x.norm()
+    out.y = y.norm()
+    out.z = z.norm()
+    out.r = s.r * lx
+    out.k = if s.kind == .Cone { s.k * lx / lz } else { s.k * lx }
+    .Some(out)
+}
+
+// Every face moved outward by d; `inward` marks holes.
+fn Surf.offset(s: Surf, d: f64, inward: bool) -> Option<Surf> {
+    let e = if inward { -d } else { d }
+    let out = s
+    if s.kind == .Torus { out.k = s.k + e } else if s.kind == .Cone { out.r = s.r + e * (1.0 + s.k * s.k).sqrt() } else { out.r = s.r + e }
+    if (s.kind != .Cone && out.r <= 0.0) || (s.kind == .Torus && out.k <= 0.0) { return .None }
+    .Some(out)
+}
+
+pub fn Mesh.surf_of(m: Mesh, t: Tri) -> Option<Surf> {
+    if t.surf == 0 || t.surf > m.surfs.len() { return .None }
+    .Some(m.surfs[t.surf - 1])
+}
+
+// The same surface cut at the same places.
+fn same_surf(a: Surf, b: Surf) -> bool {
+    let tol = 1e-7 * (a.r + a.k.abs())
+    if a.kind != b.kind || (a.r - b.r).abs() > tol || (a.k - b.k).abs() > tol || a.cu != b.cu || a.cv != b.cv { return false }
+    if (a.su - b.su).abs() > 1e-9 || (a.sv - b.sv).abs() > 1e-9 { return false }
+    if a.kind != .Sphere && a.z.sub(b.z).len() > 1e-7 { return false }
+    if (a.su > 0.0 || a.sv > 0.0) && (a.x.sub(b.x).len() > 1e-7 || a.y.sub(b.y).len() > 1e-7) { return false }
+    let d = b.o.sub(a.o)
+    (if a.kind == .Cylinder { d.sub(a.z.scale(d.dot(a.z))).len() } else { d.len() }) <= tol
+}
+
+pub fn add_surf(mut all: Vec<Surf>, s: Surf) -> u64 {
+    for i in 0..all.len() { if same_surf(all[i], s) { return i + 1 } }
+    all.push(s)
+    all.len()
+}
+
+// Register a surface and return its face tag.
+pub fn Mesh.add_surf(mut m: Mesh, s: Surf) -> u64 { add_surf(mut m.surfs, s) }
+
+pub fn Mesh.forget_surfs(mut m: Mesh) {
+    m.surfs = []
+    for i in 0..m.tris.len() { m.tris[i].surf = 0 }
+}
+
+// Tag for a face of the other mesh once its surfaces follow the first ones.
+fn shifted(t: Tri, base: u64, count: u64) -> u64 { if t.surf == 0 || t.surf > count { 0 } else { t.surf + base } }
+
+@derive(Copy)
+struct Arc { from: u64, count: u64, c: Vec2, r: f64, step: f64 }
+
+// Runs of equal edges with equal small turns: circles and arcs of a loop.
+fn find_arcs(l: Vec<Vec2>) -> Vec<Arc> {
+    let out: Vec<Arc> = []
+    let n = l.len()
+    if n < 4 { return out }
+    let len: Vec<f64> = []
+    let turn: Vec<f64> = []
+    for i in 0..n {
+        let d = l[(i + 1) % n].sub(l[i])
+        let b = l[i].sub(l[(i + n - 1) % n])
+        len.push(d.len())
+        turn.push(std.f64.atan2(b.cross(d), b.dot(d)))
+    }
+    let max = deg_to_rad(22.6)
+    // Edge i continues the arc of edge i - 1.
+    let joined: Vec<bool> = []
+    for i in 0..n {
+        let p = (i + n - 1) % n
+        joined.push(turn[i].abs() < max && turn[i].abs() > 1e-6 && (len[i] - len[p]).abs() < 1e-6 * len[i])
+    }
+    let start: u64 = 0
+    let whole = true
+    for i in 0..n { if !joined[i] || (turn[i] - turn[0]).abs() > 1e-6 { whole = false; start = i; break } }
+    let i: u64 = 0
+    while i < n {
+        let s = (start + i) % n
+        let k: u64 = 1
+        while k < n - i && joined[(s + k) % n] && (turn[(s + k) % n] - turn[(s + 1) % n]).abs() < 1e-6 { k = k + 1 }
+        if k >= 3 {
+            let a = turn[(s + 1) % n]
+            let d = l[(s + 1) % n].sub(l[s])
+            let r = d.len() / (2.0 * (a.abs() / 2.0).sin())
+            let side = std.f64.signum(a) * r * (a / 2.0).cos()
+            let c = l[s].add(d.scale(0.5)).add(v2(-d.y, d.x).norm().scale(side))
+            out.push(Arc { from: s, count: if whole { n } else { k }, c, r, step: a })
+        }
+        i = i + k
+    }
+    out
+}

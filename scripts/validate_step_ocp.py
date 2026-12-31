@@ -8,6 +8,7 @@ Requires the optional `cadquery-ocp` Python package (not installed in CI):
 Checks that OpenCascade reads each file as one valid closed solid, with the
 expected volume and bounding box (SI metre units, OCP reports mm^3 internally).
 """
+import math
 import subprocess
 import sys
 import tempfile
@@ -24,12 +25,17 @@ from OCP.TopAbs import TopAbs_FACE, TopAbs_SOLID
 from OCP.TopExp import TopExp_Explorer
 
 binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "./sculta_blood").resolve())
-# Cylinder volume is the tessellated polygon volume (inscribed n-gon), not pi*r^2.
+PI = math.pi
 CASES = [
-    ("box(4,2,0.4)", 3.2, 12),
-    ("box(2,2,2) | cut(box(0.6,0.6,4))", 7.28, 24),
-    ("box(2,2,2) | cut(box(1,1,1))", 7.0, 24),
-    ("cyl(1,2,32)", 6.242890304516104, 124),
+    ("box(4,2,0.4)", 3.2, 6),
+    ("box(2,2,2) | cut(box(0.6,0.6,4))", 7.28, 10),
+    ("box(2,2,2) | cut(box(1,1,1))", 7.0, 12),
+    ("cyl(1,2,32)", 2 * PI, 4),
+    ("sphere(1)", 4 / 3 * PI, 3),
+    ("torus(2,0.5)", PI * PI, 4),
+    ("box(2,2,1) | cut(cyl(0.4,3)) | rot(20,30,40)", 4 - 0.16 * PI, 8),
+    ("cyl(1,2) | shell(0.1)", PI * (2 - 0.81 * 1.9), 7),
+    ("cyl(0.5,3) | add(cyl(0.5,3,axis=x))", 1.5 * PI - 2 / 3, 12),
 ]
 
 def count(shape, kind):

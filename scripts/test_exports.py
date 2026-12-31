@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory() as tmp:
     step = (root / "part.step").read_text()
     ids = re.findall(r"^#(\d+)=", step, re.M)
     assert len(ids) == len(set(ids)) and set(re.findall(r"#(\d+)", step)) <= set(ids)
-    assert "FACETED_BREP(" in step and "FACE_SURFACE(" in step
+    assert "MANIFOLD_SOLID_BREP(" in step and "ADVANCED_FACE(" in step
     glb = (root / "part.glb").read_bytes()
     magic, version, size, json_len, kind = struct.unpack_from("<4sIIII", glb)
     assert (magic, version, size, kind) == (b"glTF", 2, len(glb), 0x4E4F534A)
@@ -66,6 +66,22 @@ with tempfile.TemporaryDirectory() as tmp:
 
     run("export", "box(2,2,2) | cut(box(1,1,1))", root / "cavity.step")
     assert "BREP_WITH_VOIDS" in (root / "cavity.step").read_text()
+
+    note = run("export", "box(20,20,5) | cut(cyl(4,9)) | bevel(vertical,3,segs=6)", root / "exact.step").stderr
+    exact = (root / "exact.step").read_text()
+    assert not note and exact.count("CYLINDRICAL_SURFACE(") == 6 and "POLY_LOOP" not in exact
+
+    # OBJ: the MTL names exactly the pictures written, for the exported parts only.
+    textures = examples / "textures"
+    paint = f'mat("m", texture="{textures}/bricks.jpg", rough_map="{textures}/bricks_rough.png")'
+    run("export", f"a = box(1) | {paint}", root / "tex.obj")
+    named = set(re.findall(r"^(?:map_\w+|norm) (.+)$", (root / "tex.mtl").read_text(), re.M))
+    assert named == {"tex_tex0.jpg", "tex_rough1.png"} and all((root / n).exists() for n in named)
+    run("export", f"a = box(1) | {paint}\nb = box(1)", root / "plain.obj")
+    assert "map_" not in (root / "plain.mtl").read_text()
+    run("inspect", 'box(1) | mat("m", texture="")')
+    (root / "cut.jpg").write_bytes((textures / "bricks.jpg").read_bytes()[:40000])
+    assert "damaged JPEG" in run("inspect", f'box(1) | mat("m", texture="{root}/cut.jpg")', succeeds=False).stderr
 
     # Every example evaluates, renders and exports.
     for script in sorted(examples.glob("*.sculta")):

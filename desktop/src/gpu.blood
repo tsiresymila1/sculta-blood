@@ -8,7 +8,7 @@ extern service Sdl {
     fn poll_view(mut out: [f32]) = "sculta_poll_view"
     fn delay(ms: u32) = "sculta_delay"
     fn wgpu_init(win: u64, width: u32, height: u32, vertices: [f32]) -> u64 = "sculta_wgpu_init"
-    fn wgpu_set_texture(ctx: u64, path: [u8]) -> i32 = "sculta_wgpu_set_texture"
+    fn wgpu_set_images(ctx: u64, size: u32, colors: u64, pixels: [u8]) -> i32 = "sculta_wgpu_set_images"
     fn wgpu_render_frame(ctx: u64, params: [f32]) -> i32 = "sculta_wgpu_render_frame"
     fn wgpu_capture(ctx: u64, params: [f32], mut out: [u8]) -> i32 = "sculta_wgpu_capture"
     fn wgpu_shutdown(ctx: u64) = "sculta_wgpu_shutdown"
@@ -20,7 +20,7 @@ fn push3(mut out: Vec<f32>, v: sculta_core.Vec3) {
     out.push(v.z.to_f32())
 }
 
-// Sixteen floats per vertex, in the layout documented in wgpu_shim.c. See-through
+// Twenty-one floats per vertex, in the layout documented in wgpu_shim.c. See-through
 // faces come last so they blend over the rest.
 fn vertices(s: sculta_core.Scene, floor: bool) -> Vec<f32> {
     let out: Vec<f32> = []
@@ -37,8 +37,10 @@ fn vertices(s: sculta_core.Scene, floor: bool) -> Vec<f32> {
             push3(mut out, sculta_core.v3(0.6, 0.0, 0.0))
             push3(mut out, sculta_core.v3(-1.0, 0.0, 0.0))
             out.push(1.0f32)
+            for v in [0.0f32, 0.0f32, -1.0f32, -1.0f32, -1.0f32] { out.push(v) }
         }
     }
+    let pics = sculta_core.used_images(s)
     for pass in 0..2 {
         for it in s.items {
             let n = sculta_core.corner_normals(it.mesh, it.smooth)
@@ -54,6 +56,10 @@ fn vertices(s: sculta_core.Scene, floor: bool) -> Vec<f32> {
                     push3(mut out, sculta_core.v3(m.roughness, m.metallic, if m.pattern == "wood" { -m.pattern_scale } else if m.pattern == "checker" { m.pattern_scale } else { 0.0 }))
                     push3(mut out, m.emissive.linear().scale(m.emissive_strength))
                     out.push(alpha.to_f32())
+                    let uv = [t.uv.a, t.uv.b, t.uv.c][k]
+                    out.push(uv.x.to_f32())
+                    out.push((1.0 - uv.y).to_f32())
+                    for id in [m.texture, m.normal_map, m.rough_map] { out.push(if id == sculta_core.NO_IMAGE { -1.0f32 } else { layer_of(pics, id) }) }
                 }
             }
         }
@@ -76,6 +82,33 @@ fn params(s: sculta_core.Scene, cam: sculta_core.Camera, floor: bool) -> Vec<f32
     out
 }
 
+fn layer_of(pics: Vec<u64>, id: u64) -> f32 {
+    let k: u64 = 0
+    while pics[k] != id { k = k + 1 }
+    k.to_f32()
+}
+
+// Upload the pictures in use as equal square layers.
+fn send_images(ctx: u64, s: sculta_core.Scene) -> bool needs { Sdl } {
+    let pics = sculta_core.used_images(s)
+    if pics.is_empty() { return true }
+    let side: u64 = 1
+    for id in pics { side = std.num.max(side, std.num.max(s.images[id].width, s.images[id].height)) }
+    // A power of two, within 2048 pixels and about 256 MB in all.
+    let size: u64 = 1
+    while size < side && size < 2048 && size * size * 16 * pics.len() <= 268435456 { size = size * 2 }
+    let px: Vec<u8> = []
+    // One bit per layer that holds colors.
+    let colors: u64 = 0
+    for k in 0..pics.len() {
+        let color = false
+        for m in s.materials { if m.texture == pics[k] { color = true } }
+        if color { colors = colors | (1u64 << k) }
+        px.push_bytes(s.images[pics[k]].square(size, color))
+    }
+    Sdl.wgpu_set_images(ctx, size.to_u32(), colors, px) == 0
+}
+
 // One frame rendered off screen, as RGBA bytes.
 pub fn capture(s: sculta_core.Scene, o: sculta_core.RenderOptions) -> Vec<u8> needs { Sdl } fails { sculta_core.Bad } {
     let cam = sculta_core.camera_for(s, o.view, o.width.to_f64() / o.height.to_f64())?
@@ -83,6 +116,7 @@ pub fn capture(s: sculta_core.Scene, o: sculta_core.RenderOptions) -> Vec<u8> ne
     let v = vertices(s, floor)
     let ctx = Sdl.wgpu_init(0, o.width.to_u32(), o.height.to_u32(), v)
     if ctx == 0 { fail sculta_core.Bad { msg: "no GPU available through wgpu" } }
+    if !send_images(ctx, s) { Sdl.wgpu_shutdown(ctx); fail sculta_core.Bad { msg: "the GPU rejected the textures" } }
     let out = Vec.filled<u8>(o.width * o.height * 4, 0u8)
     let p = params(s, cam, floor)
     let rc = Sdl.wgpu_capture(ctx, p, mut out)
@@ -93,7 +127,7 @@ pub fn capture(s: sculta_core.Scene, o: sculta_core.RenderOptions) -> Vec<u8> ne
 
 // Interactive window: drag or arrows orbit, wheel or +/- zooms, space spins.
 // `frames` above 0 closes the window after that many frames.
-pub fn view(s: sculta_core.Scene, texture: str, view_name: str, floor: bool, frames: u64) needs { Sdl } fails { sculta_core.Bad } {
+pub fn view(s: sculta_core.Scene, view_name: str, floor: bool, frames: u64) needs { Sdl } fails { sculta_core.Bad } {
     let start = sculta_core.camera_for(s, view_name, 4.0 / 3.0)?
     if Sdl.init_video() != 0 { fail sculta_core.Bad { msg: "cannot open the display" } }
     let win = Sdl.create_window(c"sculta-blood", 1080, 810)
@@ -101,8 +135,7 @@ pub fn view(s: sculta_core.Scene, texture: str, view_name: str, floor: bool, fra
     let v = vertices(s, floor)
     let ctx = Sdl.wgpu_init(win, 1080, 810, v)
     if ctx == 0 { Sdl.destroy_window(win); Sdl.quit(); fail sculta_core.Bad { msg: "no GPU surface for this window" } }
-    let ok = true
-    if !texture.is_empty() { ok = Sdl.wgpu_set_texture(ctx, texture) == 0 }
+    let ok = send_images(ctx, s)
     if ok {
         let arm = start.eye.sub(start.target)
         let dist = arm.len()
@@ -127,5 +160,5 @@ pub fn view(s: sculta_core.Scene, texture: str, view_name: str, floor: bool, fra
     Sdl.wgpu_shutdown(ctx)
     Sdl.destroy_window(win)
     Sdl.quit()
-    if !ok { fail sculta_core.Bad { msg: "cannot load BMP texture '${texture}'" } }
+    if !ok { fail sculta_core.Bad { msg: "the GPU rejected the textures" } }
 }

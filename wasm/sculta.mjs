@@ -4,6 +4,7 @@
 //   const sculta = await loadSculta(await fetch("sculta_blood.wasm"));
 //   const report = sculta.inspect("a = box(1) | cut(cyl(0.2, 2))");
 //   const glb = sculta.exportMesh("a = box(1)", "glb");      // Uint8Array
+//   // Files used by load() and texture= are passed as { path: bytes }.
 //   const png = sculta.renderPng("a = box(1)", { width: 640, height: 480 });
 
 class Exit extends Error {
@@ -83,20 +84,28 @@ export async function loadSculta(source) {
   const module = source instanceof WebAssembly.Module
     ? source
     : await WebAssembly.compile(typeof source.arrayBuffer === "function" ? await source.arrayBuffer() : source);
-  const ask = (request) => runModule(module, new TextEncoder().encode(JSON.stringify(request)));
+  const base64 = (data) => {
+    let s = "";
+    for (let i = 0; i < data.length; i += 8192) s += String.fromCharCode(...data.subarray(i, i + 8192));
+    return btoa(s);
+  };
+  const ask = ({ files = {}, ...request }) => runModule(module, new TextEncoder().encode(JSON.stringify({
+    ...request,
+    files: Object.entries(files).map(([path, data]) => ({ path, data: base64(new Uint8Array(data)) })),
+  })));
   const text = (request) => new TextDecoder().decode(ask(request));
   return {
     /** Language reference. */
     spec: () => text({ output: "spec" }),
     /** One line per part: topology, volume, size. Throws on script errors. */
-    inspect: (script) => text({ script, output: "inspect" }),
+    inspect: (script, { files } = {}) => text({ script, files, output: "inspect" }),
     /** Findings, one per line; empty when there are none. */
-    lint: (script) => text({ script, output: "lint" }),
+    lint: (script, { files } = {}) => text({ script, files, output: "lint" }),
     /** format: glb, obj, stl, 3mf, step, ply, off or svg. `all: false` keeps the last part only. */
-    exportMesh: (script, format, { all = true } = {}) => ask({ script, output: format, all }),
-    /** PNG bytes. Options: width, height, samples, view, all. */
+    exportMesh: (script, format, { all = true, files } = {}) => ask({ script, files, output: format, all }),
+    /** PNG bytes. Options: width, height, samples, view, all, files. */
     renderPng: (script, options = {}) => ask({ ...options, script, output: "png" }),
     /** Dimensioned blueprint as SVG text. */
-    drawSvg: (script) => text({ script, output: "svg" }),
+    drawSvg: (script, { files } = {}) => text({ script, files, output: "svg" }),
   };
 }

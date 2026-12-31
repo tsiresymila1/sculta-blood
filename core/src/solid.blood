@@ -73,22 +73,30 @@ pub fn weld_with(m: Mesh, tol: f64) -> Mesh {
         let a = ids[t.a]
         let b = ids[t.b]
         let c = ids[t.c]
-        if a != b && b != c && c != a { tris.push(Tri { a, b, c, mat: t.mat }) }
+        if a != b && b != c && c != a { tris.push(Tri { a, b, c, mat: t.mat, uv: t.uv, surf: t.surf }) }
     }
-    compact(Mesh { positions: w.points.clone(), tris })
+    compact(Mesh { positions: w.points.clone(), tris, surfs: m.surfs.clone() })
 }
 
 // Merge coincident vertices and drop the triangles that collapse.
 pub fn weld_mesh(m: Mesh) -> Mesh { weld_with(m, 1e-7 * m.diag()) }
 
-// Drop unused vertices.
+// Welded copy, unless merging tiny details would open a closed mesh.
+pub fn weld_closed(m: Mesh) -> Mesh {
+    let w = weld_mesh(m)
+    if is_closed_oriented(w) || !is_closed_oriented(m) { w } else { compact(m) }
+}
+
+// Drop unused vertices and surfaces.
 pub fn compact(m: Mesh) -> Mesh {
     let map = Vec.filled<u64>(m.positions.len(), std.u64.MAX)
     let out = Mesh.empty()
+    let kept = Vec.filled<u64>(m.surfs.len() + 1, 0)
     for t in m.tris {
+        if m.surf_of(t) is .Some(q) { if kept[t.surf] == 0 { kept[t.surf] = out.add_surf(q) } }
         let ids = [t.a, t.b, t.c]
         for i in ids { if map[i] == std.u64.MAX { map[i] = out.vertex(m.positions[i]) } }
-        out.tris.push(Tri { a: map[t.a], b: map[t.b], c: map[t.c], mat: t.mat })
+        out.tris.push(Tri { a: map[t.a], b: map[t.b], c: map[t.c], mat: t.mat, uv: t.uv, surf: if t.surf < kept.len() { kept[t.surf] } else { 0 } })
     }
     out
 }
@@ -228,6 +236,7 @@ pub fn winding_number(m: Mesh, p: Vec3) -> f64 {
 // Working state of one boolean: shared points and the splits of each edge/face.
 struct Arr {
     p: Vec<Vec3>
+    surfs: Vec<Surf>
     tris: Vec<Tri>
     na: u64
     edge_of: Vec<[u64; 3]>
@@ -254,8 +263,11 @@ fn Arr.build(a: Mesh, b: Mesh, eps: f64) -> Arr {
         if id == p.len() { p.push(q) } else { let _ = used.insert(id) }
         map.push(id)
     }
+    let surfs = a.surfs.clone()
+    let tags: Vec<u64> = []
+    for q in b.surfs { tags.push(add_surf(mut surfs, q)) }
     let tris = a.tris.clone()
-    for t in b.tris { tris.push(Tri { a: map[t.a], b: map[t.b], c: map[t.c], mat: t.mat }) }
+    for t in b.tris { tris.push(Tri { a: map[t.a], b: map[t.b], c: map[t.c], mat: t.mat, uv: t.uv, surf: if t.surf == 0 || t.surf > tags.len() { 0 } else { tags[t.surf - 1] } }) }
     let ids: Map<(u64, u64), u64> = Map.new()
     let edges: Vec<(u64, u64)> = []
     let edge_of: Vec<[u64; 3]> = []
@@ -276,7 +288,7 @@ fn Arr.build(a: Mesh, b: Mesh, eps: f64) -> Arr {
         segs.push([])
         coplanar.push([])
     }
-    Arr { p, tris, na: a.tris.len(), edge_of, edges, on_edge, in_face, segs, coplanar, cut: Set.new(), eps }
+    Arr { p, surfs, tris, na: a.tris.len(), edge_of, edges, on_edge, in_face, segs, coplanar, cut: Set.new(), eps }
 }
 
 fn Arr.edge_has(s: Arr, e: u64, v: u64) -> bool {
@@ -652,7 +664,12 @@ fn Arr.split_face(s: Arr, f: u64, mut out: Vec<Tri>) -> bool {
         if !patch.constrain(a, b, s.eps) { return false }
     }
     patch.relax()
-    for q in patch.tris { out.push(Tri { a: patch.ids[q[0]], b: patch.ids[q[1]], c: patch.ids[q[2]], mat: t.mat }) }
+    let mapped = t.has_uvs()
+    for q in patch.tris {
+        let sub = Tri { a: patch.ids[q[0]], b: patch.ids[q[1]], c: patch.ids[q[2]], mat: t.mat, surf: t.surf }
+        if mapped { sub.uv = Uvs { a: t.uv_at(s.p, s.p[sub.a]), b: t.uv_at(s.p, s.p[sub.b]), c: t.uv_at(s.p, s.p[sub.c]) } }
+        out.push(sub)
+    }
     true
 }
 
@@ -718,7 +735,8 @@ fn Arr.collect(s: Arr, first: bool, other: Mesh, op: BoolOp, fill_mat: u64, mut 
         if keep.lookup(find_set(mut parent, i)).unwrap_or(false) {
             let t = subs[i]
             let mat = if first || t.mat != 0 { t.mat } else { fill_mat }
-            if !first && op == .Difference { out.push(Tri { a: t.a, b: t.c, c: t.b, mat }) } else { out.push(Tri { a: t.a, b: t.b, c: t.c, mat }) }
+            let k = Tri { a: t.a, b: t.b, c: t.c, mat, uv: t.uv, surf: t.surf }
+            out.push(if !first && op == .Difference { k.turned() } else { k })
         }
     }
     true
@@ -763,7 +781,7 @@ fn try_boolean(a: Mesh, b: Mesh, op: BoolOp, eps: f64) -> Option<Mesh> {
     let tris: Vec<Tri> = []
     let fill = a.tris[0].mat
     if !s.collect(true, b, op, fill, mut tris) || !s.collect(false, a, op, fill, mut tris) { return .None }
-    let out = compact(Mesh { positions: s.p.clone(), tris })
+    let out = compact(Mesh { positions: s.p.clone(), tris, surfs: s.surfs.clone() })
     if out.tris.is_empty() { return .Some(out) }
     if !is_closed_oriented(out) { return .None }
     let clean = simplify_flat(out, eps)
@@ -816,13 +834,26 @@ pub fn simplify_flat(m: Mesh, eps: f64) -> Mesh {
         for v in 0..m.positions.len() {
             if fans[v].is_empty() { continue }
             if collapse_target(m.positions, tris, fans, v, eps) is .Some(u) {
+                // Faces that collapse already hold the coordinate of u.
+                let gone: Vec<Tri> = []
+                for i in fans[v] { let t = tris[i]; if t.a == u || t.b == u || t.c == u { gone.push(t) } }
                 for i in fans[v].clone() {
                     let t = tris[i]
                     if t.a == u || t.b == u || t.c == u {
                         alive[i] = false
                         for w in [t.a, t.b, t.c] { if w != v { fans[w].retain({ (j: u64) -> bool => j != i }) } }
                     } else {
-                        tris[i] = Tri { a: if t.a == v { u } else { t.a }, b: if t.b == v { u } else { t.b }, c: if t.c == v { u } else { t.c }, mat: t.mat }
+                        let uv = t.uv
+                        if t.has_uvs() {
+                            // Take it from the one in the same plane, on this side of
+                            // a border between materials.
+                            let n = tri_normal(m.positions, t).norm()
+                            let best: f64 = -2.0
+                            let at = v2(0.0, 0.0)
+                            for g in gone { let k = tri_normal(m.positions, g).norm().dot(n) + (if kin(g, t) { 4.0 } else { 0.0 }); if k > best { best = k; at = g.uv_of(u) } }
+                            if t.a == v { uv.a = at } else if t.b == v { uv.b = at } else { uv.c = at }
+                        }
+                        tris[i] = Tri { a: if t.a == v { u } else { t.a }, b: if t.b == v { u } else { t.b }, c: if t.c == v { u } else { t.c }, mat: t.mat, uv, surf: t.surf }
                         fans[u].push(i)
                     }
                 }
@@ -834,7 +865,7 @@ pub fn simplify_flat(m: Mesh, eps: f64) -> Mesh {
     }
     let kept: Vec<Tri> = []
     for i in 0..tris.len() { if alive[i] { kept.push(tris[i]) } }
-    compact(Mesh { positions: m.positions.clone(), tris: kept })
+    compact(Mesh { positions: m.positions.clone(), tris: kept, surfs: m.surfs.clone() })
 }
 
 fn plane_through(p: Vec<Vec3>, t: Tri, v: u64, n: Vec3, eps: f64) -> bool {
@@ -842,20 +873,34 @@ fn plane_through(p: Vec<Vec3>, t: Tri, v: u64, n: Vec3, eps: f64) -> bool {
     p[t.a].sub(o).dot(n).abs() <= eps && p[t.b].sub(o).dot(n).abs() <= eps && p[t.c].sub(o).dot(n).abs() <= eps
 }
 
+// Both faces of one plane place the texture identically.
+fn same_mapping(p: Vec<Vec3>, r: Tri, t: Tri) -> bool {
+    if !r.has_uvs() && !t.has_uvs() { return true }
+    for v in [t.a, t.b, t.c] {
+        let x = r.uv_at(p, p[v])
+        let y = t.uv_of(v)
+        if x.sub(y).len() > 1e-6 * (1.0 + y.len()) { return false }
+    }
+    true
+}
+
+// Faces that may merge: same material and same exact surface.
+fn kin(a: Tri, b: Tri) -> bool { a.mat == b.mat && a.surf == b.surf }
+
 fn collapse_target(p: Vec<Vec3>, tris: Vec<Tri>, fans: Vec<Vec<u64>>, v: u64, eps: f64) -> Option<u64> {
     let fan = fans[v].view_of()
     // First plane: largest triangle. Second plane: largest one off the first.
     let n1 = Vec3.zero()
-    let mat1: u64 = 0
-    for i in fan { let n = tri_normal(p, tris[i]); if n.len() > n1.len() { n1 = n; mat1 = tris[i].mat } }
+    let ref1 = tris[fan[0]]
+    for i in fan { let n = tri_normal(p, tris[i]); if n.len() > n1.len() { n1 = n; ref1 = tris[i] } }
     n1 = n1.norm()
     let n2 = Vec3.zero()
-    let mat2: u64 = 0
+    let ref2 = ref1
     for i in fan {
         let t = tris[i]
-        if t.mat != mat1 || !plane_through(p, t, v, n1, eps) || tri_normal(p, t).dot(n1) < 0.0 {
+        if !kin(t, ref1) || !plane_through(p, t, v, n1, eps) || tri_normal(p, t).dot(n1) < 0.0 {
             let n = tri_normal(p, t)
-            if n.len() > n2.len() { n2 = n; mat2 = t.mat }
+            if n.len() > n2.len() { n2 = n; ref2 = t }
         }
     }
     let creased = n2.len() > 0.0
@@ -864,9 +909,11 @@ fn collapse_target(p: Vec<Vec3>, tris: Vec<Tri>, fans: Vec<Vec<u64>>, v: u64, ep
     let crease: Vec<u64> = []
     for i in fan {
         let t = tris[i]
-        let one = t.mat == mat1 && plane_through(p, t, v, n1, eps)
-        let two = creased && t.mat == mat2 && plane_through(p, t, v, n2, eps)
+        let one = kin(t, ref1) && plane_through(p, t, v, n1, eps)
+        let two = creased && kin(t, ref2) && plane_through(p, t, v, n2, eps)
         if !one && !two { return .None }
+        // Texture seams must stay where they are.
+        if !same_mapping(p, if one { ref1 } else { ref2 }, t) { return .None }
         for w in [t.a, t.b, t.c] { if w != v && !ring.contains(w) { ring.push(w) } }
     }
     if creased {
@@ -877,7 +924,7 @@ fn collapse_target(p: Vec<Vec3>, tris: Vec<Tri>, fans: Vec<Vec<u64>>, v: u64, ep
             for i in fan {
                 let t = tris[i]
                 if t.a == w || t.b == w || t.c == w {
-                    if t.mat == mat1 && plane_through(p, t, v, n1, eps) { a = true } else { b = true }
+                    if kin(t, ref1) && plane_through(p, t, v, n1, eps) { a = true } else { b = true }
                 }
             }
             if a && b { crease.push(w) }
@@ -904,7 +951,7 @@ fn collapse_target(p: Vec<Vec3>, tris: Vec<Tri>, fans: Vec<Vec<u64>>, v: u64, ep
         for i in fan {
             let t = tris[i]
             if t.a == u || t.b == u || t.c == u { continue }
-            let n = if t.mat == mat1 && plane_through(p, t, v, n1, eps) { n1 } else { n2 }
+            let n = if kin(t, ref1) && plane_through(p, t, v, n1, eps) { n1 } else { n2 }
             let r = Tri { a: if t.a == v { u } else { t.a }, b: if t.b == v { u } else { t.b }, c: if t.c == v { u } else { t.c }, mat: 0 }
             let long = std.f64.max(p[r.a].dist(p[r.b]), std.f64.max(p[r.b].dist(p[r.c]), p[r.c].dist(p[r.a])))
             quality = std.f64.min(quality, tri_normal(p, r).dot(n) / std.f64.max(long, 1e-300))
@@ -1008,6 +1055,14 @@ test "drilled plate" {
     }
     assert is_closed_oriented(m)
     assert m.volume() > 11.4 && m.volume() < 11.6
+}
+
+test "welding never opens a closed solid" {
+    // A sliver thinner than the weld tolerance beside a large box.
+    let m = box_mesh(1.0, 1.0, 1.0)
+    m.append(box_mesh(1.0, 1.0, 1e-8).translate(v3(3.0, 0.0, 0.0)))
+    m.append(box_mesh(1e-8, 1.0, 1.0).translate(v3(6.0, 0.0, 0.0)))
+    assert is_closed_oriented(m) && is_closed_oriented(weld_closed(m))
 }
 
 test "manifold checks" {
