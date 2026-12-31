@@ -3,7 +3,7 @@ namespace sculta_desktop
 const HELP: str = "sculta-blood - parametric solid modeling and rendering
 
 Usage: sculta_blood <command> <input> [output] [options]
-Input: a script file (.sculta), a mesh (glb, obj, stl, 3mf, ply, off), - for stdin,
+Input: a script file (.sculta), a model (glb, obj, stl, 3mf, step, ply, off), - for stdin,
        or a script given as text: \"box(2,1,1) | cut(cyl(0.3,2))\"
 
   inspect <input>            Check parts: closed, volume, size

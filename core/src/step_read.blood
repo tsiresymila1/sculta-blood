@@ -1,0 +1,1266 @@
+namespace sculta_core
+
+// STEP reader (AP203, AP214, AP242). Edges are cut into points once, so that
+// the two faces beside an edge always meet; each face is then triangulated in
+// the parameters of its surface.
+
+enum StepVal { Ref { id: u64 }, Num { v: f64 }, Text { s: str }, Word { s: str }, List { items: Vec<StepVal> }, None }
+
+// One record: its type and arguments. Combined records hold several.
+struct StepPart { kind: str, args: Vec<StepVal> }
+
+struct StepFile { items: Map<u64, Vec<StepPart>>, order: Vec<u64> }
+
+struct StepScan { b: Vec<u8>, i: u64, depth: u64 }
+
+fn step_bad() -> Bad { bad_file("STEP") }
+
+fn StepScan.space(mut s: StepScan) {
+    while s.i < s.b.len() {
+        if s.b[s.i] <= 32u8 { s.i = s.i + 1 } else if s.b[s.i] == 47u8 && s.i + 1 < s.b.len() && s.b[s.i + 1] == 42u8 {
+            s.i = std.num.min(std.bytes.find(s.b, s.i, s.b.len(), "*/") + 2, s.b.len())
+        } else { break }
+    }
+}
+
+fn StepScan.peek(mut s: StepScan) -> u8 { s.space(); if s.i < s.b.len() { s.b[s.i] } else { 0u8 } }
+
+fn StepScan.eat(mut s: StepScan, c: u8) fails { Bad } { if s.peek() != c { fail step_bad() }; s.i = s.i + 1 }
+
+fn StepScan.word(mut s: StepScan) -> str {
+    let from = s.i
+    while s.i < s.b.len() && (is_digit(s.b[s.i]) || s.b[s.i] == 95u8 || (s.b[s.i] >= 65u8 && s.b[s.i] <= 90u8) || (s.b[s.i] >= 97u8 && s.b[s.i] <= 122u8)) { s.i = s.i + 1 }
+    std.text.from_utf8_lossy(s.b[from..s.i]).upper()
+}
+
+fn StepScan.id(mut s: StepScan) -> u64 fails { Bad } {
+    s.eat(35u8)?
+    let from = s.i
+    while s.i < s.b.len() && is_digit(s.b[s.i]) { s.i = s.i + 1 }
+    std.num.parse_u64(std.text.from_utf8_lossy(s.b[from..s.i])) catch { _ => fail step_bad() }
+}
+
+fn StepScan.value(mut s: StepScan) -> StepVal fails { Bad } {
+    let c = s.peek()
+    if c == 35u8 { return StepVal.Ref { id: s.id()? } }
+    if c == 40u8 { return StepVal.List { items: s.list()? } }
+    if c == 36u8 || c == 42u8 { s.i = s.i + 1; return StepVal.None }
+    if c == 39u8 {
+        let from = s.i + 1
+        s.i = from
+        while s.i < s.b.len() && (s.b[s.i] != 39u8 || (s.i + 1 < s.b.len() && s.b[s.i + 1] == 39u8)) { s.i = s.i + (if s.b[s.i] == 39u8 { 2 } else { 1 }) }
+        if s.i >= s.b.len() { fail step_bad() }
+        s.i = s.i + 1
+        return StepVal.Text { s: std.text.from_utf8_lossy(s.b[from..s.i - 1]) }
+    }
+    if c == 34u8 { let end = std.bytes.find_byte(s.b, s.i + 1, s.b.len(), 34u8); if end >= s.b.len() { fail step_bad() }; s.i = end + 1; return StepVal.None }
+    if c == 46u8 && s.i + 1 < s.b.len() && !is_digit(s.b[s.i + 1]) {
+        s.i = s.i + 1
+        let w = s.word()
+        s.eat(46u8)?
+        return StepVal.Word { s: w }
+    }
+    if is_digit(c) || c == 45u8 || c == 43u8 || c == 46u8 {
+        let from = s.i
+        s.i = s.i + 1
+        while s.i < s.b.len() && (is_digit(s.b[s.i]) || s.b[s.i] == 46u8 || s.b[s.i] == 69u8 || s.b[s.i] == 101u8 || ((s.b[s.i] == 45u8 || s.b[s.i] == 43u8) && (s.b[s.i - 1] == 69u8 || s.b[s.i - 1] == 101u8))) { s.i = s.i + 1 }
+        let t = std.text.from_utf8_lossy(s.b[from..s.i]).upper().replace(".E", ".0E")
+        if t.starts_with("+") { t = t[1..t.len()].clone() }
+        if t.ends_with(".") { t.push("0") }
+        let v = read_num(t, "STEP")?
+        return if v.abs() < 1e100 { StepVal.Num { v } } else { fail step_bad() }
+    }
+    // A typed value such as LENGTH_MEASURE(2.) stands for its content.
+    if s.word().is_empty() { fail step_bad() }
+    let l = s.list()?
+    if l.len() == 1 { l[0].clone() } else { StepVal.List { items: l } }
+}
+
+fn StepScan.list(mut s: StepScan) -> Vec<StepVal> fails { Bad } {
+    s.eat(40u8)?
+    s.depth = s.depth + 1
+    if s.depth > 40 { fail step_bad() }
+    let out: Vec<StepVal> = []
+    while s.peek() != 41u8 {
+        if !out.is_empty() { s.eat(44u8)? }
+        out.push(s.value()?)
+    }
+    s.i = s.i + 1
+    s.depth = s.depth - 1
+    out
+}
+
+fn read_step_file(b: Vec<u8>) -> StepFile fails { Bad } {
+    let f = StepFile { items: Map.new(), order: [] }
+    let at = std.bytes.find(b, 0, b.len(), "DATA")
+    if at >= b.len() || std.bytes.find(b, 0, std.num.min(b.len(), 4096), "ISO-10303-21") >= std.num.min(b.len(), 4096) { fail step_bad() }
+    // Skip to the first record: DATA may carry arguments.
+    while at < b.len() && b[at] != 59u8 { at = at + 1 }
+    let s = StepScan { b: b.clone(), i: at + 1, depth: 0 }
+    loop {
+        let c = s.peek()
+        if c != 35u8 {
+            // ENDSEC, or another DATA section after it.
+            let w = s.word()
+            if w == "ENDSEC" || w == "DATA" { while s.i < s.b.len() && s.b[s.i] != 59u8 { s.i = s.i + 1 }; s.i = s.i + 1; continue }
+            if w == "END" || w.is_empty() && c == 0u8 { break }
+            fail step_bad()
+        }
+        let id = s.id()?
+        s.eat(61u8)?
+        let parts: Vec<StepPart> = []
+        if s.peek() == 40u8 {
+            s.i = s.i + 1
+            while s.peek() != 41u8 { let kind = s.word(); if kind.is_empty() { fail step_bad() }; parts.push(StepPart { kind, args: s.list()? }) }
+            s.i = s.i + 1
+        } else { let kind = s.word(); parts.push(StepPart { kind, args: s.list()? }) }
+        s.eat(59u8)?
+        f.items.insert(id, parts)
+        f.order.push(id)
+    }
+    f
+}
+
+fn StepFile.has(f: StepFile, id: u64, kind: str) -> bool {
+    if f.items.get_view(id) is .Some(l) { for p in l { if p.kind == kind { return true } } }
+    false
+}
+
+fn StepFile.kind(f: StepFile, id: u64) -> str { if f.items.get_view(id) is .Some(l) { if !l.is_empty() { return l[0].kind.clone() } }; "nothing" }
+
+fn StepFile.args(f: StepFile, id: u64, kind: str) -> Vec<StepVal> fails { Bad } {
+    if f.items.get_view(id) is .Some(l) { for p in l { if p.kind == kind { return p.args.clone() } } }
+    fail step_bad()
+}
+
+fn arg(a: Vec<StepVal>, i: u64) -> StepVal fails { Bad } { if i < a.len() { a[i].clone() } else { fail step_bad() } }
+fn arg_id(a: Vec<StepVal>, i: u64) -> u64 fails { Bad } { if i < a.len() { if a[i] is .Ref { id } { return id } }; fail step_bad() }
+fn arg_num(a: Vec<StepVal>, i: u64) -> f64 fails { Bad } { if i < a.len() { if a[i] is .Num { v } { return v } }; fail step_bad() }
+fn arg_flag(a: Vec<StepVal>, i: u64) -> bool fails { Bad } { if i < a.len() { if a[i] is .Word { s } { return s != "F" } }; fail step_bad() }
+fn arg_list(a: Vec<StepVal>, i: u64) -> Vec<StepVal> fails { Bad } { if i < a.len() { if a[i] is .List { items } { return items.clone() } }; fail step_bad() }
+fn arg_count(a: Vec<StepVal>, i: u64) -> u64 fails { Bad } { let x = arg_num(a, i)?; if x >= 0.0 && x < 1e6 { x.to_u64() } else { fail step_bad() } }
+
+fn list_nums(a: Vec<StepVal>) -> Vec<f64> fails { Bad } { let out: Vec<f64> = []; for i in 0..a.len() { out.push(arg_num(a, i)?) }; out }
+fn list_ids(a: Vec<StepVal>) -> Vec<u64> fails { Bad } { let out: Vec<u64> = []; for i in 0..a.len() { out.push(arg_id(a, i)?) }; out }
+
+fn StepFile.triple(f: StepFile, id: u64, kind: str) -> Vec3 fails { Bad } {
+    let n = list_nums(arg_list(f.args(id, kind)?, 1)?)?
+    if n.len() != 3 { fail step_bad() }
+    v3(n[0], n[1], n[2])
+}
+
+fn StepFile.point(f: StepFile, id: u64) -> Vec3 fails { Bad } { f.triple(id, "CARTESIAN_POINT")? }
+
+fn StepFile.dir(f: StepFile, id: u64) -> Vec3 fails { Bad } { let d = f.triple(id, "DIRECTION")?; if d.len() > 1e-12 { d.norm() } else { fail step_bad() } }
+
+fn StepFile.vector(f: StepFile, id: u64) -> Vec3 fails { Bad } { let a = f.args(id, "VECTOR")?; f.dir(arg_id(a, 1)?)?.scale(arg_num(a, 2)?) }
+
+// Frame of an AXIS2_PLACEMENT_3D or AXIS1_PLACEMENT.
+fn StepFile.frame(f: StepFile, id: u64) -> Affine fails { Bad } {
+    let a = f.args(id, if f.has(id, "AXIS1_PLACEMENT") { "AXIS1_PLACEMENT" } else { "AXIS2_PLACEMENT_3D" })?
+    let z = if arg(a, 2)? is .Ref { id: k } { f.dir(k)? } else { unit_axis(2) }
+    let x = if z.x.abs() < 0.9 { unit_axis(0) } else { unit_axis(1) }
+    if a.len() > 3 { if a[3] is .Ref { id: k } { let d = f.dir(k)?; if d.cross(z).len() > 1e-9 { x = d } } }
+    x = x.sub(z.scale(x.dot(z))).norm()
+    Affine { cx: x, cy: z.cross(x), cz: z, t: f.point(arg_id(a, 1)?)? }
+}
+
+// Knot vector for the spline types that leave it out.
+fn implied_knots(kind: str, deg: u64, n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..n + deg + 1 {
+        out.push(if kind.starts_with("UNIFORM") { i.to_f64() - deg.to_f64() } else if kind.starts_with("BEZIER") { (std.num.min(std.num.max(i, 1), n + deg - 1) - 1).to_f64() / deg.to_f64() } else { std.num.min(std.num.max(i, deg), n).to_f64() })
+    }
+    if kind.starts_with("BEZIER") { for i in 0..out.len() { out[i] = out[i].floor() } }
+    out
+}
+
+fn spread_knots(mults: Vec<StepVal>, knots: Vec<StepVal>) -> Vec<f64> fails { Bad } {
+    let out: Vec<f64> = []
+    if mults.len() != knots.len() { fail step_bad() }
+    for i in 0..knots.len() { for _k in 0..arg_count(mults, i)? { out.push(arg_num(knots, i)?); if out.len() > 100000 { fail step_bad() } } }
+    out
+}
+
+const SPLINE_KINDS: str = "BEZIER QUASI_UNIFORM UNIFORM"
+
+fn StepFile.spline(f: StepFile, id: u64) -> Spline fails { Bad } {
+    let simple = f.kind(id)
+    let whole = f.has(id, "B_SPLINE_CURVE")
+    // Simple records start with a name; combined ones do not.
+    let a = if whole { f.args(id, "B_SPLINE_CURVE")? } else { let q = f.args(id, simple)?; q.slice(std.num.min(1, q.len()), q.len()) }
+    let deg = arg_count(a, 0)?
+    let ids = list_ids(arg_list(a, 1)?)?
+    let w = Vec.filled<f64>(ids.len(), 1.0)
+    if f.has(id, "RATIONAL_B_SPLINE_CURVE") { w = list_nums(arg_list(f.args(id, "RATIONAL_B_SPLINE_CURVE")?, 0)?)? }
+    let knots: Vec<f64> = []
+    if f.has(id, "B_SPLINE_CURVE_WITH_KNOTS") {
+        let k = if whole { f.args(id, "B_SPLINE_CURVE_WITH_KNOTS")? } else { a.slice(std.num.min(5, a.len()), a.len()) }
+        knots = spread_knots(arg_list(k, 0)?, arg_list(k, 1)?)?
+    } else { for k in SPLINE_KINDS.split(" ") { if f.has(id, "${k}_CURVE") { knots = implied_knots(k, deg, ids.len()) } } }
+    if w.len() != ids.len() { fail step_bad() }
+    let p: Vec<Homo> = []
+    for i in 0..ids.len() { if w[i] <= 0.0 { fail step_bad() }; p.push(Homo { p: f.point(ids[i])?.scale(w[i]), w: w[i] }) }
+    let .Some(s) = Spline.new(deg, knots, p) else { fail step_bad() }
+    s
+}
+
+fn StepFile.spline_surface(f: StepFile, id: u64) -> SplinePatch fails { Bad } {
+    let simple = f.kind(id)
+    let whole = f.has(id, "B_SPLINE_SURFACE")
+    let a = if whole { f.args(id, "B_SPLINE_SURFACE")? } else { let q = f.args(id, simple)?; q.slice(std.num.min(1, q.len()), q.len()) }
+    let du = arg_count(a, 0)?
+    let dv = arg_count(a, 1)?
+    let rows = arg_list(a, 2)?
+    let nu = rows.len()
+    let nv = arg_list(rows, 0)?.len()
+    let weights: Vec<StepVal> = if f.has(id, "RATIONAL_B_SPLINE_SURFACE") { arg_list(f.args(id, "RATIONAL_B_SPLINE_SURFACE")?, 0)? } else { [] }
+    let p: Vec<Homo> = []
+    for i in 0..nu {
+        let ids = list_ids(arg_list(rows, i)?)?
+        let w = if weights.is_empty() { Vec.filled<f64>(nv, 1.0) } else { list_nums(arg_list(weights, i)?)? }
+        if ids.len() != nv || w.len() != nv { fail step_bad() }
+        for j in 0..nv { if w[j] <= 0.0 { fail step_bad() }; p.push(Homo { p: f.point(ids[j])?.scale(w[j]), w: w[j] }) }
+    }
+    let ku: Vec<f64> = []
+    let kv: Vec<f64> = []
+    if f.has(id, "B_SPLINE_SURFACE_WITH_KNOTS") {
+        let k = if whole { f.args(id, "B_SPLINE_SURFACE_WITH_KNOTS")? } else { a.slice(std.num.min(7, a.len()), a.len()) }
+        ku = spread_knots(arg_list(k, 0)?, arg_list(k, 2)?)?
+        kv = spread_knots(arg_list(k, 1)?, arg_list(k, 3)?)?
+    } else { for k in SPLINE_KINDS.split(" ") { if f.has(id, "${k}_SURFACE") { ku = implied_knots(k, du, nu); kv = implied_knots(k, dv, nv) } } }
+    let .Some(s) = SplinePatch.new(du, dv, ku, kv, nu, nv, p) else { fail step_bad() }
+    s
+}
+
+// A curve, and whether it is used backwards.
+fn StepFile.curve(f: StepFile, id: u64, depth: u64) -> (Path3, bool) fails { Bad } {
+    if depth > 8 { fail step_bad() }
+    let kind = f.kind(id)
+    if kind == "LINE" { let a = f.args(id, kind)?; let d = f.vector(arg_id(a, 2)?)?; return if d.len() > 0.0 { (Path3.Line { o: f.point(arg_id(a, 1)?)?, d }, false) } else { fail step_bad() } }
+    if kind == "CIRCLE" || kind == "ELLIPSE" || kind == "HYPERBOLA" {
+        let a = f.args(id, kind)?
+        let q = f.frame(arg_id(a, 1)?)?
+        let r = arg_num(a, 2)?
+        let s = if kind == "CIRCLE" { r } else { arg_num(a, 3)? }
+        if r <= 0.0 || s <= 0.0 { fail step_bad() }
+        return (if kind == "HYPERBOLA" { Path3.Hyper { o: q.t, x: q.cx.scale(r), y: q.cy.scale(s) } } else { Path3.Round { o: q.t, x: q.cx.scale(r), y: q.cy.scale(s) } }, false)
+    }
+    if kind == "PARABOLA" { let a = f.args(id, kind)?; let q = f.frame(arg_id(a, 1)?)?; let r = arg_num(a, 2)?; return if r > 0.0 { (Path3.Parab { o: q.t, x: q.cx.scale(r), y: q.cy.scale(2.0 * r) }, false) } else { fail step_bad() } }
+    if kind == "SURFACE_CURVE" || kind == "SEAM_CURVE" || kind == "INTERSECTION_CURVE" { return f.curve(arg_id(f.args(id, kind)?, 1)?, depth + 1)? }
+    if kind == "TRIMMED_CURVE" { let a = f.args(id, kind)?; let c = f.curve(arg_id(a, 1)?, depth + 1)?; return (c.0, c.1 != !arg_flag(a, 4)?) }
+    if kind == "POLYLINE" {
+        let p: Vec<Homo> = []
+        for q in list_ids(arg_list(f.args(id, kind)?, 1)?)? { p.push(Homo { p: f.point(q)?, w: 1.0 }) }
+        let .Some(s) = Spline.new(1, implied_knots("QUASI_UNIFORM", 1, p.len()), p) else { fail step_bad() }
+        return (Path3.Nurbs { s }, false)
+    }
+    if kind.contains("CURVE") && (f.has(id, "B_SPLINE_CURVE") || f.has(id, "B_SPLINE_CURVE_WITH_KNOTS") || kind.starts_with("BEZIER") || kind.contains("UNIFORM")) { return (Path3.Nurbs { s: f.spline(id)? }, false) }
+    fail Bad { msg: "STEP curves of type ${kind} are not supported" }
+}
+
+fn StepFile.shape(f: StepFile, id: u64, angle: f64) -> Shape3 fails { Bad } {
+    let kind = f.kind(id)
+    let a = if f.items.get_view(id) is .Some(l) { l[0].args.clone() } else { fail step_bad() }
+    let s = Shape3 { base: .Plane, o: Vec3.zero(), x: unit_axis(0), y: unit_axis(1), z: unit_axis(2) }
+    if kind == "SURFACE_OF_LINEAR_EXTRUSION" {
+        s.z = f.vector(arg_id(a, 2)?)?.norm()
+        let c = f.curve(arg_id(a, 1)?, 0)?.0
+        s.base = Base.Extruded { c: c.clone(), flat: c.shadow(s.z) }
+    } else if kind == "SURFACE_OF_REVOLUTION" {
+        let q = f.frame(arg_id(a, 2)?)?
+        s.o = q.t
+        s.x = q.cx
+        s.y = q.cy
+        s.z = q.cz
+        s.base = Base.Revolved { c: f.curve(arg_id(a, 1)?, 0)?.0 }
+    } else if f.has(id, "B_SPLINE_SURFACE") || kind.ends_with("_SURFACE") && (kind.starts_with("BEZIER") || kind.contains("UNIFORM")) || kind == "B_SPLINE_SURFACE_WITH_KNOTS" {
+        s.base = Base.Nurbs { s: f.spline_surface(id)? }
+    } else if kind == "RECTANGULAR_TRIMMED_SURFACE" || kind == "CURVE_BOUNDED_SURFACE" { return f.shape(arg_id(a, 1)?, angle)? } else {
+        let known: Vec<(str, Base)> = [("PLANE", .Plane), ("CYLINDRICAL_SURFACE", .Cylinder), ("CONICAL_SURFACE", .Cone), ("SPHERICAL_SURFACE", .Sphere), ("TOROIDAL_SURFACE", .Torus), ("DEGENERATE_TOROIDAL_SURFACE", .Torus)]
+        let hit = false
+        for k in known { if k.0 == kind { hit = true; s.base = k.1.clone() } }
+        if !hit { fail Bad { msg: "STEP surfaces of type ${kind} are not supported" } }
+        let q = f.frame(arg_id(a, 1)?)?
+        s.o = q.t
+        s.x = q.cx
+        s.y = q.cy
+        s.z = q.cz
+        if kind != "PLANE" { s.r = arg_num(a, 2)?; if s.r < 0.0 || (s.r == 0.0 && kind != "CONICAL_SURFACE") { fail step_bad() } }
+        if kind == "CONICAL_SURFACE" { s.k = (arg_num(a, 3)? * angle).tan() }
+        if kind.contains("TOROIDAL") { s.k = arg_num(a, 3)?; if s.k <= 0.0 { fail step_bad() } }
+    }
+    s.finish()
+    s
+}
+
+// Meters per length unit and radians per angle unit in a context.
+fn StepFile.units(f: StepFile, context: u64) -> Option<(f64, f64)> fails { Bad } {
+    if !f.has(context, "GLOBAL_UNIT_ASSIGNED_CONTEXT") { return .None }
+    let length: f64 = 0.0
+    let angle: f64 = 1.0
+    for u in list_ids(arg_list(f.args(context, "GLOBAL_UNIT_ASSIGNED_CONTEXT")?, 0)?)? {
+        if f.has(u, "LENGTH_UNIT") { length = f.unit(u, 0)? }
+        if f.has(u, "PLANE_ANGLE_UNIT") { angle = f.unit(u, 0)? }
+    }
+    if length > 0.0 { .Some((length, angle)) } else { .None }
+}
+
+fn StepFile.unit(f: StepFile, id: u64, depth: u64) -> f64 fails { Bad } {
+    if depth > 4 { fail step_bad() }
+    if f.has(id, "SI_UNIT") {
+        let a = f.args(id, "SI_UNIT")?
+        // A combined record leaves out the dimensions.
+        let w = if arg(a, if a.len() > 2 { 1 } else { 0 })? is .Word { s } { s.clone() } else { "" }
+        for p in [("MILLI", 1e-3f64), ("CENTI", 1e-2), ("DECI", 0.1), ("MICRO", 1e-6), ("NANO", 1e-9), ("KILO", 1e3)] { if p.0 == w { return p.1 } }
+        return if w.is_empty() { 1.0 } else { fail step_bad() }
+    }
+    if f.has(id, "CONVERSION_BASED_UNIT") {
+        let q = arg_id(f.args(id, "CONVERSION_BASED_UNIT")?, 1)?
+        for k in ["LENGTH_MEASURE_WITH_UNIT", "PLANE_ANGLE_MEASURE_WITH_UNIT", "MEASURE_WITH_UNIT"] {
+            if f.has(q, k) { let a = f.args(q, k)?; return arg_num(a, 0)? * f.unit(arg_id(a, 1)?, depth + 1)? }
+        }
+    }
+    1.0
+}
+
+// ---- Shells ----
+
+struct Brep {
+    f: StepFile
+    segs: u64
+    angle: f64
+    m: Mesh
+    vert: Map<u64, u64>
+    edges: Map<u64, Vec<u64>>
+    // Edge records per pair of vertices.
+    pairs: Map<(u64, u64), u64>
+    // Vertex pairs already joined by an edge of the mesh.
+    taken: Set<(u64, u64)>
+    // Bounds the file wrote the wrong way round.
+    wrong: Set<u64>
+    mat: u64
+}
+
+fn Brep.step(b: Brep) -> f64 { std.f64.TAU / b.segs.to_f64() }
+
+fn Brep.vertex(mut b: Brep, id: u64) -> u64 fails { Bad } {
+    if b.vert.lookup(id) is .Some(i) { return i }
+    let p = b.f.point(if b.f.has(id, "VERTEX_POINT") { arg_id(b.f.args(id, "VERTEX_POINT")?, 1)? } else { id })?
+    let i = b.m.vertex(p)
+    b.vert.insert(id, i)
+    i
+}
+
+fn bend(a: Vec3, b: Vec3) -> f64 { std.f64.atan2(a.cross(b).len(), a.dot(b)) }
+
+// Points strictly between two parameters, until the curve turns little.
+fn subdivide_curve(c: Path3, t0: f64, p0: Vec3, t1: f64, p1: Vec3, step: f64, least: f64, depth: u64, mut out: Vec<Vec3>) {
+    let q: Vec<Vec3> = [p0]
+    for i in 1..4 { q.push(c.at(t0 + (t1 - t0) * i.to_f64() / 4.0)) }
+    q.push(p1)
+    let worst: f64 = 0.0
+    for i in 1..4 { worst = std.f64.max(worst, bend(q[i].sub(q[i - 1]), q[i + 1].sub(q[i]))) }
+    if depth >= 14 || p0.dist(p1) + p0.dist(q[2]) < least || worst <= 0.3 * step { return }
+    let tm = (t0 + t1) / 2.0
+    subdivide_curve(c, t0, p0, tm, q[2], step, least, depth + 1, mut out)
+    out.push(q[2])
+    subdivide_curve(c, tm, q[2], t1, p1, step, least, depth + 1, mut out)
+}
+
+// Mesh vertices along an EDGE_CURVE, from its first vertex to its last.
+fn Brep.edge(mut b: Brep, id: u64) -> Vec<u64> fails { Bad } {
+    if b.edges.lookup(id) is .Some(l) { return l }
+    let a = b.f.args(id, "EDGE_CURVE")?
+    let ia = arg_id(a, 1)?
+    let ib = arg_id(a, 2)?
+    let i = b.vertex(ia)?
+    let j = b.vertex(ib)?
+    let p = b.m.positions[i]
+    let q = b.m.positions[j]
+    let (c, back) = b.f.curve(arg_id(a, 3)?, 0)?
+    let forward = arg_flag(a, 4)? != back
+    let mid: Vec<Vec3> = []
+    let step = b.step()
+    let straight = c is .Line { .. }
+    if !straight {
+        let t0 = c.param(p)
+        let t1 = c.param(q)
+        let period = c.period()
+        if i == j || (period > 0.0 && p.dist(q) == 0.0) {
+            if period == 0.0 { fail step_bad() }
+            t1 = if forward { t0 + period } else { t0 - period }
+        } else if period > 0.0 {
+            if forward { while t1 <= t0 { t1 = t1 + period } } else { while t1 >= t0 { t1 = t1 - period } }
+        }
+        if c is .Round { .. } {
+            let n = std.num.max(((t1 - t0).abs() / step - 1e-6).ceil().to_u64(), if i == j { 4 } else { 1 })
+            for k in 1..n { mid.push(c.at(t0 + (t1 - t0) * k.to_f64() / n.to_f64())) }
+        } else {
+            // Splines are cut at their knots first.
+            let cuts: Vec<f64> = [t0]
+            if c is .Nurbs { s } {
+                let inner: Vec<f64> = []
+                for turn in -1i64..2 { for m in s.knots { let x = m + turn.to_f64() * (s.hi - s.lo); if (turn == 0 || s.closed) && m > s.lo && m <= s.hi && (x - t0) * (x - t1) < 0.0 && std.f64.min((x - t0).abs(), (x - t1).abs()) > 1e-6 * (t1 - t0).abs() { inner.push(x) } } }
+                inner.sort_by({ (x: f64, y: f64) -> std.Ordering => if forward { order_f64(x, y) } else { order_f64(y, x) } })
+                for x in inner { if (x - cuts[cuts.len() - 1]).abs() > 1e-9 * (s.hi - s.lo) { cuts.push(x) } }
+            }
+            cuts.push(t1)
+            let size = p.dist(q)
+            for t in cuts { size = std.f64.max(size, c.at(t).dist(p)) }
+            let last = p
+            let all: Vec<Vec3> = []
+            for k in 1..cuts.len() {
+                let e = if k + 1 == cuts.len() { q } else { c.at(cuts[k]) }
+                subdivide_curve(c, cuts[k - 1], last, cuts[k], e, step, 1e-4 * size, 0, mut all)
+                if k + 1 < cuts.len() { all.push(e) }
+                last = e
+            }
+            // Drop knots on nearly straight runs.
+            for k in 0..all.len() {
+                let from = if mid.is_empty() { p } else { mid[mid.len() - 1] }
+                let to = if k + 1 < all.len() { all[k + 1] } else { q }
+                if all[k].dist(from) > 1e-9 * size && (bend(all[k].sub(from), to.sub(all[k])) > 0.02 * step || i == j) { mid.push(all[k]) }
+            }
+        }
+        // Curves between the same two vertices must stay apart.
+        if mid.is_empty() && b.pairs.lookup(edge_key(ia, ib)).unwrap_or(0) > 1 { mid.push(c.at((t0 + t1) / 2.0)) }
+        if i == j && mid.len() < 2 { mid = [c.at(t0 + (t1 - t0) / 3.0), c.at(t0 + (t1 - t0) * 2.0 / 3.0)] }
+    }
+    let out: Vec<u64> = [i]
+    for m in mid { out.push(b.m.vertex(m)) }
+    out.push(j)
+    for k in 1..out.len() { let _ = b.taken.insert(edge_key(out[k - 1], out[k])) }
+    b.edges.insert(id, out.clone())
+    out
+}
+
+// Edges of a face bound, or the points of a polygon.
+enum Bound3 { Edges { l: Vec<(u64, bool)> }, Points { l: Vec<u64> }, Tip }
+
+fn Brep.bounds(mut b: Brep, face: u64, flip: bool) -> Vec<Bound3> fails { Bad } {
+    let out: Vec<Bound3> = []
+    let args = b.f.args(face, b.f.kind(face))?
+    for id in list_ids(arg_list(args, 1)?)? {
+        let a = b.f.args(id, b.f.kind(id))?
+        let l = arg_id(a, 1)?
+        let ahead = (arg_flag(a, 2)? != flip) != b.wrong.contains(id)
+        if b.f.has(l, "VERTEX_LOOP") { out.push(Bound3.Tip); continue }
+        if b.f.has(l, "POLY_LOOP") {
+            let ids: Vec<u64> = []
+            for p in list_ids(arg_list(b.f.args(l, "POLY_LOOP")?, 1)?)? { ids.push(b.vertex(p)?) }
+            if !ahead { let r: Vec<u64> = []; for i in 0..ids.len() { r.push(ids[ids.len() - 1 - i]) }; ids = r }
+            out.push(Bound3.Points { l: ids })
+            continue
+        }
+        let e: Vec<(u64, bool)> = []
+        for o in list_ids(arg_list(b.f.args(l, "EDGE_LOOP")?, 1)?)? { let q = b.f.args(o, "ORIENTED_EDGE")?; e.push((arg_id(q, 3)?, arg_flag(q, 4)? == ahead)) }
+        if !ahead { let r: Vec<(u64, bool)> = []; for i in 0..e.len() { r.push(e[e.len() - 1 - i]) }; e = r }
+        out.push(Bound3.Edges { l: e })
+    }
+    out
+}
+
+fn rolled(l: Vec<(u64, bool)>, at: u64) -> Vec<(u64, bool)> {
+    let out: Vec<(u64, bool)> = []
+    for i in 1..l.len() { out.push(l[(at + i) % l.len()]) }
+    out
+}
+
+// Seams, used once in each direction by the same face, are only a trace of
+// its parameters. Removing them splits a loop or joins two.
+fn drop_seams(input: Vec<Vec<(u64, bool)>>) -> Vec<Vec<(u64, bool)>> {
+    let l = input.clone()
+    loop {
+        let seen: Map<u64, (u64, u64)> = Map.new()
+        let hit: Option<((u64, u64), (u64, u64))> = .None
+        for i in 0..l.len() {
+            for k in 0..l[i].len() {
+                let e = l[i][k]
+                if seen.lookup(e.0) is .Some(o) { if l[o.0][o.1].1 != e.1 { hit = .Some((o, (i, k))); break } }
+                seen.insert(e.0, (i, k))
+            }
+            if hit.is_some() { break }
+        }
+        let .Some(h) = hit else { return l }
+        let ((i, a), (j, c)) = h
+        let rest: Vec<Vec<(u64, bool)>> = []
+        for k in 0..l.len() { if k != i && k != j { rest.push(l[k].clone()) } }
+        if i == j {
+            rest.push(l[i].slice(a + 1, c))
+            let tail = l[i].slice(c + 1, l[i].len())
+            for e in l[i].slice(0, a) { tail.push(e) }
+            rest.push(tail)
+        } else {
+            let both = rolled(l[i], a)
+            for e in rolled(l[j], c) { both.push(e) }
+            rest.push(both)
+        }
+        l = []
+        for r in rest { if !r.is_empty() { l.push(r.clone()) } }
+    }
+}
+
+// Contour in the parameters of a surface: how often it goes around, and the
+// mesh vertex of each point.
+struct Contour { q: Vec<Vec2>, id: Vec<u64>, wu: i64, wv: i64 }
+
+fn near_period(x: f64, to: f64, period: f64) -> f64 { if period > 0.0 { x + period * ((to - x) / period).round() } else { x } }
+
+fn Shape3.contour(s: Shape3, p: Vec<Vec3>, ids: Vec<u64>, step: f64, tol: f64) -> Contour {
+    let n = ids.len()
+    let tips: Vec<Option<f64>> = []
+    for i in ids {
+        let hit: Option<f64> = .None
+        for w in [s.south, s.north] { if w is .Some(v) { if s.at(v2(0.0, v)).dist(p[i]) <= tol { hit = .Some(v) } } }
+        tips.push(hit)
+    }
+    let start: u64 = 0
+    while start < n && tips[start].is_some() { start = start + 1 }
+    let c = Contour { q: [], id: [], wu: 0, wv: 0 }
+    if start == n { return c }
+    let last = s.param(p[ids[start]], .None)
+    c.q.push(last)
+    c.id.push(ids[start])
+    let tip: Option<(f64, u64)> = .None
+    for k in 1..=n {
+        let i = (start + k) % n
+        if tips[i] is .Some(v) { tip = .Some((v, ids[i])); continue }
+        let q = s.param(p[ids[i]], .Some(last))
+        if tip is .Some(t) {
+            // Through a pole: go around it with the face on the left.
+            let up = (last.y + q.y) / 2.0 < t.0
+            let d = q.x - last.x
+            if s.pu > 0.0 {
+                d = d - s.pu * (d / s.pu).floor()
+                if up { d = d - s.pu }
+                if !up && d == 0.0 { d = s.pu }
+            }
+            // As many copies of the pole as facets around it.
+            let share = if s.pu > 0.0 { std.f64.TAU / s.pu } else { std.f64.HALF_PI / std.f64.max(d.abs(), 1e-300) }
+            let m = std.num.max((d.abs() * share / step - 1e-3).ceil().to_u64(), 1)
+            for j in 0..=m { c.q.push(v2(last.x + d * j.to_f64() / m.to_f64(), t.0)); c.id.push(t.1) }
+            q.x = last.x + d
+            tip = .None
+        } else { q = v2(near_period(q.x, last.x, s.pu), near_period(q.y, last.y, s.pv)) }
+        if k < n { c.q.push(q); c.id.push(ids[i]) }
+        last = q
+    }
+    if s.pu > 0.0 { c.wu = ((last.x - c.q[0].x) / s.pu).round().to_i64() }
+    if s.pv > 0.0 { c.wv = ((last.y - c.q[0].y) / s.pv).round().to_i64() }
+    c
+}
+
+// Put the poles of a sphere far from the border of the face.
+fn Shape3.aim(mut s: Shape3, p: Vec<Vec3>, loops: Vec<Vec<u64>>) {
+    let dirs: Vec<Vec3> = [s.z, s.x, s.y]
+    for i in 0..3 { for k in 0..3 { let a = [s.x, s.y, s.z][i]; let b = [s.x, s.y, s.z][(i + 1) % 3]; dirs.push(a.rotate(b.cross(a), 0.5 + 0.7 * k.to_f64()).rotate(b, 0.4)) } }
+    let best: f64 = -1.0
+    let pick = s.z
+    for d in dirs {
+        let near: f64 = 2.0
+        for l in loops { for i in l { let e = p[i].sub(s.o).norm(); near = std.f64.min(near, 1.0 - e.dot(d).abs()) } }
+        // Prefer the axis of the file.
+        if near > best * 1.5 + 0.02 { best = near; pick = d }
+    }
+    if pick.dist(s.z) > 0.0 { s.z = pick; s.x = pick.perp(); s.y = pick.cross(s.x) }
+}
+
+fn turned_contour(c: Contour) -> Contour {
+    let o = Contour { q: [], id: [], wu: -c.wu, wv: -c.wv }
+    for i in 0..c.q.len() { o.q.push(c.q[c.q.len() - 1 - i]); o.id.push(c.id[c.id.len() - 1 - i]) }
+    o
+}
+
+fn moved(c: Contour, d: Vec2) -> Contour {
+    let o = c.clone()
+    for i in 0..o.q.len() { o.q[i] = c.q[i].add(d) }
+    o
+}
+
+// Points along a straight line of the parameters, both ends included.
+fn Brep.cut_path(mut b: Brep, s: Shape3, from: Vec2, a: u64, to: Vec2, c: u64) -> Contour {
+    let turn: f64 = 0.0
+    let last = s.normal(from.add(to.sub(from).scale(1e-6)))
+    for i in 1..=16 { let n = s.normal(from.add(to.sub(from).scale(i.to_f64() / 16.0))); turn = turn + bend(last, n); last = n }
+    let n = std.num.max((turn / b.step() - 1e-3).ceil().to_u64(), 1)
+    if n == 1 && b.taken.contains(edge_key(a, c)) { n = 2 }
+    let o = Contour { q: [from], id: [a], wu: 0, wv: 0 }
+    for i in 1..n { let q = from.add(to.sub(from).scale(i.to_f64() / n.to_f64())); o.q.push(q); o.id.push(b.m.vertex(s.at(q))) }
+    o.q.push(to)
+    o.id.push(c)
+    for i in 1..o.id.len() { let _ = b.taken.insert(edge_key(o.id[i - 1], o.id[i])) }
+    o
+}
+
+// Append the points of `o`; where the two meet, the shared point counts once.
+fn Contour.extend(mut c: Contour, o: Contour) {
+    for i in 0..o.q.len() {
+        let n = c.q.len()
+        if i == 0 && n > 0 && c.id[n - 1] == o.id[0] && c.q[n - 1].sub(o.q[0]).len() <= 1e-6 * (1.0 + o.q[0].len()) { continue }
+        c.q.push(o.q[i])
+        c.id.push(o.id[i])
+    }
+}
+
+// One full turn of a contour from point `at`, its end included.
+fn Contour.lap(c: Contour, at: u64, period: f64) -> Contour {
+    let o = Contour { q: [], id: [], wu: 0, wv: 0 }
+    let n = c.q.len()
+    for i in 0..=n { let k = (at + i) % n; o.q.push(v2(c.q[k].x + (if at + i >= n { period * c.wu.to_f64() } else { 0.0 }), c.q[k].y)); o.id.push(c.id[k]) }
+    o
+}
+
+// Row of copies of one pole.
+fn pole_row(from: f64, to: f64, v: f64, id: u64, step: f64) -> Contour {
+    let o = Contour { q: [], id: [], wu: 0, wv: 0 }
+    let n = std.num.max(((to - from).abs() / step - 1e-6).ceil().to_u64(), 1)
+    for i in 0..=n { o.q.push(v2(from + (to - from) * i.to_f64() / n.to_f64(), v)); o.id.push(id) }
+    o
+}
+
+fn touches(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool { orient2(a, b, c) * orient2(a, b, d) <= 0.0 && orient2(c, d, a) * orient2(c, d, b) <= 0.0 }
+
+// Whether a cut meets or touches a contour, at any period.
+fn cut_hits(from: Vec2, to: Vec2, list: Vec<Contour>, pu: f64, pv: f64) -> bool {
+    for c in list {
+        for i in 0..c.q.len() {
+            let e = c.q[i]
+            let g = if i + 1 < c.q.len() { c.q[i + 1] } else { v2(c.q[0].x + pu * c.wu.to_f64(), c.q[0].y + pv * c.wv.to_f64()) }
+            for a in -2i64..3 {
+                for d in -2i64..3 {
+                    if (d != 0 && pv == 0.0) || (a != 0 && pu == 0.0) { continue }
+                    let t = v2(a.to_f64() * pu, d.to_f64() * pv)
+                    if touches(from, to, e.add(t), g.add(t)) { return true }
+                }
+            }
+        }
+    }
+    false
+}
+
+// Middle of a cut clear of all contours: on the straight line, or beside it
+// by up to a quarter of `aside`. With `attached` the ends lie on contours.
+fn clear_way(from0: Vec2, to0: Vec2, aside: Vec2, list: Vec<Contour>, pu: f64, pv: f64, attached: bool) -> Option<Vec2> {
+    let mid = from0.add(to0).scale(0.5)
+    let slack = if attached { 1e-7 } else { 0.0 }
+    let from = from0.add(to0.sub(from0).scale(slack))
+    let to = to0.add(from0.sub(to0).scale(slack))
+    if !cut_hits(from, to, list, pu, pv) { return .Some(mid) }
+    for i in 1..=6 {
+        for side in [1.0f64, -1.0] {
+            let m = mid.add(aside.scale(side * i.to_f64() / 25.0))
+            if !cut_hits(from, m, list, pu, pv) && !cut_hits(m, to, list, pu, pv) { return .Some(m) }
+        }
+    }
+    .None
+}
+
+fn Brep.bent_path(mut b: Brep, s: Shape3, from: Vec2, a: u64, mid: Vec2, to: Vec2, c: u64) -> Contour {
+    if mid.sub(from.add(to).scale(0.5)).len() == 0.0 { return b.cut_path(s, from, a, to, c) }
+    let id = b.m.vertex(s.at(mid))
+    let out = b.cut_path(s, from, a, mid, id)
+    out.extend(b.cut_path(s, mid, id, to, c))
+    out
+}
+
+fn crowded(face: u64) -> Bad { Bad { msg: "STEP face #${face} has a border that cannot be followed" } }
+
+// Join the contours that go around a surface, or cover all of it, into one
+// closed outline.
+fn Brep.outline(mut b: Brep, face: u64, s: Shape3, around: Vec<Contour>, holes: Vec<Contour>) -> Contour fails { Bad } {
+    let step = b.step()
+    let pu = s.pu
+    if around.is_empty() {
+        // The whole surface, minus holes.
+        let c: f64 = 0.0
+        let d: f64 = 0.0
+        let tries: u64 = 0
+        let lo = s.south
+        let hi = s.north
+        let free = pu > 0.0 && s.pv > 0.0
+        if !free && (lo.is_none() || hi.is_none() || pu == 0.0) { fail crowded(face) }
+        let up = v2(0.0, 0.0)
+        let across = v2(0.0, 0.0)
+        loop {
+            if clear_way(v2(c, lo.unwrap_or(d)), v2(c, hi.unwrap_or(d + s.pv)), v2(pu, 0.0), holes, pu, s.pv, false) is .Some(m) {
+                up = m
+                if !free { break }
+                if clear_way(v2(c, d), v2(c + pu, d), v2(0.0, s.pv), holes, pu, s.pv, false) is .Some(n) { across = n; break }
+            }
+            tries = tries + 1
+            if tries > 200 { fail crowded(face) }
+            c = wrap(c + pu * 0.381966, 0.0, pu)
+            if tries % 14 == 0 { d = wrap(d + s.pv * 0.381966, 0.0, s.pv) }
+        }
+        let out = Contour { q: [], id: [], wu: 0, wv: 0 }
+        if free {
+            let id = b.m.vertex(s.at(v2(c, d)))
+            let side = b.bent_path(s, v2(c, d), id, up, v2(c, d + s.pv), id)
+            let base = b.bent_path(s, v2(c, d), id, across, v2(c + pu, d), id)
+            out.extend(base)
+            out.extend(moved(side, v2(pu, 0.0)))
+            out.extend(turned_contour(moved(base, v2(0.0, s.pv))))
+            out.extend(turned_contour(side))
+        } else {
+            let a = lo.unwrap_or(0.0)
+            let z = hi.unwrap_or(0.0)
+            let ia = b.m.vertex(s.at(v2(c, a)))
+            let iz = b.m.vertex(s.at(v2(c, z)))
+            let side = b.bent_path(s, v2(c, a), ia, up, v2(c, z), iz)
+            out.extend(pole_row(c, c + pu, a, ia, step))
+            out.extend(moved(side, v2(pu, 0.0)))
+            out.extend(pole_row(c + pu, c, z, iz, step))
+            out.extend(turned_contour(side))
+        }
+        // The last point repeats the first.
+        out.q.truncate(out.q.len() - 1)
+        out.id.truncate(out.id.len() - 1)
+        return out
+    }
+    let low: Option<Contour> = .None
+    let high: Option<Contour> = .None
+    for c in around {
+        if c.wv != 0 || c.wu.abs() != 1 { fail crowded(face) }
+        if c.wu > 0 { if low.is_some() { fail crowded(face) }; low = .Some(c.clone()) } else { if high.is_some() { fail crowded(face) }; high = .Some(c.clone()) }
+    }
+    let walls = holes.clone()
+    for c in around { walls.push(c.clone()) }
+    let out = Contour { q: [], id: [], wu: 0, wv: 0 }
+    if low is .Some(a) {
+        if high is .Some(z) {
+            // On a ring the upper border may need another turn of the tube.
+            let top = z.clone()
+            if s.pv > 0.0 { while top.q[0].y <= a.q[0].y { top = moved(top, v2(0.0, s.pv)) }; while top.q[0].y > a.q[0].y + s.pv { top = moved(top, v2(0.0, -s.pv)) } }
+            let options: Vec<(f64, (u64, u64))> = []
+            let every = std.num.max(a.q.len() / 24, 1)
+            for i in 0..a.q.len() {
+                if i % every != 0 { continue }
+                let best: u64 = 0
+                let gap: f64 = 1e300
+                for j in 0..top.q.len() { let g = (top.q[j].x - near_period(a.q[i].x, top.q[j].x, pu)).abs(); if g < gap { gap = g; best = j } }
+                options.push((gap, (i, best)))
+            }
+            options.sort_by({ (x: (f64, (u64, u64)), y: (f64, (u64, u64))) -> std.Ordering => order_f64(x.0, y.0) })
+            for o in options {
+                let (i, j) = o.1
+                let up = moved(top, v2(near_period(top.q[j].x, a.q[i].x, pu) - top.q[j].x, 0.0))
+                let .Some(m) = clear_way(a.q[i], up.q[j], v2(pu, 0.0), walls, pu, s.pv, true) else { continue }
+                let side = b.bent_path(s, a.q[i], a.id[i], m, up.q[j], up.id[j])
+                out.extend(a.lap(i, pu))
+                out.extend(moved(side, v2(pu, 0.0)))
+                out.extend(moved(up, v2(pu, 0.0)).lap(j, pu))
+                out.extend(turned_contour(side))
+                out.q.truncate(out.q.len() - 1)
+                out.id.truncate(out.id.len() - 1)
+                return out
+            }
+            fail crowded(face)
+        }
+    }
+    // One border: the face closes at a pole.
+    let up = low.is_some()
+    let c = if low is .Some(a) { a.clone() } else if high is .Some(z) { z.clone() } else { fail crowded(face) }
+    let .Some(v) = (if up { s.north } else { s.south }) else { fail crowded(face) }
+    let id = b.m.vertex(s.at(v2(0.0, v)))
+    for i in 0..c.q.len() {
+        let .Some(m) = clear_way(c.q[i], v2(c.q[i].x, v), v2(pu, 0.0), walls, pu, 0.0, true) else { continue }
+        let side = b.bent_path(s, c.q[i], c.id[i], m, v2(c.q[i].x, v), id)
+        let end = pu * c.wu.to_f64()
+        out.extend(c.lap(i, pu))
+        out.extend(moved(side, v2(end, 0.0)))
+        out.extend(pole_row(c.q[i].x + end, c.q[i].x, v, id, step))
+        out.extend(turned_contour(side))
+        out.q.truncate(out.q.len() - 1)
+        out.id.truncate(out.id.len() - 1)
+        return out
+    }
+    fail crowded(face)
+}
+
+fn contour_area(c: Contour) -> f64 { loop_area(c.q) }
+
+fn Brep.face(mut b: Brep, face: u64, reverse: bool) fails { Bad } {
+    let args = b.f.args(face, b.f.kind(face))?
+    let same = arg_flag(args, 3)?
+    let s = b.f.shape(arg_id(args, 2)?, b.angle)?
+    let loops: Vec<Vec<u64>> = []
+    let edges: Vec<Vec<(u64, bool)>> = []
+    for q in b.bounds(face, !same)? {
+        match q {
+            .Points { l } => { loops.push(l.clone()) }
+            .Edges { l } => { edges.push(l.clone()) }
+            .Tip => {}
+        }
+    }
+    for l in drop_seams(edges) {
+        let ids: Vec<u64> = []
+        for e in l { let q = b.edge(e.0)?; for i in 0..q.len() - 1 { ids.push(if e.1 { q[i] } else { q[q.len() - 1 - i] }) } }
+        loops.push(ids)
+    }
+    if s.base is .Sphere { s.aim(b.m.positions, loops) }
+    let size: f64 = 0.0
+    for l in loops { for i in l { size = std.f64.max(size, b.m.positions[i].dist(b.m.positions[loops[0][0]])) } }
+    let step = b.step()
+    let all: Vec<Contour> = []
+    for _try in 0..2 {
+        all = []
+        let sideways = false
+        for l in loops { if l.len() < 2 { continue }; let c = s.contour(b.m.positions, l, step, 1e-7 * size); if c.q.is_empty() { continue }; if c.wv != 0 && c.wu == 0 { sideways = true }; all.push(c) }
+        if !sideways { break }
+        s.turn()
+    }
+    let around: Vec<Contour> = []
+    let plain: Vec<Contour> = []
+    let total: f64 = 0.0
+    for c in all { if c.wu != 0 || c.wv != 0 { around.push(c.clone()) } else { total = total + contour_area(c); plain.push(c.clone()) } }
+    let whole = around.is_empty() && (plain.is_empty() || total < 0.0) && ((s.pu > 0.0 && s.pv > 0.0) || (s.pu > 0.0 && s.south.is_some() && s.north.is_some() && !(s.base is .Cone)))
+    if plain.is_empty() && around.is_empty() && !whole { return }
+    let turned = false
+    let wound = whole || !around.is_empty()
+    let zone: Vec<Contour> = []
+    if wound { zone.push(b.outline(face, s, around, plain)?) } else {
+        // Loops of a file may run the wrong way round on open surfaces.
+        let big: u64 = 0
+        for i in 0..plain.len() { if contour_area(plain[i]).abs() > contour_area(plain[big]).abs() { big = i } }
+        if contour_area(plain[big]) < 0.0 { turned = true; for i in 0..plain.len() { plain[i] = turned_contour(plain[i]) } }
+        zone.push(plain[big].clone())
+        let rest: Vec<Contour> = []
+        for i in 0..plain.len() { if i != big { rest.push(plain[i].clone()) } }
+        plain = rest
+    }
+    let outer = zone[0].q.clone()
+    for c in plain {
+        if c.q.len() < 3 { continue }
+        let best = c.clone()
+        for i in -3i64..4 { for j in -3i64..4 { if (i == 0 || s.pu > 0.0) && (j == 0 || s.pv > 0.0) { let m = moved(c, v2(i.to_f64() * s.pu, j.to_f64() * s.pv)); if point_in_loop(m.q[0], outer) { best = m } } } }
+        zone.push(best)
+    }
+    let t = b.tessellate(face, s, zone, size)?
+    // Exact surface, for later STEP export and bevels.
+    let tag: u64 = 0
+    let kind: Option<SurfKind> = match s.base { .Cylinder => .Some(.Cylinder), .Cone => .Some(.Cone), .Sphere => .Some(.Sphere), .Torus => .Some(.Torus), _ => .None }
+    if kind is .Some(k) {
+        if b.segs >= 16 && !s.turned && (k != .Torus || s.r > s.k) {
+            let q = Surf { kind: k, o: s.o, x: s.x, y: s.y, z: s.z, r: s.r, k: s.k }
+            if wound { q.su = step; q.cu = if k == .Sphere { b.segs / 3 } else { b.segs / 2 } }
+            tag = b.m.add_surf(q)
+        }
+    }
+    let flip = (!same) != turned
+    if reverse { flip = !flip }
+    for q in t.tris {
+        let (x, y, z) = (t.ids[q[0]], t.ids[q[1]], t.ids[q[2]])
+        if x == y || y == z || z == x { continue }
+        let o = Tri { a: x, b: y, c: z, mat: b.mat, surf: tag }
+        b.m.tris.push(if flip { o.turned() } else { o })
+    }
+}
+
+fn Fine.at_pole(t: Fine, e: (u64, u64)) -> bool {
+    let .Some(o) = t.patch.find(e.0, e.1) else { return false }
+    let k = t.patch.ids[o.1]
+    k == t.patch.ids[e.0] || k == t.patch.ids[e.1]
+}
+
+// Delaunay flips from a work list, so that long bands converge too.
+fn Fine.settle(mut t: Fine) {
+    let list: Vec<(u64, u64)> = []
+    for q in t.patch.tris { for e in [(q[0], q[1]), (q[1], q[2]), (q[2], q[0])] { if e.0 < e.1 { list.push(e) } } }
+    let left = 1000 + 400 * t.patch.tris.len()
+    while left > 0 {
+        let e = list.pop() catch { NotFound {} => return }
+        left = left - 1
+        let .Some(x) = t.patch.find(e.0, e.1) else { continue }
+        let .Some(y) = t.patch.find(e.1, e.0) else { continue }
+        let (a, b, c, d) = (t.patch.q[e.0], t.patch.q[e.1], t.patch.q[x.1], t.patch.q[y.1])
+        // The angles facing the edge must not add up to more than a half turn.
+        let (p, q, r, s) = (a.sub(c), b.sub(c), b.sub(d), a.sub(d))
+        let sum = (p.cross(q) * r.dot(s) + p.dot(q) * r.cross(s)) / std.f64.max(p.len() * q.len() * r.len() * s.len(), 1e-300)
+        if sum >= -1e-9 || t.patch.flip_edge(e.0, e.1).is_none() { continue }
+        for n in [(e.0, x.1), (x.1, e.1), (e.1, y.1), (y.1, e.0)] { list.push(n) }
+    }
+}
+
+struct Fine { patch: Patch, uv: Vec<Vec2>, n: Vec<Vec3>, scale: Vec2 }
+
+fn Fine.add(mut t: Fine, s: Shape3, q: Vec2, id: u64) -> u64 {
+    t.uv.push(q)
+    t.n.push(s.normal(q))
+    t.patch.ids.push(id)
+    t.patch.q.push(v2(q.x * t.scale.x, q.y * t.scale.y))
+    t.uv.len() - 1
+}
+
+// Triangles inside the first contour and outside the others, fine enough to
+// follow the surface.
+fn Brep.tessellate(mut b: Brep, face: u64, s: Shape3, zone: Vec<Contour>, size: f64) -> Patch fails { Bad } {
+    let step = b.step()
+    let lo = zone[0].q[0]
+    let hi = lo
+    for q in zone[0].q { lo = v2(std.f64.min(lo.x, q.x), std.f64.min(lo.y, q.y)); hi = v2(std.f64.max(hi.x, q.x), std.f64.max(hi.y, q.y)) }
+    let wide = hi.sub(lo)
+    // Scale the parameters to lengths, so that triangles come out well shaped.
+    let scale = v2(1.0, 1.0)
+    let flat = s.base is .Plane
+    if !flat {
+        let du: f64 = 0.0
+        let dv: f64 = 0.0
+        for i in 0..5 { for j in 0..5 {
+            let q = v2(lo.x + wide.x * (i.to_f64() + 0.5) / 5.0, lo.y + wide.y * (j.to_f64() + 0.5) / 5.0)
+            du = du + s.at(v2(q.x + wide.x * 0.05, q.y)).dist(s.at(q))
+            dv = dv + s.at(v2(q.x, q.y + wide.y * 0.05)).dist(s.at(q))
+        } }
+        scale = v2(1.0, std.f64.max(dv / std.f64.max(wide.y, 1e-300), 1e-300) / std.f64.max(du / std.f64.max(wide.x, 1e-300), 1e-300))
+        // Straight one way: long triangles along it are best.
+        if (s.base is .Cylinder || s.base is .Cone || s.base is .Extruded { .. }) && !s.turned { scale.y = std.f64.min(scale.y, 2.0 * std.f64.min(step, wide.x) / std.f64.max(wide.y, 1e-300)) }
+    }
+    let t = Fine { patch: Patch { ids: [], q: [], tris: [], fixed: Set.new(), at: Map.new() }, uv: [], n: [], scale }
+    let loops: Vec<Vec<Vec2>> = []
+    for c in zone { let from = t.uv.len(); for i in 0..c.q.len() { let _ = t.add(s, c.q[i], c.id[i]) }; loops.push(t.patch.q.slice(from, t.uv.len())) }
+    for q in triangulate(loops) { t.patch.put(t.patch.tris.len(), q[0], q[1], q[2]) }
+    t.settle()
+    // A regular grid on doubly curved surfaces of known shape.
+    if s.base is .Sphere || s.base is .Torus {
+        let edge = t.patch.q.clone()
+        let nu = (wide.x / step).floor().to_u64() + 1
+        let nv = (wide.y / step).floor().to_u64() + 1
+        let at: u64 = 0
+        if nu * nv <= 100000 {
+            for j in 0..=nv {
+                let v = ((lo.y / step).ceil() + j.to_f64()) * step
+                // Fewer points on the short circles near a pole.
+                let skip: u64 = if s.base is .Sphere { std.num.clamp((1.0 / std.f64.max(v.cos().abs(), 0.05)).floor().to_u64(), 1, 8) } else { 1 }
+                for i in 0..=nu {
+                    let k = (lo.x / step).ceil().to_i64() + i.to_i64()
+                    if k % skip.to_i64() != 0 { continue }
+                    let q = v2(k.to_f64() * step, v)
+                    if q.x >= hi.x || v >= hi.y { continue }
+                    let x = v2(q.x * scale.x, q.y * scale.y)
+                    let near = false
+                    for e in edge { let d = e.sub(x); if d.x.abs() < 0.5 * step * scale.x && d.y.abs() < 0.5 * step * scale.y { near = true; break } }
+                    if near || !point_in_loop(x, loops[0]) { continue }
+                    for h in 1..loops.len() { if point_in_loop(x, loops[h]) { near = true; break } }
+                    if near { continue }
+                    let id = b.m.vertex(s.at(q))
+                    at = t.patch.insert_near(t.add(s, q, id), at, 0.01 * step * std.f64.min(scale.x, scale.y))
+                }
+            }
+            t.settle()
+        }
+    }
+    let free = s.base is .Nurbs { .. } || s.base is .Revolved { .. } || s.base is .Extruded { .. }
+    if !flat {
+        for _pass in 0..12 {
+            let list: Vec<(u64, u64)> = []
+            for q in t.patch.tris { for e in [(q[0], q[1]), (q[1], q[2]), (q[2], q[0])] { if e.0 < e.1 && t.patch.at.contains((e.1, e.0)) { list.push(e) } } }
+            let changed = false
+            for e in list {
+                let (i, j) = e
+                if t.patch.ids[i] == t.patch.ids[j] || !t.patch.at.contains(e) || b.m.positions[t.patch.ids[i]].dist(b.m.positions[t.patch.ids[j]]) < 2e-4 * size { continue }
+                let mid = t.uv[i].add(t.uv[j]).scale(0.5)
+                let coarse = bend(t.n[i], t.n[j]) > 1.6 * step
+                if !coarse && free { let n = s.normal(mid); coarse = std.f64.max(bend(t.n[i], n), bend(t.n[j], n)) > 1.2 * step }
+                if !coarse { continue }
+                let id = b.m.vertex(s.at(mid))
+                t.patch.split_edge(i, j, t.add(s, mid, id))
+                changed = true
+            }
+            if !changed { break }
+            t.settle()
+            if t.patch.tris.len() > 400000 { fail Bad { msg: "STEP face #${face} needs too many triangles; use a lower segs=" } }
+        }
+    }
+    // Two faces may draw a chord between the same border points: split it here.
+    let own: Set<(u64, u64)> = Set.new()
+    for _pass in 0..6 {
+        own = Set.new()
+        let list: Vec<(u64, u64)> = []
+        for q in t.patch.tris {
+            for e in [(q[0], q[1]), (q[1], q[2]), (q[2], q[0])] {
+                if e.0 > e.1 || !t.patch.at.contains((e.1, e.0)) { continue }
+                // Beside a flat triangle at a pole, the edge is another one again.
+                if t.at_pole(e) || t.at_pole((e.1, e.0)) { continue }
+                let k = edge_key(t.patch.ids[e.0], t.patch.ids[e.1])
+                if k.0 != k.1 && (b.taken.contains(k) || !own.insert(k)) { list.push(e) }
+            }
+        }
+        if list.is_empty() { break }
+        for e in list {
+            if !t.patch.at.contains(e) { continue }
+            let mid = t.uv[e.0].add(t.uv[e.1]).scale(0.5)
+            let id = b.m.vertex(s.at(mid))
+            t.patch.split_edge(e.0, e.1, t.add(s, mid, id))
+        }
+    }
+    for k in own.items_view() { let _ = b.taken.insert(k) }
+    t.patch
+}
+
+// ---- Products ----
+
+// Colors by the record they style.
+fn StepFile.colors(f: StepFile) -> Map<u64, Vec3> fails { Bad } {
+    let out: Map<u64, Vec3> = Map.new()
+    for id in f.order {
+        for kind in ["STYLED_ITEM", "OVER_RIDING_STYLED_ITEM"] {
+            if !f.has(id, kind) { continue }
+            let a = f.args(id, kind)?
+            if f.color_in(arg(a, 1)?, 0) is .Some(c) { if arg(a, 2)? is .Ref { id: k } { out.insert(k, c) } }
+        }
+    }
+    out
+}
+
+fn StepFile.color_in(f: StepFile, v: StepVal, depth: u64) -> Option<Vec3> {
+    if depth > 14 { return .None }
+    match v {
+        .List { items } => { for i in items { if f.color_in(i, depth + 1) is .Some(c) { return .Some(c) } } }
+        .Ref { id } => {
+            if f.items.get_view(id) is .Some(l) {
+                for p in l {
+                    if p.kind == "COLOUR_RGB" { let n: Vec<f64> = []; for i in 1..p.args.len() { if p.args[i] is .Num { v: x } { n.push(std.f64.clamp(x, 0.0, 1.0)) } }; if n.len() == 3 { return .Some(v3(n[0], n[1], n[2])) } }
+                    if p.kind.ends_with("PRE_DEFINED_COLOUR") && !p.args.is_empty() {
+                        if p.args[0] is .Text { s } { for c in [("red", v3(1.0, 0.0, 0.0)), ("green", v3(0.0, 1.0, 0.0)), ("blue", v3(0.0, 0.0, 1.0)), ("yellow", v3(1.0, 1.0, 0.0)), ("magenta", v3(1.0, 0.0, 1.0)), ("cyan", v3(0.0, 1.0, 1.0)), ("black", v3(0.0, 0.0, 0.0)), ("white", v3(1.0, 1.0, 1.0))] { if c.0 == s { return .Some(c.1) } } }
+                    }
+                    for i in p.args { if f.color_in(i, depth + 1) is .Some(c) { return .Some(c) } }
+                }
+            }
+        }
+        _ => {}
+    }
+    .None
+}
+
+fn StepFile.place(f: StepFile, id: u64, unit: f64) -> Affine fails { Bad } { let a = f.frame(id)?; a.t = a.t.scale(unit); a }
+
+fn inverse_frame(a: Affine) -> Affine {
+    let r = Affine { cx: v3(a.cx.x, a.cy.x, a.cz.x), cy: v3(a.cx.y, a.cy.y, a.cz.y), cz: v3(a.cx.z, a.cy.z, a.cz.z), t: Vec3.zero() }
+    r.t = r.apply(a.t).neg()
+    r
+}
+
+// A solid, its place in meters, and the units it is written in.
+struct Placed { id: u64, at: Affine, units: (f64, f64) }
+
+struct Assembly {
+    // Equivalent representations share a root.
+    parent: Vec<u64>
+    index: Map<u64, u64>
+    reps: Vec<u64>
+    units: Vec<(f64, f64)>
+    usual: (f64, f64)
+    // (parent, child, placement)
+    links: Vec<(u64, u64, Affine)>
+    placed: Vec<Placed>
+}
+
+fn Assembly.node(mut a: Assembly, f: StepFile, rep: u64) -> u64 fails { Bad } {
+    if a.index.lookup(rep) is .Some(i) { return i }
+    a.index.insert(rep, a.reps.len())
+    a.parent.push(a.reps.len())
+    a.reps.push(rep)
+    a.units.push(if arg(step_first(f, rep)?, 2)? is .Ref { id } { f.units(id)?.unwrap_or(a.usual) } else { a.usual })
+    a.reps.len() - 1
+}
+
+fn Assembly.walk(mut a: Assembly, f: StepFile, root: u64, at: Affine, depth: u64) fails { Bad } {
+    if depth > 32 || a.placed.len() > 20000 { fail Bad { msg: "the STEP assembly is nested too deeply or has too many parts" } }
+    for i in 0..a.reps.len() {
+        if find_set(mut a.parent, i) != root { continue }
+        let items = arg_list(step_first(f, a.reps[i])?, 1)?
+        for v in items { if v is .Ref { id } { if is_body(f, id) { a.placed.push(Placed { id, at, units: a.units[i] }) } } }
+    }
+    for l in a.links.clone() { if find_set(mut a.parent, l.0) == root { a.walk(f, find_set(mut a.parent, l.1), then(at, l.2), depth + 1)? } }
+}
+
+fn step_first(f: StepFile, id: u64) -> Vec<StepVal> fails { Bad } {
+    if f.has(id, "REPRESENTATION") { return f.args(id, "REPRESENTATION")? }
+    f.args(id, f.kind(id))?
+}
+
+const STEP_BODIES: str = " MANIFOLD_SOLID_BREP BREP_WITH_VOIDS FACETED_BREP SHELL_BASED_SURFACE_MODEL FACE_BASED_SURFACE_MODEL "
+
+fn is_body(f: StepFile, id: u64) -> bool { STEP_BODIES.contains(" ${f.kind(id)} ") || f.has(id, "MANIFOLD_SOLID_BREP") }
+
+// Every solid with its place in the assembly.
+fn StepFile.bodies(f: StepFile) -> Vec<Placed> fails { Bad } {
+    let same = Affine { cx: unit_axis(0), cy: unit_axis(1), cz: unit_axis(2), t: Vec3.zero() }
+    let usual: Option<(f64, f64)> = .None
+    for id in f.order { if usual.is_none() { usual = f.units(id)? } }
+    let a = Assembly { parent: [], index: Map.new(), reps: [], units: [], usual: usual.unwrap_or((0.001, 1.0)), links: [], placed: [] }
+    for id in f.order {
+        let kind = f.kind(id)
+        if kind.ends_with("SHAPE_REPRESENTATION") && kind != "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" {
+            let n = a.node(f, id)?
+            for v in arg_list(step_first(f, id)?, 1)? {
+                if v is .Ref { id: q } {
+                    if !f.has(q, "MAPPED_ITEM") { continue }
+                    let m = f.args(q, "MAPPED_ITEM")?
+                    let map = f.args(arg_id(m, 1)?, "REPRESENTATION_MAP")?
+                    let c = a.node(f, arg_id(map, 1)?)?
+                    a.links.push((n, c, then(f.place(arg_id(m, 2)?, a.units[n].0)?, inverse_frame(f.place(arg_id(map, 0)?, a.units[c].0)?))))
+                }
+            }
+        }
+    }
+    for id in f.order {
+        let moving = f.has(id, "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
+        if !moving && !f.has(id, "SHAPE_REPRESENTATION_RELATIONSHIP") { continue }
+        let r = if f.has(id, "REPRESENTATION_RELATIONSHIP") { f.args(id, "REPRESENTATION_RELATIONSHIP")? } else { f.args(id, "SHAPE_REPRESENTATION_RELATIONSHIP")? }
+        let x = arg_id(r, 2)?
+        let y = arg_id(r, 3)?
+        if !f.kind(x).ends_with("REPRESENTATION") || !f.kind(y).ends_with("REPRESENTATION") { continue }
+        let child = a.node(f, x)?
+        let parent = a.node(f, y)?
+        if !moving { join_sets(mut a.parent, child, parent); continue }
+        let op = f.args(arg_id(f.args(id, "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")?, 0)?, "ITEM_DEFINED_TRANSFORMATION")?
+        a.links.push((parent, child, then(f.place(arg_id(op, 3)?, a.units[parent].0)?, inverse_frame(f.place(arg_id(op, 2)?, a.units[child].0)?))))
+    }
+    let child: Set<u64> = Set.new()
+    for l in a.links { let _ = child.insert(find_set(mut a.parent, l.1)) }
+    let heads: Set<u64> = Set.new()
+    for l in a.links { let _ = heads.insert(find_set(mut a.parent, l.0)) }
+    for i in 0..a.reps.len() { if heads.contains(i) && !child.contains(i) { a.walk(f, i, same, 0)? } }
+    // Other lists of solids may only annotate parts of the assembly.
+    let seen: Set<u64> = Set.new()
+    for p in a.placed { let _ = seen.insert(p.id) }
+    for id in f.order { if is_body(f, id) && !seen.contains(id) { a.placed.push(Placed { id, at: same, units: a.usual }) } }
+    a.placed.clone()
+}
+
+// Two faces run along their common edge in opposite directions. Find the
+// fewest bounds to reverse so that this holds.
+fn Brep.straighten(mut b: Brep, faces: Vec<u64>) fails { Bad } {
+    let bounds: Vec<u64> = []
+    // Edge -> its uses: bound, direction.
+    let uses: Map<u64, Vec<(u64, bool)>> = Map.new()
+    for f in faces {
+        for id in list_ids(arg_list(b.f.args(f, b.f.kind(f))?, 1)?)? {
+            let a = b.f.args(id, b.f.kind(id))?
+            let l = arg_id(a, 1)?
+            if !b.f.has(l, "EDGE_LOOP") { continue }
+            for o in list_ids(arg_list(b.f.args(l, "EDGE_LOOP")?, 1)?)? {
+                let q = b.f.args(o, "ORIENTED_EDGE")?
+                let u: Vec<(u64, bool)> = uses.remove(arg_id(q, 3)?).unwrap_or([])
+                u.push((bounds.len(), arg_flag(q, 4)? == arg_flag(a, 2)?))
+                uses.insert(arg_id(q, 3)?, u)
+            }
+            bounds.push(id)
+        }
+    }
+    let near: Vec<Vec<(u64, bool)>> = Vec.filled<Vec<(u64, bool)>>(bounds.len(), [])
+    for u in uses.values_view() {
+        if u.len() != 2 || u[0].0 == u[1].0 { continue }
+        near[u[0].0].push((u[1].0, u[0].1 == u[1].1))
+        near[u[1].0].push((u[0].0, u[0].1 == u[1].1))
+    }
+    let turn: Vec<Option<bool>> = []
+    for _i in bounds { turn.push(.None) }
+    for s in 0..bounds.len() {
+        if turn[s].is_some() { continue }
+        turn[s] = .Some(false)
+        let queue: Vec<u64> = [s]
+        let head: u64 = 0
+        let count: u64 = 0
+        while head < queue.len() {
+            let i = queue[head]
+            head = head + 1
+            let mine = turn[i].unwrap_or(false)
+            if mine { count = count + 1 }
+            for n in near[i] { if turn[n.0].is_none() { turn[n.0] = .Some(mine != n.1); queue.push(n.0) } }
+        }
+        let most = 2 * count > queue.len()
+        for i in queue { if turn[i].unwrap_or(false) != most { let _ = b.wrong.insert(bounds[i]) } }
+    }
+}
+
+fn Brep.shell(mut b: Brep, id: u64, reverse: bool, colors: Map<u64, Vec3>, mut mats: Vec<Material>, depth: u64) fails { Bad } {
+    if depth > 4 { fail step_bad() }
+    let kind = b.f.kind(id)
+    let a = b.f.args(id, kind)?
+    if kind == "ORIENTED_CLOSED_SHELL" || kind == "ORIENTED_OPEN_SHELL" { b.shell(arg_id(a, 2)?, reverse != !arg_flag(a, 3)?, colors, mut mats, depth + 1)?; return }
+    let faces = list_ids(arg_list(a, 1)?)?
+    let base = b.mat
+    b.straighten(faces)?
+    // All borders first, so that inner chords can avoid them.
+    for f in faces { for q in b.bounds(f, false)? { if q is .Edges { l } { for e in l { let _ = b.edge(e.0)? } } else if q is .Points { l } { for i in 0..l.len() { let _ = b.taken.insert(edge_key(l[i], l[(i + 1) % l.len()])) } } } }
+    for f in faces {
+        b.mat = if colors.lookup(f) is .Some(c) { step_material(c, mut mats) } else { base }
+        b.face(f, reverse)?
+    }
+    b.mat = base
+}
+
+fn step_material(c: Vec3, mut mats: Vec<Material>) -> u64 {
+    for i in 1..mats.len() { if mats[i].color.dist(c) < 1e-6 { return i } }
+    mats.push(Material { name: "step${mats.len()}", color: c })
+    mats.len() - 1
+}
+
+pub fn import_step(bytes: Vec<u8>, unit: f64, segs: u64) -> Imported fails { Bad } {
+    let f = read_step_file(bytes)?
+    let colors = f.colors()?
+    let bodies = f.bodies()?
+    if bodies.is_empty() { fail Bad { msg: "the STEP file contains no solid" } }
+    let pairs: Map<(u64, u64), u64> = Map.new()
+    for id in f.order { if f.has(id, "EDGE_CURVE") { let a = f.args(id, "EDGE_CURVE")?; let k = edge_key(arg_id(a, 1)?, arg_id(a, 2)?); pairs.insert(k, pairs.lookup(k).unwrap_or(0) + 1) } }
+    let mats: Vec<Material> = [default_material()]
+    let done: Map<u64, Mesh> = Map.new()
+    let out = Mesh.empty()
+    let b = Brep { f: f.clone(), segs, angle: 1.0, m: Mesh.empty(), vert: Map.new(), edges: Map.new(), pairs, taken: Set.new(), wrong: Set.new(), mat: 0 }
+    for p in bodies {
+        if !done.contains(p.id) {
+            b.angle = p.units.1
+            b.m = Mesh.empty()
+            b.vert = Map.new()
+            b.edges = Map.new()
+            b.taken = Set.new()
+            b.wrong = Set.new()
+            b.mat = if colors.lookup(p.id) is .Some(c) { step_material(c, mut mats) } else { 0 }
+            let kind = f.kind(p.id)
+            let a = f.args(p.id, kind)?
+            if kind.ends_with("SURFACE_MODEL") { for s in list_ids(arg_list(a, 1)?)? { b.shell(s, false, colors, mut mats, 0)? } } else {
+                b.shell(arg_id(a, 1)?, false, colors, mut mats, 0)?
+                if kind == "BREP_WITH_VOIDS" { for s in list_ids(arg_list(a, 2)?)? { b.shell(s, false, colors, mut mats, 0)? } }
+            }
+            let m = compact(b.m)
+            // Files may repeat vertices instead of sharing them.
+            if !is_closed_oriented(m) { let w = weld_with(m, 1e-6 * m.diag()); if is_closed_oriented(w) { m = w } }
+            m = split_tips(m)
+            if m.volume() < 0.0 { m.flip() }
+            done.insert(p.id, m.scale(p.units.0))
+        }
+        if done.lookup(p.id) is .Some(m) { out.append(m.transform(p.at)) }
+        if out.tris.len() > 2000000 { fail Bad { msg: "the STEP file needs more than 2000000 triangles; use a lower segs=" } }
+    }
+    Imported { mesh: out.scale(1.0 / unit), materials: mats }
+}
+
+test "step solids read back" {
+    let s = run_ok("units(\"mm\")\na = box(4, 4, 1) | cut(cyl(0.5, 3)) | add(cyl(0.8, 1, at=(1, 1, 0.8)))\nb = sphere(1, at=(9, 0, 0)) | cut(box(1, 1, 1, at=(9, 0, 1)))\nc = torus(2, 0.5) | rot(20, 0, 0) | move(0, 9, 0)\nd = box(2) | cut(box(1)) | move(9, 9, 0)\ne = cone(1, 0, 2) | rot(0, 50, 0) | move(-9, 0, 0)\nf = box(3, 3, 1) | bevel(vertical, 0.4, segs=6) | cut(cone(0.3, 0.6, 2)) | move(-9, 9, 0)")?.scene()
+    for it in s.items {
+        let one = s.clone()
+        one.items = [it.clone()]
+        let (text, rough) = export_step(one)?
+        assert rough.is_empty()
+        let m = import_step(std.bytes.of_str(text), 0.001, 32)?.mesh
+        assert is_closed_oriented(m) && !has_self_intersections(m) && (m.volume() - it.mesh.volume()).abs() < 0.03 * it.mesh.volume()
+    }
+    // The same file in inches.
+    let (text, _rough) = export_step(s)?
+    let m = import_step(std.bytes.of_str(text), 0.0254, 32)?.mesh
+    assert (m.volume() * 25.4 * 25.4 * 25.4 / s.merged().volume() - 1.0).abs() < 0.03
+}
+
+test "broken step files are rejected, never trusted" {
+    let s = run_ok("a = cyl(1, 2, segs=16) | cut(box(1, 1, 3)) | bevel(top_rim, 0.1, segs=2)")?.scene()
+    let good = std.bytes.of_str(export_step(s)?.0)
+    assert import_step(good.clone(), 1.0, 8)?.mesh.tris.len() > 0
+    let at: u64 = 900
+    while at < good.len() {
+        let _ = try import_step(good[0..at].to_vec(), 1.0, 8)
+        for x in [57u8, 45u8, 35u8, 41u8, 36u8] { let odd = good.clone(); odd[at] = x; let _ = try import_step(odd, 1.0, 8) }
+        at = at + 97
+    }
+}

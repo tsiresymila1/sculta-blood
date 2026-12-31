@@ -967,10 +967,10 @@ fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fa
         }
         m = hull_mesh(pts)?
     } else {
-        let b = bind(name, "path|file yup", a)?
+        let b = bind(name, "path|file yup segs|segments", a)?
         let path = b.text(0, "")?
         let .Some(bytes) = s.files.lookup(path) else { fail Bad { msg: "load(): cannot read '${path}'" } }
-        let got = import_file(path, bytes, s.st.unit)?
+        let got = import_file(path, bytes, s.st.unit, b.count(2, 32, 8, 256)?)?
         if b.vals[1].is_some() && !path.ends_with(".glb") && b.flag(1, false)? { got.mesh = got.mesh.rotate(0, 90.0) }
         m = got.mesh
         let ids: Vec<u64> = []

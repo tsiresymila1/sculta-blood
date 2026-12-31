@@ -142,6 +142,31 @@ pub fn manifold_error(m: Mesh) -> str {
     ""
 }
 
+// Where sheets of a closed mesh meet in a single point, give each its own
+// vertex. Other meshes come back unchanged.
+pub fn split_tips(m: Mesh) -> Mesh {
+    let .Some(he) = half_edges(m) else { return m.clone() }
+    for k in he.keys_view() { if !he.contains((k.1, k.0)) { return m.clone() } }
+    let out = m.clone()
+    let met = Vec.filled<bool>(m.positions.len(), false)
+    let done: Set<(u64, u64)> = Set.new()
+    for i in 0..m.tris.len() {
+        for v in [m.tris[i].a, m.tris[i].b, m.tris[i].c] {
+            if done.contains((i, v)) { continue }
+            // The first fan keeps the vertex.
+            let id = if met[v] { out.vertex(m.positions[v]) } else { v }
+            met[v] = true
+            let cur = i
+            while done.insert((cur, v)) {
+                let t = m.tris[cur]
+                if t.a == v { out.tris[cur].a = id } else if t.b == v { out.tris[cur].b = id } else { out.tris[cur].c = id }
+                cur = he.lookup((v, if t.a == v { t.c } else if t.b == v { t.a } else { t.b })).unwrap_or(i)
+            }
+        }
+    }
+    out
+}
+
 pub fn is_closed_oriented(m: Mesh) -> bool { manifold_error(m).is_empty() }
 
 // Connected shells, as a component index per triangle, and their count.
@@ -501,21 +526,46 @@ fn Patch.insert(mut s: Patch, v: u64, eps: f64) {
     let hit: u64 = 0
     let edge: u64 = 0
     for i in 0..s.tris.len() {
-        let t = s.tris[i]
-        let low: f64 = 1e300
-        let low_edge: u64 = 0
-        for k in 0..3 {
-            let a = s.q[t[k]]
-            let b = s.q[t[(k + 1) % 3]]
-            let d = orient2(a, b, p) / std.f64.max(b.sub(a).len(), 1e-300)
-            if d < low { low = d; low_edge = k }
-        }
+        let (low, low_edge) = s.inside(i, p)
         if low > best { best = low; hit = i; edge = low_edge }
     }
+    s.place(v, hit, edge, best <= eps * 1e-3)
+}
+
+// Distance of a point to the nearest side of triangle i, negative outside.
+fn Patch.inside(s: Patch, i: u64, p: Vec2) -> (f64, u64) {
+    let t = s.tris[i]
+    let low: f64 = 1e300
+    let low_edge: u64 = 0
+    for k in 0..3 {
+        let a = s.q[t[k]]
+        let b = s.q[t[(k + 1) % 3]]
+        let d = orient2(a, b, p) / std.f64.max(b.sub(a).len(), 1e-300)
+        if d < low { low = d; low_edge = k }
+    }
+    (low, low_edge)
+}
+
+// Insert a point by walking from triangle `from`; returns where it ended.
+fn Patch.insert_near(mut s: Patch, v: u64, from: u64, eps: f64) -> u64 {
+    let i = from
+    for _step in 0..1000 {
+        let (low, k) = s.inside(i, s.q[v])
+        if low >= -eps * 1e-3 { s.place(v, i, k, low <= eps * 1e-3); return i }
+        let t = s.tris[i]
+        let .Some(o) = s.find(t[(k + 1) % 3], t[k]) else { break }
+        i = o.0
+    }
+    s.insert(v, eps)
+    from
+}
+
+// Split triangle `hit`, or its side `edge` when the point lies on it.
+fn Patch.place(mut s: Patch, v: u64, hit: u64, edge: u64, on_side: bool) {
     let t = s.tris[hit]
     let a = t[edge]
     let b = t[(edge + 1) % 3]
-    if best <= eps * 1e-3 && s.find(b, a).is_some() {
+    if on_side && s.find(b, a).is_some() {
         s.split_edge(a, b, v)
     } else {
         s.put(hit, t[0], t[1], v)
@@ -1063,6 +1113,14 @@ test "welding never opens a closed solid" {
     m.append(box_mesh(1.0, 1.0, 1e-8).translate(v3(3.0, 0.0, 0.0)))
     m.append(box_mesh(1e-8, 1.0, 1.0).translate(v3(6.0, 0.0, 0.0)))
     assert is_closed_oriented(m) && is_closed_oriented(weld_closed(m))
+}
+
+test "tips that touch are separated" {
+    // Two boxes that share one corner.
+    let m = box_mesh(1.0, 1.0, 1.0)
+    m.append(box_mesh(1.0, 1.0, 1.0).translate(v3(1.0, 1.0, 1.0)))
+    m = weld_mesh(m)
+    assert !is_closed_oriented(m) && is_closed_oriented(split_tips(m)) && split_tips(m).positions.len() == 16
 }
 
 test "manifold checks" {
