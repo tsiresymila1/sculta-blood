@@ -92,11 +92,16 @@ fn StepScan.list(mut s: StepScan) -> Vec<StepVal> fails { Bad } {
 
 fn read_step_file(b: Vec<u8>) -> StepFile fails { Bad } {
     let f = StepFile { items: Map.new(), order: [] }
-    let at = std.bytes.find(b, 0, b.len(), "DATA")
-    if at >= b.len() || std.bytes.find(b, 0, std.num.min(b.len(), 4096), "ISO-10303-21") >= std.num.min(b.len(), 4096) { fail step_bad() }
-    // Skip to the first record: DATA may carry arguments.
-    while at < b.len() && b[at] != 59u8 { at = at + 1 }
-    let s = StepScan { b: b.clone(), i: at + 1, depth: 0 }
+    if std.bytes.find(b, 0, std.num.min(b.len(), 4096), "ISO-10303-21") >= std.num.min(b.len(), 4096) { fail step_bad() }
+    let s = StepScan { b: b.clone(), i: 0, depth: 0 }
+    // Header records come first. DATA may carry arguments.
+    loop {
+        let w = s.word()
+        while s.peek() != 59u8 && s.i < b.len() { if s.b[s.i] == 39u8 || s.b[s.i] == 40u8 { let _ = s.value()? } else { s.i = s.i + 1 } }
+        s.i = s.i + 1
+        if w == "DATA" { break }
+        if s.peek() == 0u8 { fail step_bad() }
+    }
     loop {
         let c = s.peek()
         if c != 35u8 {
@@ -113,6 +118,7 @@ fn read_step_file(b: Vec<u8>) -> StepFile fails { Bad } {
             s.i = s.i + 1
             while s.peek() != 41u8 { let kind = s.word(); if kind.is_empty() { fail step_bad() }; parts.push(StepPart { kind, args: s.list()? }) }
             s.i = s.i + 1
+            if parts.is_empty() { fail step_bad() }
         } else { let kind = s.word(); parts.push(StepPart { kind, args: s.list()? }) }
         s.eat(59u8)?
         f.items.insert(id, parts)
@@ -259,7 +265,8 @@ fn StepFile.curve(f: StepFile, id: u64, depth: u64) -> (Path3, bool) fails { Bad
     fail Bad { msg: "STEP curves of type ${kind} are not supported" }
 }
 
-fn StepFile.shape(f: StepFile, id: u64, angle: f64) -> Shape3 fails { Bad } {
+fn StepFile.shape(f: StepFile, id: u64, angle: f64, depth: u64) -> Shape3 fails { Bad } {
+    if depth > 8 { fail step_bad() }
     let kind = f.kind(id)
     let a = if f.items.get_view(id) is .Some(l) { l[0].args.clone() } else { fail step_bad() }
     let s = Shape3 { base: .Plane, o: Vec3.zero(), x: unit_axis(0), y: unit_axis(1), z: unit_axis(2) }
@@ -276,7 +283,7 @@ fn StepFile.shape(f: StepFile, id: u64, angle: f64) -> Shape3 fails { Bad } {
         s.base = Base.Revolved { c: f.curve(arg_id(a, 1)?, 0)?.0 }
     } else if f.has(id, "B_SPLINE_SURFACE") || kind.ends_with("_SURFACE") && (kind.starts_with("BEZIER") || kind.contains("UNIFORM")) || kind == "B_SPLINE_SURFACE_WITH_KNOTS" {
         s.base = Base.Nurbs { s: f.spline_surface(id)? }
-    } else if kind == "RECTANGULAR_TRIMMED_SURFACE" || kind == "CURVE_BOUNDED_SURFACE" { return f.shape(arg_id(a, 1)?, angle)? } else {
+    } else if kind == "RECTANGULAR_TRIMMED_SURFACE" || kind == "CURVE_BOUNDED_SURFACE" { return f.shape(arg_id(a, 1)?, angle, depth + 1)? } else {
         let known: Vec<(str, Base)> = [("PLANE", .Plane), ("CYLINDRICAL_SURFACE", .Cylinder), ("CONICAL_SURFACE", .Cone), ("SPHERICAL_SURFACE", .Sphere), ("TOROIDAL_SURFACE", .Torus), ("DEGENERATE_TOROIDAL_SURFACE", .Torus)]
         let hit = false
         for k in known { if k.0 == kind { hit = true; s.base = k.1.clone() } }
@@ -449,6 +456,7 @@ fn Brep.bounds(mut b: Brep, face: u64, flip: bool) -> Vec<Bound3> fails { Bad } 
         if b.f.has(l, "POLY_LOOP") {
             let ids: Vec<u64> = []
             for p in list_ids(arg_list(b.f.args(l, "POLY_LOOP")?, 1)?)? { ids.push(b.vertex(p)?) }
+            if ids.len() < 3 { fail step_bad() }
             if !ahead { let r: Vec<u64> = []; for i in 0..ids.len() { r.push(ids[ids.len() - 1 - i]) }; ids = r }
             out.push(Bound3.Points { l: ids })
             continue
@@ -783,7 +791,7 @@ fn contour_area(c: Contour) -> f64 { loop_area(c.q) }
 fn Brep.face(mut b: Brep, face: u64, reverse: bool) fails { Bad } {
     let args = b.f.args(face, b.f.kind(face))?
     let same = arg_flag(args, 3)?
-    let s = b.f.shape(arg_id(args, 2)?, b.angle)?
+    let s = b.f.shape(arg_id(args, 2)?, b.angle, 0)?
     let loops: Vec<Vec<u64>> = []
     let edges: Vec<Vec<(u64, bool)>> = []
     for q in b.bounds(face, !same)? {
@@ -1032,7 +1040,34 @@ fn StepFile.color_in(f: StepFile, v: StepVal, depth: u64) -> Option<Vec3> {
     .None
 }
 
-fn StepFile.place(f: StepFile, id: u64, unit: f64) -> Affine fails { Bad } { let a = f.frame(id)?; a.t = a.t.scale(unit); a }
+// Placement in meters. An operator may also scale and mirror.
+fn StepFile.place(f: StepFile, id: u64, unit: f64) -> Affine fails { Bad } {
+    let a = Affine { cx: unit_axis(0), cy: unit_axis(1), cz: unit_axis(2), t: Vec3.zero() }
+    if f.has(id, "CARTESIAN_TRANSFORMATION_OPERATOR_3D") {
+        // Two axes, the origin, the scale, then the third axis.
+        let axes: Vec<Option<Vec3>> = []
+        let k: f64 = 1.0
+        let last: Option<Vec3> = .None
+        let seen = false
+        for v in f.args(id, "CARTESIAN_TRANSFORMATION_OPERATOR_3D")? {
+            if v is .Num { v: x } { k = x }
+            if v is .Ref { id: q } {
+                if f.has(q, "CARTESIAN_POINT") { a.t = f.point(q)?; seen = true } else if seen { last = .Some(f.dir(q)?) } else { axes.push(.Some(f.dir(q)?)) }
+            }
+        }
+        if k <= 0.0 { fail step_bad() }
+        let x = if axes.len() > 0 { axes[0].unwrap_or(unit_axis(0)) } else { unit_axis(0) }
+        let z = last.unwrap_or(if axes.len() > 1 { x.cross(axes[1].unwrap_or(unit_axis(1))) } else { unit_axis(2) })
+        z = z.norm()
+        x = x.sub(z.scale(x.dot(z))).norm()
+        let y = z.cross(x)
+        if axes.len() > 1 { if axes[1].unwrap_or(y).dot(y) < 0.0 { y = y.neg() } }
+        if x.len() < 0.5 || z.len() < 0.5 { fail step_bad() }
+        a = Affine { cx: x.scale(k), cy: y.scale(k), cz: z.scale(k), t: a.t }
+    } else { a = f.frame(id)? }
+    a.t = a.t.scale(unit)
+    a
+}
 
 fn inverse_frame(a: Affine) -> Affine {
     let r = Affine { cx: v3(a.cx.x, a.cy.x, a.cz.x), cy: v3(a.cx.y, a.cy.y, a.cz.y), cz: v3(a.cx.z, a.cy.z, a.cz.z), t: Vec3.zero() }
@@ -1053,6 +1088,7 @@ struct Assembly {
     // (parent, child, placement)
     links: Vec<(u64, u64, Affine)>
     placed: Vec<Placed>
+    visits: u64
 }
 
 fn Assembly.node(mut a: Assembly, f: StepFile, rep: u64) -> u64 fails { Bad } {
@@ -1065,7 +1101,8 @@ fn Assembly.node(mut a: Assembly, f: StepFile, rep: u64) -> u64 fails { Bad } {
 }
 
 fn Assembly.walk(mut a: Assembly, f: StepFile, root: u64, at: Affine, depth: u64) fails { Bad } {
-    if depth > 32 || a.placed.len() > 20000 { fail Bad { msg: "the STEP assembly is nested too deeply or has too many parts" } }
+    a.visits = a.visits + 1
+    if depth > 32 || a.visits > 50000 || a.placed.len() > 20000 { fail Bad { msg: "the STEP assembly is nested too deeply or has too many parts" } }
     for i in 0..a.reps.len() {
         if find_set(mut a.parent, i) != root { continue }
         let items = arg_list(step_first(f, a.reps[i])?, 1)?
@@ -1088,7 +1125,7 @@ fn StepFile.bodies(f: StepFile) -> Vec<Placed> fails { Bad } {
     let same = Affine { cx: unit_axis(0), cy: unit_axis(1), cz: unit_axis(2), t: Vec3.zero() }
     let usual: Option<(f64, f64)> = .None
     for id in f.order { if usual.is_none() { usual = f.units(id)? } }
-    let a = Assembly { parent: [], index: Map.new(), reps: [], units: [], usual: usual.unwrap_or((0.001, 1.0)), links: [], placed: [] }
+    let a = Assembly { parent: [], index: Map.new(), reps: [], units: [], usual: usual.unwrap_or((0.001, 1.0)), links: [], placed: [], visits: 0 }
     for id in f.order {
         let kind = f.kind(id)
         if kind.ends_with("SHAPE_REPRESENTATION") && kind != "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" {
@@ -1125,6 +1162,10 @@ fn StepFile.bodies(f: StepFile) -> Vec<Placed> fails { Bad } {
     // Other lists of solids may only annotate parts of the assembly.
     let seen: Set<u64> = Set.new()
     for p in a.placed { let _ = seen.insert(p.id) }
+    for i in 0..a.reps.len() {
+        for v in arg_list(step_first(f, a.reps[i])?, 1)? { if v is .Ref { id } { if is_body(f, id) && seen.insert(id) { a.placed.push(Placed { id, at: same, units: a.units[i] }) } } }
+    }
+    // Solids outside any representation.
     for id in f.order { if is_body(f, id) && !seen.contains(id) { a.placed.push(Placed { id, at: same, units: a.usual }) } }
     a.placed.clone()
 }
@@ -1228,6 +1269,7 @@ pub fn import_step(bytes: Vec<u8>, unit: f64, segs: u64) -> Imported fails { Bad
             // Files may repeat vertices instead of sharing them.
             if !is_closed_oriented(m) { let w = weld_with(m, 1e-6 * m.diag()); if is_closed_oriented(w) { m = w } }
             m = split_tips(m)
+            if !kind.ends_with("SURFACE_MODEL") && !is_closed_oriented(m) { fail Bad { msg: "STEP solid #${p.id} does not close; try another segs=" } }
             if m.volume() < 0.0 { m.flip() }
             done.insert(p.id, m.scale(p.units.0))
         }
@@ -1263,4 +1305,25 @@ test "broken step files are rejected, never trusted" {
         for x in [57u8, 45u8, 35u8, 41u8, 36u8] { let odd = good.clone(); odd[at] = x; let _ = try import_step(odd, 1.0, 8) }
         at = at + 97
     }
+}
+
+test "odd but valid step files, and traps" {
+    let s = run_ok("units(\"mm\")\na = box(2, 2, 2)")?.scene()
+    let t = export_step(s)?.0
+    let read = import_step(std.bytes.of_str(t.replace("sculta-blood solids", "DATA model")), 0.001, 16)?
+    assert (read.mesh.volume() - 8.0).abs() < 1e-9
+    // Records that refer to themselves, or to nothing.
+    let at = t.find("PLANE(") catch { NotFound {} => return }
+    let from = at
+    while t.byte(from) != 35u8 { from = from - 1 }
+    let name = t[from..at - 1].clone()
+    let line = t[from..at + (t[at..t.len()].find(";") catch { NotFound {} => return })].clone()
+    for with in ["${name}=()", "${name}=CURVE_BOUNDED_SURFACE('',${name},(),.F.)", "${name}=RECTANGULAR_TRIMMED_SURFACE('',${name},0.,1.,0.,1.,.T.,.T.)"] {
+        assert (try import_step(std.bytes.of_str(t.replace(line, with)), 0.001, 16)).is_err()
+    }
+    // A missing face leaves the solid open.
+    let shell = t.find("CLOSED_SHELL('',(") catch { NotFound {} => return }
+    let first = t[shell..t.len()].find(",#") catch { NotFound {} => return }
+    let cut = "${t[0..shell]}CLOSED_SHELL('',(#${t[shell + first + 2..t.len()]}"
+    assert (try import_step(std.bytes.of_str(cut), 0.001, 16)).is_err()
 }

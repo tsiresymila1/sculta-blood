@@ -107,17 +107,15 @@ fn Path3.at(c: Path3, t: f64) -> Vec3 {
     }
 }
 
+// Share of y in d = a x + b y; after a projection the axes may be oblique.
+fn along(d: Vec3, x: Vec3, y: Vec3) -> f64 { (d.dot(y) * x.dot(x) - d.dot(x) * x.dot(y)) / (x.dot(x) * y.dot(y) - x.dot(y) * x.dot(y)) }
+
 fn Path3.param(c: Path3, p: Vec3) -> f64 {
     match c {
         .Line { o, d } => p.sub(o).dot(d) / d.dot(d)
-        .Round { o, x, y } => {
-            // The axes may be oblique after a projection.
-            let d = p.sub(o)
-            let (xx, xy, yy) = (x.dot(x), x.dot(y), y.dot(y))
-            std.f64.atan2(d.dot(y) * xx - d.dot(x) * xy, d.dot(x) * yy - d.dot(y) * xy)
-        }
-        .Hyper { o, y, .. } => { let q = p.sub(o).dot(y) / y.dot(y); (q + (q * q + 1.0).sqrt()).ln() }
-        .Parab { o, y, .. } => p.sub(o).dot(y) / y.dot(y)
+        .Round { o, x, y } => std.f64.atan2(along(p.sub(o), x, y), along(p.sub(o), y, x))
+        .Hyper { o, x, y } => { let q = along(p.sub(o), x, y); (q + (q * q + 1.0).sqrt()).ln() }
+        .Parab { o, x, y } => along(p.sub(o), x, y)
         .Nurbs { s } => s.param(p)
     }
 }
@@ -406,6 +404,15 @@ fn Shape3.finish(mut s: Shape3) {
                 if s.south.is_none() && s.north.is_none() { s.turned = false; let q = s.pu; s.pu = s.pv; s.pv = q }
             }
         }
+    }
+}
+
+test "projected conics invert" {
+    let z = v3(1.0, 1.0, 1.0).norm()
+    let (o, x, y) = (Vec3.zero(), v3(1.0, 0.0, 0.0), v3(0.0, 2.0, 0.0))
+    for c in [Path3.Round { o, x, y }, Path3.Hyper { o, x, y }, Path3.Parab { o, x, y }] {
+        let s = c.shadow(z)
+        for t in [-1.0f64, 0.3, 1.0] { assert (s.param(s.at(t)) - t).abs() < 1e-9 }
     }
 }
 
