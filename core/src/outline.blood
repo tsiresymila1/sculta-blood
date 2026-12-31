@@ -1,0 +1,696 @@
+namespace sculta_core
+
+// Flat outlines read from SVG and DXF drawings. Closed contours become a
+// profile; a contour inside another one is a hole.
+
+pub const OUTLINE_FORMATS: str = "svg, dxf"
+
+pub struct Outline { sketch: Sketch, notes: Vec<str> }
+
+// Contours collected while reading: closed ones, and pieces still to be joined.
+struct Drawing { closed: Vec<Vec<Vec2>>, open: Vec<Vec<Vec2>>, skipped: Vec<str>, segs: u64, points: u64 }
+
+pub fn import_outline(path: str, bytes: Vec<u8>, unit: f64, segs: u64) -> Outline fails { Bad } {
+    let d = Drawing { closed: [], open: [], skipped: [], segs, points: 0 }
+    let k = if extension(path) == "svg" { read_svg(bytes, mut d)? / unit } else { read_dxf(bytes, mut d, unit)? / unit }
+    let box = Aabb.empty()
+    for list in [d.closed.clone(), d.open.clone()] { for l in list { for p in l { box = box.include_point(v3(p.x, p.y, 0.0)) } } }
+    let notes: Vec<str> = []
+    if !d.skipped.is_empty() { notes.push("load(): '${path}' also contains ${std.text.join(d.skipped, ", ")}, which was ignored") }
+    if d.closed.is_empty() && d.open.is_empty() { fail Bad { msg: "'${path}' contains no outline${if d.skipped.is_empty() { "" } else { ", only ${std.text.join(d.skipped, ", ")}; convert it to paths first" }}" } }
+    let size = box.size().len()
+    if !(size * k < 1e9) || size <= 0.0 { fail Bad { msg: "'${path}' has invalid coordinates" } }
+    let tol = 1e-5 * size
+    let left = join_open(mut d, tol)
+    if left > 0 { notes.push("load(): ${left} open lines in '${path}' were ignored") }
+    let loops: Vec<Vec<Vec2>> = []
+    for l in d.closed {
+        let c = clean_loop(l, 1e-7 * size)
+        if c.len() < 3 || loop_area(c).abs() <= tol * tol { continue }
+        // The same contour drawn twice counts once.
+        let twin = false
+        for o in loops { if same_loop(o, c, tol) { twin = true; break } }
+        if !twin { loops.push(c) }
+    }
+    if loops.is_empty() { fail Bad { msg: "'${path}' has no closed outline${if left > 0 { ": its ${left} lines do not meet end to end" } else { "" }}" } }
+    if first_crossing(loops) is .Some(p) { fail Bad { msg: "'${path}': outlines cross near (${trim_num((p.x * k * 1000.0).round() / 1000.0)}, ${trim_num((p.y * k * 1000.0).round() / 1000.0)}); merge the shapes in the drawing first" } }
+    Outline { sketch: scaled(nested(loops), k), notes }
+}
+
+fn scaled(s: Sketch, k: f64) -> Sketch {
+    let out = s.clone()
+    for i in 0..s.loops.len() { for j in 0..s.loops[i].len() { out.loops[i][j] = s.loops[i][j].scale(k) } }
+    out
+}
+
+fn clean_loop(l: Vec<Vec2>, tol: f64) -> Vec<Vec2> {
+    let out: Vec<Vec2> = []
+    for p in l { if out.is_empty() || p.sub(out[out.len() - 1]).len() > tol { out.push(p) } }
+    while out.len() > 1 && out[0].sub(out[out.len() - 1]).len() <= tol { out.truncate(out.len() - 1) }
+    out
+}
+
+fn loop_box(l: Vec<Vec2>) -> Aabb {
+    let b = Aabb.empty()
+    for p in l { b = b.include_point(v3(p.x, p.y, 0.0)) }
+    b
+}
+
+fn same_loop(a: Vec<Vec2>, b: Vec<Vec2>, tol: f64) -> bool {
+    if a.len() != b.len() { return false }
+    let x = loop_box(a)
+    let y = loop_box(b)
+    if x.min.dist(y.min) > tol || x.max.dist(y.max) > tol { return false }
+    for p in a {
+        let hit = false
+        for q in b { if p.sub(q).len() <= tol { hit = true; break } }
+        if !hit { return false }
+    }
+    true
+}
+
+// Join pieces end to end; returns how many stay open.
+// ponytail: compares every pair of pieces; use a grid if drawings with tens of
+// thousands of loose lines become slow.
+fn join_open(mut d: Drawing, tol: f64) -> u64 {
+    let used = Vec.filled<bool>(d.open.len(), false)
+    let left: u64 = 0
+    for i in 0..d.open.len() {
+        if used[i] { continue }
+        used[i] = true
+        let l = d.open[i].clone()
+        let count: u64 = 1
+        while l[0].sub(l[l.len() - 1]).len() > tol {
+            let end = l[l.len() - 1]
+            let next: Option<u64> = .None
+            for j in i + 1..d.open.len() {
+                if used[j] { continue }
+                let o = d.open[j].view_of()
+                if o[0].sub(end).len() <= tol || o[o.len() - 1].sub(end).len() <= tol { next = .Some(j); break }
+            }
+            let .Some(j) = next else { break }
+            used[j] = true
+            count = count + 1
+            let more = if d.open[j][0].sub(end).len() <= tol { d.open[j].clone() } else { reversed(d.open[j]) }
+            for k in 1..more.len() { l.push(more[k]) }
+        }
+        if l.len() > 3 && l[0].sub(l[l.len() - 1]).len() <= tol { d.closed.push(l) } else { left = left + count }
+    }
+    left
+}
+
+// A point where two edges cross, if any.
+fn first_crossing(loops: Vec<Vec<Vec2>>) -> Option<Vec2> {
+    let edges: Vec<(Vec2, Vec2)> = []
+    for l in loops { for i in 0..l.len() { edges.push((l[i], l[(i + 1) % l.len()])) } }
+    edges.sort_by({ (a: (Vec2, Vec2), b: (Vec2, Vec2)) -> std.Ordering => order_f64(std.f64.min(a.0.x, a.1.x), std.f64.min(b.0.x, b.1.x)) })
+    let live: Vec<u64> = []
+    for i in 0..edges.len() {
+        let (a, b) = edges[i]
+        let x = std.f64.min(a.x, b.x)
+        let kept: Vec<u64> = []
+        for j in live {
+            let (c, e) = edges[j]
+            if std.f64.max(c.x, e.x) < x { continue }
+            kept.push(j)
+            if crosses(a, b, c, e) { return .Some(a.add(b).scale(0.5)) }
+        }
+        kept.push(i)
+        live = kept
+    }
+    .None
+}
+
+// Orient contours by depth: outer, hole, island in a hole, and so on.
+fn nested(loops: Vec<Vec<Vec2>>) -> Sketch {
+    let boxes: Vec<Aabb> = []
+    for l in loops { boxes.push(loop_box(l)) }
+    let out: Vec<Vec<Vec2>> = []
+    for i in 0..loops.len() {
+        let depth: u64 = 0
+        let p = loops[i][0]
+        for j in 0..loops.len() {
+            if i != j && p.x >= boxes[j].min.x && p.x <= boxes[j].max.x && p.y >= boxes[j].min.y && p.y <= boxes[j].max.y && point_in_loop(p, loops[j]) { depth = depth + 1 }
+        }
+        out.push(if depth % 2 == 0 { ccw(loops[i]) } else { reversed(ccw(loops[i])) })
+    }
+    Sketch { loops: out }
+}
+
+fn Drawing.skip(mut d: Drawing, what: str) { if !d.skipped.contains(what) { d.skipped.push(what.clone()) } }
+
+fn Drawing.add(mut d: Drawing, l: Vec<Vec2>, closed: bool, m: Flat2) fails { Bad } {
+    if l.len() < 2 { return }
+    d.points = d.points + l.len()
+    if d.points > 200000 { fail Bad { msg: "the drawing has more than 200000 points; use a lower segs=" } }
+    let out: Vec<Vec2> = []
+    for p in l { out.push(m.apply(p)) }
+    if closed { d.closed.push(out) } else { d.open.push(out) }
+}
+
+// Steps for an arc, at `segs` per turn.
+fn Drawing.steps(d: Drawing, angle: f64) -> u64 { std.num.max((d.segs.to_f64() * angle.abs() / std.f64.TAU - 1e-6).ceil().to_u64(), 1) }
+
+// Map of the plane: x * cx + y * cy + t.
+@derive(Copy)
+struct Flat2 { cx: Vec2, cy: Vec2, t: Vec2 }
+
+const FLAT_SAME: Flat2 = Flat2 { cx: Vec2 { x: 1.0, y: 0.0 }, cy: Vec2 { x: 0.0, y: 1.0 }, t: Vec2 { x: 0.0, y: 0.0 } }
+
+fn Flat2.apply(m: Flat2, p: Vec2) -> Vec2 { m.cx.scale(p.x).add(m.cy.scale(p.y)).add(m.t) }
+
+// First `b`, then `a`.
+fn Flat2.after(a: Flat2, b: Flat2) -> Flat2 { Flat2 { cx: a.cx.scale(b.cx.x).add(a.cy.scale(b.cx.y)), cy: a.cx.scale(b.cy.x).add(a.cy.scale(b.cy.y)), t: a.apply(b.t) } }
+
+fn turn2(angle: f64) -> Flat2 { Flat2 { cx: v2(angle.cos(), angle.sin()), cy: v2(-angle.sin(), angle.cos()), t: v2(0.0, 0.0) } }
+
+// ---- SVG ----
+
+@derive(Copy)
+struct SvgState { m: Flat2, filled: bool, stroked: bool, hidden: bool }
+
+struct Scan { s: str, i: u64 }
+
+fn Scan.space(mut c: Scan) { while c.i < c.s.len() && (c.s.byte(c.i) <= 32u8 || c.s.byte(c.i) == 44u8) { c.i = c.i + 1 } }
+
+fn Scan.digits(mut c: Scan) { while c.i < c.s.len() && is_digit(c.s.byte(c.i)) { c.i = c.i + 1 } }
+
+// Numbers may touch: "1.5.5-3" holds three.
+fn Scan.num(mut c: Scan) -> f64 fails { Bad } {
+    c.space()
+    let from = c.i
+    if c.i < c.s.len() && (c.s.byte(c.i) == 45u8 || c.s.byte(c.i) == 43u8) { c.i = c.i + 1 }
+    c.digits()
+    if c.i < c.s.len() && c.s.byte(c.i) == 46u8 { c.i = c.i + 1; c.digits() }
+    if c.i + 1 < c.s.len() && (c.s.byte(c.i) == 101u8 || c.s.byte(c.i) == 69u8) {
+        let next = c.s.byte(c.i + 1)
+        if is_digit(next) || next == 45u8 || next == 43u8 { c.i = c.i + 2; c.digits() }
+    }
+    let t = c.s[from..c.i].clone()
+    if t.starts_with("+") { t = t[1..t.len()].clone() }
+    if t.ends_with(".") { t.push("0") }
+    let x = read_num(t.replace("-.", "-0."), "SVG")?
+    if x.abs() < 1e12 { x } else { fail bad_file("SVG") }
+}
+
+fn Scan.point(mut c: Scan) -> Vec2 fails { Bad } { let x = c.num()?; v2(x, c.num()?) }
+
+// Arc flags are single digits and may touch the next number.
+fn Scan.flag(mut c: Scan) -> bool fails { Bad } {
+    c.space()
+    if c.i >= c.s.len() || (c.s.byte(c.i) != 48u8 && c.s.byte(c.i) != 49u8) { fail bad_file("SVG") }
+    c.i = c.i + 1
+    c.s.byte(c.i - 1) == 49u8
+}
+
+fn Scan.more(mut c: Scan) -> bool {
+    c.space()
+    c.i < c.s.len() && (is_digit(c.s.byte(c.i)) || c.s.byte(c.i) == 45u8 || c.s.byte(c.i) == 43u8 || c.s.byte(c.i) == 46u8)
+}
+
+// Length in pixels; percentages refer to `full`.
+fn svg_length(t: str, full: f64, fallback: f64) -> f64 fails { Bad } {
+    if t.is_empty() || t == "auto" { return fallback }
+    let c = Scan { s: t.clone(), i: 0 }
+    let x = c.num()?
+    let u = c.s[c.i..c.s.len()].trim()
+    let k = if u == "" || u == "px" { 1.0 } else if u == "mm" { 96.0 / 25.4 } else if u == "cm" { 96.0 / 2.54 } else if u == "in" { 96.0 } else if u == "pt" { 96.0 / 72.0 } else if u == "pc" { 16.0 } else if u == "%" { full / 100.0 } else { fail Bad { msg: "SVG length '${t}' is not supported" } }
+    x * k
+}
+
+fn svg_transform(t: str) -> Flat2 fails { Bad } {
+    let out = FLAT_SAME
+    for part in t.split(")") {
+        let p = part.split("(")
+        if p.len() != 2 { continue }
+        let name = p[0].replace(",", " ").trim()
+        let c = Scan { s: p[1].clone(), i: 0 }
+        let n: Vec<f64> = []
+        while c.more() { n.push(c.num()?) }
+        if n.is_empty() { fail bad_file("SVG") }
+        let y = if n.len() > 1 { n[1] } else { 0.0 }
+        let a = deg_to_rad(n[0])
+        let m = FLAT_SAME
+        if name == "translate" { m.t = v2(n[0], y) } else if name == "scale" { m.cx.x = n[0]; m.cy.y = if n.len() > 1 { y } else { n[0] } } else if name == "rotate" {
+            m = turn2(a)
+            if n.len() == 3 { let o = v2(n[1], n[2]); m.t = o.sub(m.apply(o)) }
+        } else if name == "skewX" { m.cy.x = a.tan() } else if name == "skewY" { m.cx.y = a.tan() } else if name == "matrix" && n.len() == 6 { m = Flat2 { cx: v2(n[0], n[1]), cy: v2(n[2], n[3]), t: v2(n[4], n[5]) } } else { fail Bad { msg: "SVG transform '${name}' is not supported" } }
+        out = out.after(m)
+    }
+    out
+}
+
+// Value of a presentation property, from the style attribute or its own.
+fn svg_style(tag: str, name: str) -> str {
+    for rule in xml_attr(tag, "style").split(";") {
+        let p = rule.split(":")
+        if p.len() == 2 && p[0].trim() == name { return p[1].trim() }
+    }
+    xml_attr(tag, name).trim()
+}
+
+fn attr_or(tag: str, name: str, d: str) -> str { let v = xml_attr(tag, name); if v.is_empty() { d.clone() } else { v } }
+
+// Every shape is rewritten as path data.
+fn svg_shape(name: str, tag: str, w: f64, h: f64) -> str fails { Bad } {
+    if name == "path" { return xml_attr(tag, "d") }
+    if name == "polygon" || name == "polyline" { let p = xml_attr(tag, "points"); return if p.is_empty() { "" } else { "M${p}${if name == "polygon" { "Z" } else { "" }}" } }
+    if name == "line" { return "M${svg_length(xml_attr(tag, "x1"), w, 0.0)?} ${svg_length(xml_attr(tag, "y1"), h, 0.0)?}L${svg_length(xml_attr(tag, "x2"), w, 0.0)?} ${svg_length(xml_attr(tag, "y2"), h, 0.0)?}" }
+    if name == "rect" {
+        let x = svg_length(xml_attr(tag, "x"), w, 0.0)?
+        let y = svg_length(xml_attr(tag, "y"), h, 0.0)?
+        let dx = svg_length(xml_attr(tag, "width"), w, 0.0)?
+        let dy = svg_length(xml_attr(tag, "height"), h, 0.0)?
+        if dx <= 0.0 || dy <= 0.0 { return "" }
+        let rx = std.f64.min(svg_length(attr_or(tag, "rx", xml_attr(tag, "ry")), w, 0.0)?, dx / 2.0)
+        let ry = std.f64.min(svg_length(attr_or(tag, "ry", xml_attr(tag, "rx")), h, 0.0)?, dy / 2.0)
+        if rx <= 0.0 || ry <= 0.0 { return "M${x} ${y}h${dx}v${dy}h${-dx}z" }
+        let a = "a${rx} ${ry} 0 0 1"
+        return "M${x + rx} ${y}h${dx - 2.0 * rx}${a} ${rx} ${ry}v${dy - 2.0 * ry}${a} ${-rx} ${ry}h${2.0 * rx - dx}${a} ${-rx} ${-ry}v${2.0 * ry - dy}${a} ${rx} ${-ry}z"
+    }
+    // circle, ellipse
+    let cx = svg_length(xml_attr(tag, "cx"), w, 0.0)?
+    let cy = svg_length(xml_attr(tag, "cy"), h, 0.0)?
+    let rx = svg_length(xml_attr(tag, if name == "circle" { "r" } else { "rx" }), w, 0.0)?
+    let ry = if name == "circle" { rx } else { svg_length(xml_attr(tag, "ry"), h, 0.0)? }
+    if rx <= 0.0 || ry <= 0.0 { return "" }
+    "M${cx - rx} ${cy}a${rx} ${ry} 0 0 0 ${2.0 * rx} 0a${rx} ${ry} 0 0 0 ${-2.0 * rx} 0z"
+}
+
+// Points of an elliptical arc after `p`, ending exactly on `q`.
+fn svg_arc(d: Drawing, mut out: Vec<Vec2>, p: Vec2, q: Vec2, r: Vec2, tilt: f64, large: bool, sweep: bool) {
+    let rx = r.x.abs()
+    let ry = r.y.abs()
+    if p.sub(q).len() == 0.0 { return }
+    if rx < 1e-12 || ry < 1e-12 { out.push(q); return }
+    let half = turn2(-tilt).apply(p.sub(q).scale(0.5))
+    let l = (half.x / rx) * (half.x / rx) + (half.y / ry) * (half.y / ry)
+    if l > 1.0 { rx = rx * l.sqrt(); ry = ry * l.sqrt(); l = 1.0 }
+    let k = ((1.0 - l) / l).sqrt() * (if large == sweep { -1.0 } else { 1.0 })
+    let c = v2(k * rx * half.y / ry, 0.0 - k * ry * half.x / rx)
+    let a0 = std.f64.atan2((half.y - c.y) / ry, (half.x - c.x) / rx)
+    let da = std.f64.atan2((0.0 - half.y - c.y) / ry, (0.0 - half.x - c.x) / rx) - a0
+    if sweep && da <= 0.0 { da = da + std.f64.TAU }
+    if !sweep && da >= 0.0 { da = da - std.f64.TAU }
+    let mid = p.add(q).scale(0.5)
+    let n = d.steps(da)
+    for i in 1..n {
+        let a = a0 + da * i.to_f64() / n.to_f64()
+        out.push(mid.add(turn2(tilt).apply(v2(c.x + rx * a.cos(), c.y + ry * a.sin()))))
+    }
+    out.push(q)
+}
+
+fn svg_curve(d: Drawing, mut out: Vec<Vec2>, a: Vec2, b: Vec2, c: Vec2, e: Vec2) {
+    let n = std.num.max(d.segs / 4, 4)
+    for i in 1..n {
+        let t = i.to_f64() / n.to_f64()
+        let s = 1.0 - t
+        out.push(a.scale(s * s * s).add(b.scale(3.0 * s * s * t)).add(c.scale(3.0 * s * t * t)).add(e.scale(t * t * t)))
+    }
+    out.push(e)
+}
+
+fn svg_path(mut d: Drawing, data: str, st: SvgState) fails { Bad } {
+    let c = Scan { s: data.clone(), i: 0 }
+    let cur = v2(0.0, 0.0)
+    let start = cur
+    // Control point a smooth curve reflects: cubic, then quadratic.
+    let cubic = cur
+    let quad = cur
+    let pts: Vec<Vec2> = []
+    let cmd: u8 = 0u8
+    loop {
+        c.space()
+        if c.i >= c.s.len() { break }
+        let b = c.s.byte(c.i)
+        if (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) { cmd = b; c.i = c.i + 1 } else if cmd == 0u8 || cmd == 90u8 || cmd == 122u8 { fail bad_file("SVG") }
+        let rel = cmd >= 97u8
+        let o = if rel { cur } else { v2(0.0, 0.0) }
+        let k = if rel { cmd - 32u8 } else { cmd }
+        if k == 90u8 {
+            d.add(pts, true, st.m)?
+            pts = []
+            cur = start
+            cubic = cur
+            quad = cur
+            continue
+        }
+        if k == 77u8 {
+            d.add(pts, st.filled, st.m)?
+            cur = c.point()?.add(o)
+            start = cur
+            pts = [cur]
+            cubic = cur
+            quad = cur
+            // More points after a move are lines.
+            cmd = if rel { 108u8 } else { 76u8 }
+            continue
+        }
+        if pts.is_empty() { pts = [cur] }
+        let from = cur
+        let p = cur
+        let next_cubic: Option<Vec2> = .None
+        let next_quad: Option<Vec2> = .None
+        if k == 76u8 { p = c.point()?.add(o); pts.push(p) } else if k == 72u8 { p = v2(c.num()? + o.x, from.y); pts.push(p) } else if k == 86u8 { p = v2(from.x, c.num()? + o.y); pts.push(p) } else if k == 67u8 || k == 83u8 {
+            let c1 = if k == 67u8 { c.point()?.add(o) } else { from.scale(2.0).sub(cubic) }
+            let c2 = c.point()?.add(o)
+            p = c.point()?.add(o)
+            svg_curve(d, mut pts, from, c1, c2, p)
+            next_cubic = .Some(c2)
+        } else if k == 81u8 || k == 84u8 {
+            let q = if k == 81u8 { c.point()?.add(o) } else { from.scale(2.0).sub(quad) }
+            p = c.point()?.add(o)
+            svg_curve(d, mut pts, from, from.add(q.sub(from).scale(2.0 / 3.0)), p.add(q.sub(p).scale(2.0 / 3.0)), p)
+            next_quad = .Some(q)
+        } else if k == 65u8 {
+            let r = c.point()?
+            let tilt = deg_to_rad(c.num()?)
+            let large = c.flag()?
+            let sweep = c.flag()?
+            p = c.point()?.add(o)
+            svg_arc(d, mut pts, from, p, r, tilt, large, sweep)
+        } else { fail bad_file("SVG") }
+        cur = p
+        cubic = next_cubic.unwrap_or(p)
+        quad = next_quad.unwrap_or(p)
+    }
+    d.add(pts, st.filled, st.m)?
+}
+
+const SVG_HIDDEN: str = " defs clippath mask symbol pattern marker lineargradient radialgradient filter style script title desc metadata foreignobject "
+const SVG_SHAPES: str = " path polygon polyline line rect circle ellipse "
+
+// Returns the size of one drawing unit in meters. The lower left corner of the
+// page becomes the origin.
+fn read_svg(b: Vec<u8>, mut d: Drawing) -> f64 fails { Bad } {
+    let text = text_of(b, "SVG")?.replace("\n", " ").replace("\t", " ").replace("\r", " ")
+    // Comments may hold old markup.
+    let x = ""
+    for piece in text.split("<!--") { x.push(if x.is_empty() { piece } else { let q = piece.split("-->"); if q.len() < 2 { "" } else { piece[q[0].len() + 3..piece.len()] } }) }
+    let stack: Vec<SvgState> = [SvgState { m: FLAT_SAME, filled: true, stroked: false, hidden: false }]
+    let w: f64 = 0.0
+    let h: f64 = 0.0
+    let seen = false
+    for piece in x.split("<") {
+        if piece.is_empty() || piece.starts_with("!") || piece.starts_with("?") { continue }
+        if piece.starts_with("/") { if stack.len() > 1 { stack.truncate(stack.len() - 1) }; continue }
+        let body = piece.split(">")[0]
+        let alone = body.ends_with("/")
+        let tag = " ${if alone { body[0..body.len() - 1] } else { body }} "
+        let full = words(tag)
+        if full.is_empty() { continue }
+        let parts = full[0].split(":")
+        let name = parts[parts.len() - 1].clone()
+        if !seen && name != "svg" { continue }
+        let st = stack[stack.len() - 1]
+        if name == "svg" && !seen {
+            seen = true
+            let c = Scan { s: xml_attr(tag, "viewBox"), i: 0 }
+            let v: Vec<f64> = []
+            while c.more() { v.push(c.num()?) }
+            let size = v2(svg_length(xml_attr(tag, "width"), 0.0, 0.0)?, svg_length(xml_attr(tag, "height"), 0.0, 0.0)?)
+            let corner = v2(0.0, 0.0)
+            w = size.x
+            h = size.y
+            let k: f64 = 1.0
+            if v.len() == 4 && v[2] > 0.0 && v[3] > 0.0 {
+                corner = v2(v[0], v[1])
+                w = v[2]
+                h = v[3]
+                k = if size.x > 0.0 && size.y > 0.0 { std.f64.min(size.x / w, size.y / h) } else if size.x > 0.0 { size.x / w } else if size.y > 0.0 { size.y / h } else { 1.0 }
+            }
+            st.m = Flat2 { cx: v2(k, 0.0), cy: v2(0.0, -k), t: v2(0.0 - corner.x * k, (corner.y + h) * k) }
+        } else if !st.hidden {
+            st.m = st.m.after(svg_transform(xml_attr(tag, "transform"))?)
+        }
+        let fill = svg_style(tag, "fill")
+        if !fill.is_empty() && fill != "inherit" { st.filled = fill != "none" }
+        let stroke = svg_style(tag, "stroke")
+        if !stroke.is_empty() && stroke != "inherit" { st.stroked = stroke != "none" }
+        let lower = name.lower()
+        if svg_style(tag, "display") == "none" || SVG_HIDDEN.contains(" ${lower} ") { st.hidden = true }
+        if !st.hidden {
+            if name == "text" || name == "image" || name == "use" || (name == "svg" && stack.len() > 1) { d.skip("<${name}>"); st.hidden = true }
+            // Shapes without fill or stroke are invisible guides.
+            if SVG_SHAPES.contains(" ${name} ") && (st.filled || st.stroked) { svg_path(mut d, svg_shape(name, tag, w, h)?, SvgState { m: st.m, filled: st.filled && name != "line", stroked: st.stroked, hidden: false })? }
+        }
+        if !alone { stack.push(st) }
+        if stack.len() > 256 { fail bad_file("SVG") }
+    }
+    if !seen { fail bad_file("SVG") }
+    0.0254 / 96.0
+}
+
+// ---- DXF ----
+
+struct DxfEntity { kind: str, codes: Vec<(u64, str)> }
+
+fn DxfEntity.text(e: DxfEntity, code: u64) -> str {
+    for c in e.codes { if c.0 == code { return c.1.clone() } }
+    ""
+}
+
+fn dxf_num(t: str) -> f64 fails { Bad } {
+    let x = read_num(t, "DXF")?
+    if x.abs() < 1e12 { x } else { fail bad_file("DXF") }
+}
+
+fn DxfEntity.num(e: DxfEntity, code: u64, fallback: f64) -> f64 fails { Bad } { let t = e.text(code); if t.is_empty() { fallback } else { dxf_num(t)? } }
+
+fn DxfEntity.all(e: DxfEntity, code: u64) -> Vec<f64> fails { Bad } {
+    let out: Vec<f64> = []
+    for c in e.codes { if c.0 == code { out.push(dxf_num(c.1)?) } }
+    out
+}
+
+fn DxfEntity.point(e: DxfEntity, code: u64) -> Vec2 fails { Bad } { v2(e.num(code, 0.0)?, e.num(code + 10, 0.0)?) }
+
+fn DxfEntity.bit(e: DxfEntity, code: u64, bit: u64) -> bool fails { Bad } { (e.num(code, 0.0)?.abs().to_u64() / bit) % 2 == 1 }
+
+struct DxfBlock { base: Vec2, items: Vec<DxfEntity> }
+
+struct Dxf { blocks: Map<str, DxfBlock>, budget: u64 }
+
+// Returns the size of one drawing unit in meters.
+fn read_dxf(b: Vec<u8>, mut d: Drawing, unit: f64) -> f64 fails { Bad } {
+    if b.len() > 18 && std.bytes.find(b, 0, 18, "AutoCAD Binary DXF") == 0 { fail Bad { msg: "binary DXF is not supported; save the drawing as ASCII DXF" } }
+    let rows: Vec<str> = []
+    // Old files are not UTF-8, but only names and texts use other letters.
+    for l in std.text.from_utf8_lossy(b).lines() { rows.push(l.trim()) }
+    let all: Vec<DxfEntity> = []
+    for i in 0..rows.len() / 2 {
+        let code = std.num.parse_u64(rows[2 * i]) catch { _ => if rows[2 * i].starts_with("-") { continue } else { fail bad_file("DXF") } }
+        if code == 0 { all.push(DxfEntity { kind: rows[2 * i + 1].clone(), codes: [] }) } else if !all.is_empty() { all[all.len() - 1].codes.push((code, rows[2 * i + 1].clone())) }
+    }
+    let k = unit
+    let f = Dxf { blocks: Map.new(), budget: 100000 }
+    let model: Vec<DxfEntity> = []
+    let section = ""
+    let block = ""
+    let cur = DxfBlock { base: v2(0.0, 0.0), items: [] }
+    for e in all {
+        if e.kind == "SECTION" {
+            section = e.text(2)
+            if section == "HEADER" {
+                for i in 1..e.codes.len() { if e.codes[i - 1].1 == "$$INSUNITS" { k = dxf_unit(e.codes[i].1, unit) } }
+            }
+            continue
+        }
+        if e.kind == "ENDSEC" { section = ""; continue }
+        if section == "BLOCKS" {
+            if e.kind == "BLOCK" { block = e.text(2); cur = DxfBlock { base: e.point(10)?, items: [] } } else if e.kind == "ENDBLK" { f.blocks.insert(block.clone(), cur.clone()) } else { cur.items.push(e.clone()) }
+        } else if section == "ENTITIES" { model.push(e.clone()) }
+    }
+    f.draw(mut d, model, FLAT_SAME, 0)?
+    k
+}
+
+// Unit codes of $INSUNITS; unknown or absent means the unit of the script.
+fn dxf_unit(code: str, unit: f64) -> f64 {
+    let codes = ["1", "2", "4", "5", "6", "9", "10", "13", "14"]
+    let sizes: Vec<f64> = [0.0254, 0.3048, 0.001, 0.01, 1.0, 0.0000254, 0.9144, 0.000001, 0.1]
+    for i in 0..codes.len() { if codes[i] == code { return sizes[i] } }
+    unit
+}
+
+// Vertices with bulges: a bulge is the tangent of a quarter of the arc angle.
+fn bulged(d: Drawing, pts: Vec<Vec2>, bulges: Vec<f64>, closed: bool) -> Vec<Vec2> {
+    let out: Vec<Vec2> = []
+    let n = pts.len()
+    for i in 0..n {
+        out.push(pts[i])
+        if bulges[i].abs() < 1e-9 || (i + 1 == n && !closed) { continue }
+        let p = pts[i]
+        let q = pts[(i + 1) % n]
+        let g = bulges[i]
+        let side = q.sub(p)
+        let c = p.add(q).scale(0.5).add(v2(-side.y, side.x).scale((1.0 - g * g) / (4.0 * g)))
+        let a0 = std.f64.atan2(p.y - c.y, p.x - c.x)
+        let da = 4.0 * g.atan()
+        let steps = d.steps(da)
+        for s in 1..steps { let a = a0 + da * s.to_f64() / steps.to_f64(); out.push(c.add(v2(a.cos(), a.sin()).scale(p.sub(c).len()))) }
+    }
+    out
+}
+
+fn Dxf.draw(mut f: Dxf, mut d: Drawing, items: Vec<DxfEntity>, m: Flat2, depth: u64) fails { Bad } {
+    if depth > 16 { fail Bad { msg: "DXF blocks are nested too deeply" } }
+    let i: u64 = 0
+    while i < items.len() {
+        let e = items[i].clone()
+        i = i + 1
+        if f.budget == 0 { fail Bad { msg: "the DXF drawing has more than 100000 entities" } }
+        f.budget = f.budget - 1
+        // Hidden, or on a paper layout.
+        let off = e.num(60, 0.0)? == 1.0 || e.num(67, 0.0)? == 1.0
+        // Entities drawn from below are mirrored.
+        let own = m
+        if e.num(230, 1.0)? < 0.0 && e.kind != "LINE" && e.kind != "SPLINE" && e.kind != "ELLIPSE" { own.cx = m.cx.scale(-1.0) }
+        if e.kind == "POLYLINE" {
+            let pts: Vec<Vec2> = []
+            let bulges: Vec<f64> = []
+            while i < items.len() && items[i].kind == "VERTEX" {
+                if !items[i].bit(70, 16)? { pts.push(items[i].point(10)?); bulges.push(items[i].num(42, 0.0)?) }
+                i = i + 1
+            }
+            if off { continue }
+            if e.bit(70, 16)? || e.bit(70, 64)? { d.skip("3D mesh"); continue }
+            let closed = e.bit(70, 1)?
+            d.add(bulged(d, pts, bulges, closed), closed, own)?
+            continue
+        }
+        if off || e.kind == "SEQEND" || e.kind == "VIEWPORT" || e.kind == "ATTDEF" || e.kind == "ATTRIB" || e.kind == "POINT" { continue }
+        if e.kind == "LINE" { d.add([e.point(10)?, e.point(11)?], false, own)? } else if e.kind == "LWPOLYLINE" {
+            let pts: Vec<Vec2> = []
+            let bulges: Vec<f64> = []
+            for c in e.codes {
+                if c.0 == 10 { pts.push(v2(dxf_num(c.1)?, 0.0)); bulges.push(0.0) }
+                if pts.is_empty() { continue }
+                if c.0 == 20 { pts[pts.len() - 1].y = dxf_num(c.1)? }
+                if c.0 == 42 { bulges[pts.len() - 1] = dxf_num(c.1)? }
+            }
+            let closed = e.bit(70, 1)?
+            d.add(bulged(d, pts, bulges, closed), closed, own)?
+        } else if e.kind == "CIRCLE" { d.add(arc_points(e.point(10)?, e.num(40, 0.0)?, 0.0, std.f64.TAU, d.segs, false), true, own)? } else if e.kind == "ARC" {
+            let from = deg_to_rad(e.num(50, 0.0)?)
+            let span = deg_to_rad(e.num(51, 360.0)?) - from
+            while span <= 1e-12 { span = span + std.f64.TAU }
+            d.add(arc_points(e.point(10)?, e.num(40, 0.0)?, from, from + span, d.steps(span), true), false, own)?
+        } else if e.kind == "ELLIPSE" {
+            let major = e.point(11)?
+            let k = e.num(40, 1.0)? * (if e.num(230, 1.0)? < 0.0 { -1.0 } else { 1.0 })
+            let from = e.num(41, 0.0)?
+            let span = e.num(42, std.f64.TAU)? - from
+            while span <= 1e-12 { span = span + std.f64.TAU }
+            let whole = span > std.f64.TAU - 1e-6
+            let at = Flat2 { cx: major, cy: v2(-major.y, major.x).scale(k), t: e.point(10)? }
+            d.add(arc_points(v2(0.0, 0.0), 1.0, from, from + span, d.steps(span), !whole), whole, m.after(at))?
+        } else if e.kind == "SPLINE" {
+            let x = e.all(10)?
+            let y = e.all(20)?
+            let w = e.all(41)?
+            if x.is_empty() { d.skip("SPLINE without control points"); continue }
+            d.add(spline_points(d, x, y, if w.len() == x.len() { w } else { Vec.filled<f64>(x.len(), 1.0) }, e.all(40)?, e.num(71, 3.0)?.abs().to_u64())?, false, own)?
+        } else if e.kind == "INSERT" {
+            let .Some(b) = f.blocks.lookup(e.text(2)) else { fail Bad { msg: "the DXF drawing uses an unknown block '${e.text(2)}'" } }
+            let place = turn2(deg_to_rad(e.num(50, 0.0)?))
+            let sx = e.num(41, 1.0)?
+            let sy = e.num(42, 1.0)?
+            for c in 0..std.num.clamp(e.num(70, 1.0)?.abs().to_u64(), 1, 1000) {
+                for r in 0..std.num.clamp(e.num(71, 1.0)?.abs().to_u64(), 1, 1000) {
+                    let step = place.apply(v2(c.to_f64() * e.num(44, 0.0)?, r.to_f64() * e.num(45, 0.0)?))
+                    let q = Flat2 { cx: place.cx.scale(sx), cy: place.cy.scale(sy), t: v2(0.0, 0.0) }
+                    q.t = e.point(10)?.add(step).sub(q.apply(b.base))
+                    f.draw(mut d, b.items, own.after(q), depth + 1)?
+                }
+            }
+        } else { d.skip(e.kind) }
+    }
+}
+
+// Points of a rational B-spline with explicit knots (de Boor).
+fn spline_points(d: Drawing, x: Vec<f64>, y: Vec<f64>, w: Vec<f64>, knots: Vec<f64>, deg: u64) -> Vec<Vec2> fails { Bad } {
+    let n = x.len()
+    if deg < 1 || deg > 16 || n <= deg || y.len() != n || knots.len() != n + deg + 1 { fail bad_file("DXF") }
+    let out: Vec<Vec2> = []
+    let steps = std.num.max(d.segs / 4, 4)
+    for s in deg..n {
+        if knots[s + 1] <= knots[s] { continue }
+        for i in 0..=steps {
+            // Spans share their end points.
+            if i == 0 && !out.is_empty() { continue }
+            let u = knots[s] + (knots[s + 1] - knots[s]) * i.to_f64() / steps.to_f64()
+            let p: Vec<Vec3> = []
+            for j in s - deg..=s { p.push(v3(x[j] * w[j], y[j] * w[j], w[j])) }
+            for r in 1..=deg {
+                for back in 0..=deg - r {
+                    let j = deg - back
+                    let lo = knots[s - deg + j]
+                    let wide = knots[s + 1 + j - r] - lo
+                    p[j] = p[j - 1].lerp(p[j], if wide > 0.0 { (u - lo) / wide } else { 0.0 })
+                }
+            }
+            if p[deg].z <= 0.0 { fail bad_file("DXF") }
+            out.push(v2(p[deg].x / p[deg].z, p[deg].y / p[deg].z))
+        }
+    }
+    out
+}
+
+fn outline_of(path: str, text: str) -> Outline fails { Bad } { import_outline(path, std.bytes.of_str(text), 0.001, 64)? }
+
+test "svg shapes, holes, units and transforms" {
+    // 100 px wide page shown 50 mm wide: one user unit is half a millimeter.
+    let page = "<svg xmlns='x' width=\"50mm\" height=\"50mm\" viewBox=\"0 0 100 100\">"
+    let r = outline_of("a.svg", "${page}<path d='M0 0h24v24H0z' fill='none'/><g transform='translate(10,10)'><rect width='40' height='20'/><circle cx='20' cy='10' r='5'/></g></svg>")?
+    assert r.sketch.loops.len() == 2 && r.notes.is_empty()
+    assert (r.sketch.area() - (200.0 - 6.25 * std.f64.PI)).abs() < 0.05
+    // Up is up: the rectangle ends 5 mm below the top of the page.
+    let b = loop_box(r.sketch.loops[0])
+    assert (b.max.y - 45.0).abs() < 1e-9 && (b.min.x - 5.0).abs() < 1e-9
+    let mm = "<svg width=\"96\" height=\"96\">"
+    // Compact path data, relative commands and curves: a circle in four ways.
+    let k = 25.4 / 96.0
+    let want = std.f64.PI * 100.0 * k * k
+    for p in ["M10 20a10 10 0 1120 0 10 10 0 11-20 0z", "M10,20A10,10,0,0,1,30,20A10,10,0,0,1,10,20", "M20 10c5.523 0 10 4.477 10 10s-4.477 10-10 10-10-4.477-10-10 4.477-10 10-10z"] {
+        assert (outline_of("a.svg", "${mm}<path d=\"${p}\"/></svg>")?.sketch.area() - want).abs() < 0.01 * want
+    }
+    assert (outline_of("a.svg", "${mm}<!-- <rect width='9' height='9'/> --><g fill='none' stroke='red'><path d='M0 0L10 0'/><path d='M10 10L10 0'/><path d='M10 10L0 0'/></g></svg>")?.sketch.area() - 50.0 * k * k).abs() < 1e-9
+    assert outline_of("a.svg", "${mm}<rect width='9' height='9'/><text>hi</text></svg>")?.notes.len() == 1
+    assert (try outline_of("a.svg", "${mm}<text>hi</text></svg>")).is_err()
+    assert (try outline_of("a.svg", "${mm}<rect width='9' height='9'/><rect x='5' y='5' width='9' height='9'/></svg>")).is_err()
+}
+
+fn dxf_text(header: str, blocks: str, body: str) -> str {
+    let out = "0 SECTION 2 HEADER ${header} 0 ENDSEC 0 SECTION 2 BLOCKS ${blocks} 0 ENDSEC 0 SECTION 2 ENTITIES ${body} 0 ENDSEC 0 EOF"
+    out.replace("  ", " ").replace(" ", "\n")
+}
+
+test "dxf entities, blocks and units" {
+    // A slot from two lines and two arcs, in centimeters.
+    let slot = "0 LINE 10 0 20 0 11 4 21 0 0 ARC 10 4 20 1 40 1 50 270 51 90 0 LINE 10 0 20 2 11 4 21 2 0 ARC 10 0 20 1 40 1 50 90 51 270"
+    let s = outline_of("a.dxf", dxf_text("9 $$INSUNITS 70 5", "", slot))?
+    assert s.sketch.loops.len() == 1 && (s.sketch.area() - 100.0 * (8.0 + std.f64.PI)).abs() < 1.0
+    // The same slot with bulges, and a round hole from a block placed twice.
+    let hole = "0 BLOCK 2 H 10 1 20 0 0 CIRCLE 10 1 20 0 40 0.5 0 ENDBLK"
+    let poly = "0 LWPOLYLINE 90 4 70 1 10 0 20 0 10 4 20 0 42 1 10 4 20 2 10 0 20 2 42 1 0 INSERT 2 H 10 1 20 1 0 INSERT 2 H 10 3 20 1 41 0.5 42 0.5"
+    let p = outline_of("a.dxf", dxf_text("", hole, poly))?
+    assert p.sketch.loops.len() == 3 && (p.sketch.area() - (8.0 + std.f64.PI * (1.0 - 0.25 - 0.0625))).abs() < 0.02
+    // A quarter circle as a rational spline, closed by two lines.
+    let arc = "0 SPLINE 71 2 40 0 40 0 40 0 40 1 40 1 40 1 10 1 20 0 41 1 10 1 20 1 41 0.70710678 10 0 20 1 41 1 0 LINE 10 0 20 1 11 0 21 0 0 LINE 10 0 20 0 11 1 21 0"
+    assert (outline_of("a.dxf", dxf_text("", "", arc))?.sketch.area() - std.f64.PI / 4.0).abs() < 2e-3
+    assert (try outline_of("a.dxf", dxf_text("", "", "0 LINE 10 0 20 0 11 4 21 0"))).is_err()
+}
+
+test "broken drawings are rejected, never trusted" {
+    let good: Vec<(str, str)> = [("a.svg", "<svg viewBox=\"0 0 9 9\"><g transform=\"rotate(3)\"><path d=\"M0 0h5v5a1 1 0 0 1-2 1z\"/></g></svg>"), ("a.dxf", dxf_text("", "0 BLOCK 2 H 0 CIRCLE 10 9 20 9 40 1 0 ENDBLK", "0 INSERT 2 H 0 LWPOLYLINE 70 1 10 0 20 0 42 1 10 4 20 0"))]
+    for g in good {
+        let b = std.bytes.of_str(g.1)
+        assert import_outline(g.0, b.clone(), 0.001, 32)?.sketch.area() > 0.0
+        for i in 0..b.len() {
+            let _ = try import_outline(g.0, b[0..i].to_vec(), 0.001, 32)
+            for x in [255u8, 57u8, 45u8, 60u8] { let odd = b.clone(); odd[i] = x; let _ = try import_outline(g.0, odd, 0.001, 32) }
+        }
+    }
+}

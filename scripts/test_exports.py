@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     assert "holes=1" in run("inspect", expr).stdout
     assert "holes=1" in run("inspect", "-", stdin=expr).stdout
-    for ext in ("obj", "stl", "step", "glb", "3mf", "ply", "off", "svg"):
+    for ext in ("obj", "stl", "step", "glb", "usdz", "3mf", "ply", "off", "svg"):
         run("export", expr, root / f"part.{ext}")
         assert (root / f"part.{ext}").stat().st_size > 0
 
@@ -82,6 +82,23 @@ with tempfile.TemporaryDirectory() as tmp:
     run("inspect", 'box(1) | mat("m", texture="")')
     (root / "cut.jpg").write_bytes((textures / "bricks.jpg").read_bytes()[:40000])
     assert "damaged JPEG" in run("inspect", f'box(1) | mat("m", texture="{root}/cut.jpg")', succeeds=False).stderr
+    # USDZ: stored entries whose contents start on 64-byte boundaries, scene first.
+    run("export", examples / "textured.sculta", root / "scene.usdz", "--scene")
+    with zipfile.ZipFile(root / "scene.usdz") as archive:
+        assert archive.testzip() is None
+        layer = archive.read("scene.usda").decode()
+        assert archive.namelist()[0] == "scene.usda" and set(re.findall(r"@([^@]+)@", layer)) == set(archive.namelist()[1:])
+        raw = (root / "scene.usdz").read_bytes()
+        for info in archive.infolist():
+            name, extra = struct.unpack_from("<HH", raw, info.header_offset + 26)
+            assert info.compress_type == 0 and (info.header_offset + 30 + name + extra) % 64 == 0, info.filename
+
+    # Drawings: exact arcs survive into STEP, and leftovers are reported.
+    run("export", examples / "drawings.sculta", root / "plate.step", "--part", "plate")
+    assert (root / "plate.step").read_text().count("CYLINDRICAL_SURFACE(") == 16
+    (root / "logo.svg").write_text('<svg width="10mm" height="10mm"><rect width="5mm" height="5mm"/><text>x</text></svg>')
+    out = run("inspect", "-", stdin=f'units("mm")\na = load("{root}/logo.svg") | extrude2d(0, 2)').stdout
+    assert "volume=50 " in out and "<text>, which was ignored" in out
 
     # Every example evaluates, renders and exports.
     for script in sorted(examples.glob("*.sculta")):

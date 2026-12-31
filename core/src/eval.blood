@@ -588,7 +588,7 @@ fn Session.call(mut s: Session, name: str, move a: Args, subject: Option<Value>)
     fail unknown_function(name)
 }
 
-const FUNCTIONS: str = "box cyl cone sphere ellipsoid capsule icosphere torus revolve arc_tube tube extrude2d pipe gear loft facets thread sweep text3d hull rect2d circle2d ellipse2d slot2d regpoly2d fillet2d chamfer2d offset2d union2d cut2d intersect2d text2d bezier nurbs add cut intersect union smooth_add smooth_cut smooth_intersect bevel shell solidify extrude inset subsurf move rot scale align align_z0 on mirror array radial mat color smooth flat deform bisect repair remesh group inst uv_map box_uv unwrap load camera sun units assert volume surface_area size_x size_y size_z section section_loops section_area clearance grounded connected swing_clear slide_clear checkpoint rollback undo del sin cos tan asin acos atan atan2 sqrt abs floor ceil round min max clamp pow rand len sum range deg rad exp log"
+const FUNCTIONS: str = "box cyl cone sphere ellipsoid capsule icosphere torus revolve arc_tube tube extrude2d pipe gear loft facets thread sweep text3d hull rect2d circle2d ellipse2d slot2d regpoly2d fillet2d chamfer2d offset2d union2d cut2d intersect2d text2d bezier nurbs add cut intersect union smooth_add smooth_cut smooth_intersect bevel shell solidify extrude inset subsurf move rot scale align align_z0 on mirror array radial mat color smooth flat deform bisect repair remesh decimate group inst uv_map box_uv unwrap load camera sun units assert volume surface_area size_x size_y size_z section section_loops section_area clearance grounded connected swing_clear slide_clear checkpoint rollback undo del sin cos tan asin acos atan atan2 sqrt abs floor ceil round min max clamp pow rand len sum range deg rad exp log"
 
 fn unknown_function(name: str) -> Bad {
     let near = ""
@@ -710,9 +710,19 @@ fn from_points3(p: Vec<Vec3>) -> Value {
 }
 
 // 2D profile constructors.
-fn Session.profile(s: Session, name: str, a: Args) -> Option<Value> fails { Bad } {
+fn Session.profile(mut s: Session, name: str, a: Args) -> Option<Value> fails { Bad } {
     let loop1: Vec<Vec2> = []
     let at: Option<Value> = .None
+    if (name == "load" || name == "import") && !a.pos.is_empty() {
+        // Drawings give a profile; meshes are read by primitive().
+        let .Text { s: path } = a.pos[0] else { return .None }
+        if !OUTLINE_FORMATS.split(", ").contains(extension(path)) { return .None }
+        let b = bind(name, "path|file segs|segments", a)?
+        let .Some(bytes) = s.files.lookup(path) else { fail Bad { msg: "load(): cannot read '${path}'" } }
+        let got = import_outline(path, bytes, s.st.unit, b.count(1, 32, 4, 512)?)?
+        for n in got.notes { s.notes.push(n.clone()) }
+        return .Some(Value.Flat { s: got.sketch.clone() })
+    }
     if name == "rect2d" {
         let b = bind(name, "w|width h|height at|center r|radius segs|segments", a)?
         at = b.vals[2].clone()
@@ -1042,7 +1052,7 @@ fn Bound.unit_range(b: Bound, i: u64, d: f64) -> f64 fails { Bad } {
 
 // Operators on a solid. The subject keeps its group and shading settings.
 fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Option<Value> fails { Bad } {
-    let known = " add union cut sub diff intersect smooth_add sadd smooth_cut scut smooth_intersect sintersect bevel shell solidify extrude inset subsurf subdiv move translate rot rotate scale align align_z0 on place_on mirror array pattern_linear radial pattern_radial mat material color smooth flat deform bisect repair remesh group inst instance uv_map box_uv unwrap uv "
+    let known = " add union cut sub diff intersect smooth_add sadd smooth_cut scut smooth_intersect sintersect bevel shell solidify extrude inset subsurf subdiv move translate rot rotate scale align align_z0 on place_on mirror array pattern_linear radial pattern_radial mat material color smooth flat deform bisect repair remesh decimate lod group inst instance uv_map box_uv unwrap uv "
     if !known.contains(" ${name} ") { return .None }
     let part = s.as_part(sub, "${name}()")?
     let m = part.mesh.clone()
@@ -1184,6 +1194,17 @@ fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Optio
     } else if name == "repair" {
         let b = bind(name, "weld_tol|tol fill_holes", a)?
         part.mesh = repair_mesh(m, b.at_least_zero(0, 0.0)?, b.flag(1, true)?)
+    } else if name == "decimate" || name == "lod" {
+        let b = bind(name, "ratio faces|target_faces", a)?
+        let ratio = b.num_or(0, 0.5)?
+        if ratio <= 0.0 || ratio > 1.0 { fail Bad { msg: "${b.what(0)} goes from 0 (excluded) to 1, got ${trim_num(ratio)}" } }
+        if b.vals[0].is_some() && b.vals[1].is_some() { fail Bad { msg: "${name}() takes 'ratio' or 'faces', not both" } }
+        let target = if b.vals[1].is_some() { b.count(1, 4, 4, 1000000)? } else { std.num.max((m.tris.len().to_f64() * ratio).round().to_u64(), 4) }
+        part.mesh = decimate_mesh(m, target)?
+        if part.mesh.tris.len() > target { s.notes.push("${name}(): stopped at ${part.mesh.tris.len()} faces instead of ${target}: going further would break the shape") }
+        let change = 100.0 * (part.mesh.volume() / m.volume() - 1.0).abs()
+        if change > 2.0 { s.notes.push("${name}(): the volume changed by ${trim_num((change * 10.0).round() / 10.0)}%; keep more faces to stay closer to the shape") }
+        if has_self_intersections(part.mesh) && !has_self_intersections(m) { s.notes.push("${name}(): surfaces now cross each other; keep more faces") }
     } else if name == "remesh" {
         part.mesh = remesh(m, bind(name, "voxel_size|size", a)?.at_least_zero(0, 0.0)?)?
     } else if name == "group" {

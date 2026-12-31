@@ -8,7 +8,7 @@ Input: a script file (.sculta), a mesh (glb, obj, stl, 3mf, ply, off), - for std
 
   inspect <input>            Check parts: closed, volume, size
   lint <input>               Find thin walls, overlaps, floating parts
-  export <input> <file>      Write glb, obj, stl, 3mf, step, ply, off or svg (alias: convert)
+  export <input> <file>      Write glb, usdz, obj, stl, 3mf, step, ply, off or svg (alias: convert)
   render <input> <file.png>  CPU render: fast preview, or path tracing with --samples
   gpu <input> <file.png>     One GPU frame, without a window
   view <input>               Interactive GPU window (drag, arrows, wheel, space, esc)

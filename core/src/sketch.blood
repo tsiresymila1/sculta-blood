@@ -55,7 +55,12 @@ pub fn triangulate(loops: Vec<Vec<Vec2>>) -> Vec<[u64; 3]> {
             if owned { holes.push(h) }
         }
         holes.sort_by({ (a: u64, b: u64) -> std.Ordering => order_f64(max_x(loops[b]), max_x(loops[a])) })
-        for h in holes { ring = bridge(pts, ring, base[h], loops[h].len()) }
+        for i in 0..holes.len() {
+            let walls: Vec<(u64, u64)> = []
+            for k in 0..ring.len() { walls.push((ring[k], ring[(k + 1) % ring.len()])) }
+            for h in holes.slice(i, holes.len()) { for k in 0..loops[h].len() { walls.push((base[h] + k, base[h] + (k + 1) % loops[h].len())) } }
+            ring = bridge(pts, ring, base[holes[i]], loops[holes[i]].len(), walls)
+        }
         clip_ears(pts, ring, mut out)
     }
     out
@@ -67,8 +72,9 @@ fn max_x(l: Vec<Vec2>) -> f64 {
     x
 }
 
-// Join a hole to the ring through its rightmost vertex.
-fn bridge(p: Vec<Vec2>, ring: Vec<u64>, start: u64, n: u64) -> Vec<u64> {
+// Join a hole to the ring through its rightmost vertex, clear of all `walls`:
+// edges of the ring and of every hole still to be joined.
+fn bridge(p: Vec<Vec2>, ring: Vec<u64>, start: u64, n: u64, walls: Vec<(u64, u64)>) -> Vec<u64> {
     let m = start
     for i in start..start + n { if p[i].x > p[m].x { m = i } }
     let best: u64 = 0
@@ -84,7 +90,12 @@ fn bridge(p: Vec<Vec2>, ring: Vec<u64>, start: u64, n: u64) -> Vec<u64> {
         let ok = if orient2(a, q, b) >= 0.0 { left && right } else { left || right }
         if !ok { continue }
         let clear = true
-        for k in 0..ring.len() { if crosses(p[m], q, p[ring[k]], p[ring[(k + 1) % ring.len()]]) { clear = false; break } }
+        for w in walls {
+            if crosses(p[m], q, p[w.0], p[w.1]) { clear = false; break }
+            // Nor may it run through a vertex.
+            let v = p[w.0]
+            if orient2(p[m], q, v) == 0.0 && v.sub(p[m]).dot(q.sub(v)) > 0.0 { clear = false; break }
+        }
         if clear { best = i; best_d = d }
     }
     let out: Vec<u64> = []
@@ -313,6 +324,16 @@ test "triangulation covers a region with holes" {
     let m = extrude_mesh(s, 0.0, 2.0) catch { Bad { .. } => Mesh.empty() }
     assert is_closed_oriented(m)
     assert (m.volume() - 2.0 * s.area()).abs() < 1e-9
+}
+
+test "triangulation of holes in rows" {
+    // Holes level with each other and with the corners of the outline.
+    for n in [16u64, 32, 48, 64] {
+        let s = Sketch { loops: [rect_loop(80.0, 50.0), reversed(slot_loop(30.0, 10.0, n))] }
+        for x in [-32.0f64, -16.0, 16.0, 32.0] { for y in [-17.0f64, 0.0, 17.0] { if y != 0.0 || x.abs() > 20.0 { s.loops.push(reversed(Sketch { loops: [circle_points(2.2, n)] }.translate(v2(x, y)).loops[0])) } } }
+        let m = extrude_mesh(s, 0.0, 1.0)?
+        assert is_closed_oriented(m) && (m.volume() - s.area()).abs() < 1e-8 && !has_self_intersections(m)
+    }
 }
 
 test "2d booleans" {

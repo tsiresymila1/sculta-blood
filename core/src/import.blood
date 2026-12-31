@@ -15,7 +15,7 @@ pub fn extension(path: str) -> str {
 // Read a mesh file. Coordinates end up in scene units, Z up.
 pub fn import_file(path: str, bytes: Vec<u8>, unit: f64) -> Imported fails { Bad } {
     let e = extension(path)
-    let out = if e == "stl" { import_stl(bytes)? } else if e == "obj" { import_obj(bytes)? } else if e == "ply" { import_ply(bytes)? } else if e == "off" { import_off(bytes)? } else if e == "glb" { import_glb(bytes, unit)? } else if e == "3mf" { import_3mf(bytes, unit)? } else { fail Bad { msg: "cannot import '${path}': supported formats are ${IMPORT_FORMATS}" } }
+    let out = if e == "stl" { import_stl(bytes)? } else if e == "obj" { import_obj(bytes)? } else if e == "ply" { import_ply(bytes)? } else if e == "off" { import_off(bytes)? } else if e == "glb" { import_glb(bytes, unit)? } else if e == "3mf" { import_3mf(bytes, unit)? } else { fail Bad { msg: "cannot import '${path}': supported formats are ${IMPORT_FORMATS}, and ${OUTLINE_FORMATS} as profiles" } }
     if out.mesh.tris.is_empty() { fail Bad { msg: "'${path}' contains no triangles" } }
     if out.mesh.tris.len() > 2000000 { fail Bad { msg: "'${path}' has more than 2000000 triangles" } }
     if !valid_coordinates(out.mesh) { fail Bad { msg: "'${path}' has invalid coordinates or indices" } }
@@ -378,11 +378,14 @@ fn unzip(b: Vec<u8>, suffix: str) -> Vec<u8> fails { Bad } {
 }
 
 fn xml_attr(tag: str, name: str) -> str {
-    let key = " ${name}=\""
-    let i = tag.find(key) catch { NotFound {} => return "" }
-    let rest = tag[i + key.len()..tag.len()]
-    let j = rest.find("\"") catch { NotFound {} => return "" }
-    rest[0..j].clone()
+    for quote in ["\"", "'"] {
+        let key = " ${name}=${quote}"
+        let i = tag.find(key) catch { NotFound {} => continue }
+        let rest = tag[i + key.len()..tag.len()]
+        let j = rest.find(quote) catch { NotFound {} => return "" }
+        return rest[0..j].clone()
+    }
+    ""
 }
 
 fn import_3mf(b: Vec<u8>, unit: f64) -> Imported fails { Bad } {

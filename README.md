@@ -39,16 +39,25 @@ mur = box(5, 0.5, 2.4)
 
 Modes de `uv_map` : `box`, `planar`, `fit` (image entière sur la pièce), `cylinder`, `sphere` ; `scale` est en répétitions par unité. Sans placement, `box` est utilisé. Les chemins sont relatifs au script et doivent y figurer en clair.
 
+## Dessins SVG et DXF
+
+```text
+units("mm")
+plaque = load("plaque.dxf", segs=64) | extrude2d(0, 4)
+```
+
+Un contour fermé devient un profil, un contour intérieur un trou. L'échelle vient du fichier (taille de page SVG, `$INSUNITS` DXF) ; un DXF sans unité prend celle du script. Lignes et arcs DXF séparés sont raccordés bout à bout. Ce qui est ignoré est signalé. Exemple : `examples/drawings.sculta`.
+
 ## Fonctions
 
 - **Modélisation** : 20 primitives, profils 2D (congés, offset, booléens), lofts, balayages, lathe, filetages, engrenages, texte, enveloppe convexe, Bézier/NURBS.
-- **Opérations** : booléens francs ou lissés, `bevel` (chanfrein et congé), `shell`, `extrude`, `inset`, `deform`, `subsurf`, `mirror`, `array`, `radial`, `bisect`, `repair`, `remesh`.
+- **Opérations** : booléens francs ou lissés, `bevel` (chanfrein et congé), `shell`, `extrude`, `inset`, `deform`, `subsurf`, `mirror`, `array`, `radial`, `bisect`, `repair`, `remesh`, `decimate`.
 - **Script** : variables, macros `def`, listes en compréhension, unités, `assert`, contrôles de jeu et de collision. Un script en échec laisse la session intacte et indique la ligne et la cause.
 - **Textures** : images PNG et JPEG avec relief (`normal_map`) et rugosité (`rough_map`), placées par `uv_map` ou dépliées par `unwrap`. Elles suivent la pièce à travers les booléens et les déplacements.
 - **Rendu CPU** : lancer de rayons multithread. Aperçu sans bruit, ou path tracing avec `--samples` : verre, métaux, émission, éclairage `.hdr` avec `--env`, fond transparent, vues normées et planche 4 vues.
 - **Rendu GPU** : wgpu avec MSAA et ombres, même caméra et mêmes matériaux que le CPU ; fenêtre interactive (`view`) ou image (`gpu`).
-- **Export** : GLB (matériaux, textures, groupes, normales), OBJ + MTL + textures, STL, 3MF (couleurs), STEP (surfaces exactes), PLY, OFF, plan coté SVG.
-- **Import** avec `load("…")` : GLB, OBJ, STL, 3MF, PLY, OFF.
+- **Export** : GLB et USDZ (matériaux, textures, groupes, normales ; USDZ pour Quick Look sur iPhone et Mac), OBJ + MTL + textures, STL, 3MF (couleurs), STEP (surfaces exactes), PLY, OFF, plan coté SVG.
+- **Import** avec `load("…")` : GLB, OBJ, STL, 3MF, PLY, OFF, et les contours SVG ou DXF comme profils 2D.
 - **Contrôle** : `lint` signale parois fines, chevauchements et pièces flottantes.
 
 ## Construire et tester
@@ -110,7 +119,10 @@ L'export suit la surface exacte de chaque face à travers les booléens, `bevel`
 - Les booléens lissés et `remesh` passent par une grille de voxels : les arêtes vives s'adoucissent.
 - Fenêtre `view` : macOS seulement. Sur GPU, le verre est une simple transparence.
 - JPEG progressif et PNG entrelacé refusés. Les textures ne sont pas écrites en 3MF, PLY ni OFF.
-- Absents par rapport à Sculta : couleurs par sommet, texture d'émission, `decimate`, `sheet`, `heightfield`, engrenages coniques et à vis, `pivot`, dialecte compact, import STEP/DXF/SVG, export USD/DAE/FBX.
+- Dessins SVG et DXF : contours fermés seulement, sans `<text>`, `<use>` ni hachures. Des contours qui se croisent sont refusés.
+- `decimate` rend des facettes planes : l'export STEP de la pièce n'a plus de surfaces exactes.
+- L'USDZ s'exporte mais ne s'importe pas ; le verre y devient une transparence.
+- Absents par rapport à Sculta : couleurs par sommet, texture d'émission, `sheet`, `heightfield`, engrenages coniques et à vis, `pivot`, dialecte compact, import STEP, export DAE/FBX.
 
 ## Licence
 
