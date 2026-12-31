@@ -135,7 +135,8 @@ fn Reducer.collapse(mut r: Reducer, c: Collapse) -> bool {
                 continue
             }
             let uv = t.uv_at(r.m.positions, c.to)
-            if t.a == v { t.a = c.a; t.uv.a = uv } else if t.b == v { t.b = c.a; t.uv.b = uv } else { t.c = c.a; t.uv.c = uv }
+            let tint = pack_color(t.color_at(r.m.positions, c.to))
+            if t.a == v { t.a = c.a; t.uv.a = uv; t.tint.a = tint } else if t.b == v { t.b = c.a; t.uv.b = uv; t.tint.b = tint } else { t.c = c.a; t.uv.c = uv; t.tint.c = tint }
             r.m.tris[f] = t
             kept.push(f)
         }
@@ -171,13 +172,13 @@ pub fn decimate_mesh(input: Mesh, target: u64) -> Mesh fails { Bad } {
         for v in [t.a, t.b, t.c] { r.faces[v].push(i); r.quads[v] = r.quads[v].add(q) }
         for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] { owner.insert(e, i) }
     }
-    // Borders between materials or texture charts hold their line.
+    // Borders between materials, colors or texture charts hold their line.
     for i in 0..count {
         let t = r.m.tris[i]
         for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] {
             let u = r.m.tris[owner.lookup((e.1, e.0)).unwrap_or(i)]
             let seam = t.uv_of(e.0).sub(u.uv_of(e.0)).len() + t.uv_of(e.1).sub(u.uv_of(e.1)).len() > 1e-6
-            if t.mat == u.mat && !seam { continue }
+            if t.mat == u.mat && !seam && t.tint_of(e.0) == u.tint_of(e.0) && t.tint_of(e.1) == u.tint_of(e.1) { continue }
             let p = r.m.positions[e.0]
             let along = r.m.positions[e.1].sub(p)
             let q = Quadric.plane(along.cross(r.m.normal(t)).norm(), p, along.dot(along))

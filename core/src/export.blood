@@ -54,7 +54,7 @@ pub fn export_scene(s: Scene, format: str) -> Vec<u8> fails { Bad } {
     if format == "usdz" { return export_usdz(s) }
     if format == "fbx" { return export_fbx(s)? }
     if format == "dae" {
-        for i in used_materials(s) { if s.materials[i].texture != NO_IMAGE { fail Bad { msg: "a DAE file keeps its pictures in separate files, which cannot be written here; use glb or fbx" } } }
+        for i in used_materials(s) { if s.materials[i].texture != NO_IMAGE || s.materials[i].emissive_map != NO_IMAGE { fail Bad { msg: "a DAE file keeps its pictures in separate files, which cannot be written here; use glb or fbx" } } }
         return std.bytes.of_str(export_dae(s, ""))
     }
     if format == "obj" { return std.bytes.of_str(export_obj(s, "")) }
@@ -99,7 +99,7 @@ pub fn texture_file(s: Scene, stem: str, id: u64) -> str { "${stem}_tex${id}.${i
 
 pub fn used_images(s: Scene) -> Vec<u64> {
     let out: Vec<u64> = []
-    for it in s.items { for t in it.mesh.tris { let m = s.materials[t.mat]; for id in [m.texture, m.normal_map, m.rough_map] { if id != NO_IMAGE && !out.contains(id) { out.push(id) } } } }
+    for it in s.items { for t in it.mesh.tris { for id in s.materials[t.mat].pictures() { if !out.contains(id) { out.push(id) } } } }
     out
 }
 
@@ -115,7 +115,7 @@ pub fn mtl_files(s: Scene, stem: str) -> Vec<ZipFile> {
     let names: Set<str> = Set.new()
     for i in used_materials(s) {
         let m = s.materials[i]
-        for id in [m.texture, m.normal_map] { if id != NO_IMAGE { let name = texture_file(s, stem, id); if names.insert(name.clone()) { out.push(ZipFile { name, data: s.images[id].file.clone() }) } } }
+        for id in [m.texture, m.normal_map, m.emissive_map] { if id != NO_IMAGE { let name = texture_file(s, stem, id); if names.insert(name.clone()) { out.push(ZipFile { name, data: s.images[id].file.clone() }) } } }
         if m.rough_map != NO_IMAGE { let name = rough_file(stem, m.rough_map); if names.insert(name.clone()) { out.push(ZipFile { name, data: s.images[m.rough_map].gray_roughness() }) } }
     }
     out
@@ -130,6 +130,7 @@ pub fn export_mtl(s: Scene, stem: str) -> str {
         out.push("newmtl m${i}\n# ${m.name}\nKd ${xyz(m.color, " ")}\nd ${fmt_f64(m.alpha)}\nPm ${fmt_f64(m.metallic)}\nPr ${fmt_f64(m.roughness)}\nKe ${xyz(m.emissive, " ")}\nNi ${fmt_f64(m.ior)}\n")
         if m.texture != NO_IMAGE { out.push("map_Kd ${texture_file(s, stem, m.texture)}\n") }
         if m.normal_map != NO_IMAGE { out.push("norm ${texture_file(s, stem, m.normal_map)}\n") }
+        if m.emissive_map != NO_IMAGE { out.push("map_Ke ${texture_file(s, stem, m.emissive_map)}\n") }
         if m.rough_map != NO_IMAGE { out.push("map_Pr ${rough_file(stem, m.rough_map)}\n") }
     }
     out
@@ -163,7 +164,7 @@ fn export_ply(s: Scene) -> Vec<u8> {
     for t in m.tris {
         out.push(3u8)
         for i in [t.a, t.b, t.c] { out.push_u32_le(i.to_u32()) }
-        let c = s.materials[t.mat].color
+        let c = face_color(s.materials[t.mat], t)
         out.push(to_byte(c.x))
         out.push(to_byte(c.y))
         out.push(to_byte(c.z))
@@ -175,7 +176,7 @@ fn export_off(s: Scene) -> str {
     let m = s.merged()
     let out = "OFF\n${m.positions.len()} ${m.tris.len()} 0\n"
     for p in m.positions { out.push(xyz(p, " ")); out.push("\n") }
-    for t in m.tris { let c = s.materials[t.mat].color; out.push("3 ${t.a} ${t.b} ${t.c} ${to_byte(c.x)} ${to_byte(c.y)} ${to_byte(c.z)}\n") }
+    for t in m.tris { let c = face_color(s.materials[t.mat], t); out.push("3 ${t.a} ${t.b} ${t.c} ${to_byte(c.x)} ${to_byte(c.y)} ${to_byte(c.z)}\n") }
     out
 }
 
@@ -193,16 +194,20 @@ fn export_glb(s: Scene) -> Vec<u8> {
     groups.insert("", [])
     for it in s.items {
         let normals = corner_normals(it.mesh, it.smooth)
+        let origin = it.origin()
         let prims: Vec<str> = []
         let mats: Vec<u64> = []
         for t in it.mesh.tris { if !mats.contains(t.mat) { mats.push(t.mat) } }
         for mat in mats {
             // Vertices split where normals differ.
-            let ids: Map<((u64, i64, i64, i64), (i64, i64)), u32> = Map.new()
+            let ids: Map<((u64, i64, i64, i64), (i64, i64, u32)), u32> = Map.new()
             let pos: Vec<u8> = []
             let nor: Vec<u8> = []
             let tex: Vec<u8> = []
             let textured = s.materials[mat].textured()
+            let hues: Vec<u8> = []
+            let painted = false
+            for t in it.mesh.tris { if t.mat == mat && t.painted() { painted = true; break } }
             let idx: Vec<u8> = []
             let box = Aabb.empty()
             let count: u64 = 0
@@ -213,11 +218,12 @@ fn export_glb(s: Scene) -> Vec<u8> {
                     let v = [t.a, t.b, t.c][k]
                     let n = normals[i * 3 + k]
                     let uv = if textured { [t.uv.a, t.uv.b, t.uv.c][k] } else { v2(0.0, 0.0) }
-                    let key = ((v, (n.x * 1000.0).round().to_i64(), (n.y * 1000.0).round().to_i64(), (n.z * 1000.0).round().to_i64()), ((uv.x * 1e6).round().to_i64(), (uv.y * 1e6).round().to_i64()))
+                    let hue = [t.tint.a, t.tint.b, t.tint.c][k]
+                    let key = ((v, (n.x * 1000.0).round().to_i64(), (n.y * 1000.0).round().to_i64(), (n.z * 1000.0).round().to_i64()), ((uv.x * 1e6).round().to_i64(), (uv.y * 1e6).round().to_i64(), hue))
                     let id = ids.lookup(key).unwrap_or(ids.len().to_u32())
                     if id.to_u64() == ids.len() {
                         ids.insert(key, id)
-                        let p = it.mesh.positions[v].scale(s.unit)
+                        let p = it.mesh.positions[v].sub(origin).scale(s.unit)
                         let q = v3(p.x.to_f32().to_f64(), p.z.to_f32().to_f64(), (0.0 - p.y).to_f32().to_f64())
                         box = box.include_point(q)
                         push_f32(mut pos, q.x)
@@ -227,6 +233,7 @@ fn export_glb(s: Scene) -> Vec<u8> {
                         push_f32(mut nor, n.z)
                         push_f32(mut nor, 0.0 - n.y)
                         if textured { push_f32(mut tex, uv.x); push_f32(mut tex, 1.0 - uv.y) }
+                        if painted { let c = unpack_color(hue).linear(); push_f32(mut hues, c.x); push_f32(mut hues, c.y); push_f32(mut hues, c.z) }
                     }
                     idx.push_u32_le(id)
                     count = count + 1
@@ -238,14 +245,17 @@ fn export_glb(s: Scene) -> Vec<u8> {
             glb_view(mut views, mut bin, nor, 34962)
             glb_view(mut views, mut bin, idx, 34963)
             if textured { glb_view(mut views, mut bin, tex, 34962) }
+            if painted { glb_view(mut views, mut bin, hues, 34962) }
             accessors.push("{\"bufferView\":${first},\"componentType\":5126,\"count\":${ids.len()},\"type\":\"VEC3\",\"min\":[${box.min.x},${box.min.y},${box.min.z}],\"max\":[${box.max.x},${box.max.y},${box.max.z}]}")
             accessors.push("{\"bufferView\":${first + 1},\"componentType\":5126,\"count\":${ids.len()},\"type\":\"VEC3\"}")
             accessors.push("{\"bufferView\":${first + 2},\"componentType\":5125,\"count\":${count},\"type\":\"SCALAR\"}")
             if textured { accessors.push("{\"bufferView\":${first + 3},\"componentType\":5126,\"count\":${ids.len()},\"type\":\"VEC2\"}") }
+            let extra: u64 = if textured { 4 } else { 3 }
+            if painted { accessors.push("{\"bufferView\":${first + extra},\"componentType\":5126,\"count\":${ids.len()},\"type\":\"VEC3\"}") }
             if !used.contains(mat) { used.push(mat) }
             let slot: u64 = 0
             while used[slot] != mat { slot = slot + 1 }
-            prims.push("{\"attributes\":{\"POSITION\":${at},\"NORMAL\":${at + 1}${if textured { ",\"TEXCOORD_0\":${at + 3}" } else { "" }}},\"indices\":${at + 2},\"material\":${slot}}")
+            prims.push("{\"attributes\":{\"POSITION\":${at},\"NORMAL\":${at + 1}${if textured { ",\"TEXCOORD_0\":${at + 3}" } else { "" }}${if painted { ",\"COLOR_0\":${at + extra}" } else { "" }}},\"indices\":${at + 2},\"material\":${slot}}")
         }
         // Create missing parents along the group path.
         let path = ""
@@ -257,8 +267,8 @@ fn export_glb(s: Scene) -> Vec<u8> {
         }
         let kids: Vec<u64> = groups.lookup(path).unwrap_or([])
         kids.push(nodes.len())
-        groups.insert(path, kids)
-        nodes.push("{\"name\":${json_text(it.name)},\"mesh\":${meshes.len()}}")
+        groups.insert(path.clone(), kids)
+        nodes.push("{\"name\":${json_text(it.name)},\"mesh\":${meshes.len()}${glb_offset(origin.sub(s.group_origin(path)).scale(s.unit))}}")
         meshes.push("{\"name\":${json_text(it.name)},\"primitives\":[${std.text.join(prims, ",")}]}")
     }
     // Deepest groups first, so children exist before their parent.
@@ -270,7 +280,7 @@ fn export_glb(s: Scene) -> Vec<u8> {
         let parent = if segs.len() == 1 { "" } else { p[0..p.len() - segs[segs.len() - 1].len() - 1].clone() }
         let list: Vec<u64> = groups.lookup(parent).unwrap_or([])
         list.push(nodes.len())
-        nodes.push("{\"name\":${json_text(segs[segs.len() - 1])},\"children\":[${id_list(groups.lookup(p).unwrap_or([]))}]}")
+        nodes.push("{\"name\":${json_text(segs[segs.len() - 1])}${glb_offset(s.group_origin(p).sub(s.group_origin(parent)).scale(s.unit))},\"children\":[${id_list(groups.lookup(p).unwrap_or([]))}]}")
         groups.insert(parent, list)
     }
     // Pictures in use, embedded once each.
@@ -278,8 +288,8 @@ fn export_glb(s: Scene) -> Vec<u8> {
     let pic_json: Vec<str> = []
     let tex_json: Vec<str> = []
     for i in used {
-        for id in [s.materials[i].texture, s.materials[i].normal_map, s.materials[i].rough_map] {
-            if id == NO_IMAGE || pics.contains(id) { continue }
+        for id in s.materials[i].pictures() {
+            if pics.contains(id) { continue }
             pic_json.push("{\"mimeType\":\"${s.images[id].mime}\",\"bufferView\":${views.len()}}")
             tex_json.push("{\"source\":${pics.len()},\"sampler\":0}")
             glb_view(mut views, mut bin, s.images[id].file, 0)
@@ -297,7 +307,7 @@ fn export_glb(s: Scene) -> Vec<u8> {
         if m.ior != 1.5 { more.push("\"KHR_materials_ior\":{\"ior\":${m.ior}}") }
         if m.emissive_strength != 1.0 { more.push("\"KHR_materials_emissive_strength\":{\"emissiveStrength\":${m.emissive_strength}}") }
         for x in more { let key = x.split(":")[0].clone(); if !ext.contains(key) { if !ext.is_empty() { ext.push(",") }; ext.push(key) } }
-        mats.push("{\"name\":${json_text(m.name)},\"pbrMetallicRoughness\":{\"baseColorFactor\":[${c.x},${c.y},${c.z},${m.alpha}],\"metallicFactor\":${m.metallic},\"roughnessFactor\":${m.roughness}${glb_ref("baseColorTexture", m.texture, pics)}${glb_ref("metallicRoughnessTexture", m.rough_map, pics)}}${glb_ref("normalTexture", m.normal_map, pics)},\"emissiveFactor\":[${e.x},${e.y},${e.z}],\"doubleSided\":${m.double_sided}${if m.alpha < 1.0 { ",\"alphaMode\":\"BLEND\"" } else { "" }}${if more.is_empty() { "" } else { ",\"extensions\":{${std.text.join(more, ",")}}" }}}")
+        mats.push("{\"name\":${json_text(m.name)},\"pbrMetallicRoughness\":{\"baseColorFactor\":[${c.x},${c.y},${c.z},${m.alpha}],\"metallicFactor\":${m.metallic},\"roughnessFactor\":${m.roughness}${glb_ref("baseColorTexture", m.texture, pics)}${glb_ref("metallicRoughnessTexture", m.rough_map, pics)}}${glb_ref("normalTexture", m.normal_map, pics)}${glb_ref("emissiveTexture", m.emissive_map, pics)},\"emissiveFactor\":[${e.x},${e.y},${e.z}],\"doubleSided\":${m.double_sided}${if m.alpha < 1.0 { ",\"alphaMode\":\"BLEND\"" } else { "" }}${if more.is_empty() { "" } else { ",\"extensions\":{${std.text.join(more, ",")}}" }}}")
     }
     let json = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"sculta-blood\"},${if ext.is_empty() { "" } else { "\"extensionsUsed\":[${ext}]," }}\"scene\":0,\"scenes\":[{\"nodes\":[${id_list(groups.lookup("").unwrap_or([]))}]}],\"nodes\":[${std.text.join(nodes, ",")}],\"meshes\":[${std.text.join(meshes, ",")}],\"materials\":[${std.text.join(mats, ",")}],${if pics.is_empty() { "" } else { "\"samplers\":[{\"magFilter\":9729,\"minFilter\":9987,\"wrapS\":10497,\"wrapT\":10497}],\"images\":[${std.text.join(pic_json, ",")}],\"textures\":[${std.text.join(tex_json, ",")}]," }}\"accessors\":[${std.text.join(accessors, ",")}],\"bufferViews\":[${std.text.join(views, ",")}],\"buffers\":[{\"byteLength\":${bin.len()}}]}"
     while json.len() % 4 != 0 { json.push(" ") }
@@ -321,6 +331,9 @@ fn glb_view(mut views: Vec<str>, mut bin: Vec<u8>, data: [u8], target: u64) {
     bin.push_bytes(data)
     while bin.len() % 4 != 0 { bin.push(0u8) }
 }
+
+// Translation of a node, Y up; nothing at the origin of its parent.
+fn glb_offset(p: Vec3) -> str { if p.len() == 0.0 { "" } else { ",\"translation\":[${p.x},${p.z},${0.0 - p.y}]" } }
 
 fn glb_ref(key: str, id: u64, pics: Vec<u64>) -> str {
     for i in 0..pics.len() { if pics[i] == id { return ",\"${key}\":{\"index\":${i}}" } }
@@ -429,7 +442,7 @@ test "number format" {
 test "every mesh format reads back" {
     let s = run_ok("units(\"mm\")\na = box(20, 10, 5) | cut(cyl(2, 20)) | mat(\"red\", color=(0.8, 0.1, 0.1))\nb = sphere(3, at=(30, 0, 0))")?.scene()
     let v = s.merged().volume()
-    for f in ["glb", "obj", "stl", "3mf", "ply", "off"] {
+    for f in ["glb", "fbx", "dae", "obj", "stl", "3mf", "ply", "off"] {
         let r = import_file("x.${f}", export_scene(s, f)?, 0.001)?
         assert is_closed_oriented(r.mesh)
         assert (r.mesh.volume() - v).abs() < 1e-3 * v

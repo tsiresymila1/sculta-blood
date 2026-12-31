@@ -3,7 +3,7 @@ namespace sculta_core
 // Evaluator for the pipeline language. A failing script leaves the session as
 // it was before the call.
 
-pub struct Part { mesh: Mesh, group: str = "", smooth: f64 = 35.0 }
+pub struct Part { mesh: Mesh, group: str = "", smooth: f64 = 35.0, pivot: Option<Pivot> = .None }
 
 pub enum Value {
     Num { v: f64 }
@@ -28,6 +28,8 @@ struct State {
     unit: f64
     smooth: f64
     last: str
+    pivot: Pivot
+    group_pivots: Map<str, Pivot>
 }
 
 struct Mark { name: str, state: State }
@@ -47,7 +49,7 @@ pub struct Session {
 
 pub fn Session.new() -> Session {
     Session {
-        st: State { vars: Map.new(), parts: [], macros: Map.new(), materials: [default_material()], camera: .None, sun: .None, unit: 1.0, smooth: 35.0, last: "" }
+        st: State { vars: Map.new(), parts: [], macros: Map.new(), materials: [default_material()], camera: .None, sun: .None, unit: 1.0, smooth: 35.0, last: "", pivot: .Origin, group_pivots: Map.new() }
         marks: [], history: [], files: Map.new(), images: [], notes: [], steps: 0, depth: 0
     }
 }
@@ -87,7 +89,7 @@ pub fn Session.rollback(mut s: Session, name: str) fails { Bad } {
 
 pub fn Session.part(s: Session, name: str) -> Option<Item> {
     if s.st.vars.get_view(name) is .Some(v) {
-        if v is .Solid { p } { return .Some(Item { name: name.clone(), mesh: p.mesh.clone(), group: p.group.clone(), smooth: p.smooth }) }
+        if v is .Solid { p } { return .Some(Item { name: name.clone(), mesh: p.mesh.clone(), group: p.group.clone(), smooth: p.smooth, pivot: p.pivot.unwrap_or(s.st.pivot) }) }
     }
     .None
 }
@@ -95,7 +97,9 @@ pub fn Session.part(s: Session, name: str) -> Option<Item> {
 fn Session.scene_with(s: Session, names: Vec<str>) -> Scene {
     let items: Vec<Item> = []
     for n in names { if s.part(n) is .Some(it) { items.push(it.clone()) } }
-    Scene { items, materials: s.st.materials.clone(), images: s.images.clone(), camera: s.st.camera, sun: s.st.sun, unit: s.st.unit }
+    let pivots: Vec<(str, Pivot)> = []
+    for k in s.st.group_pivots.keys_view() { if s.st.group_pivots.lookup(k) is .Some(v) { pivots.push((k.clone(), v)) } }
+    Scene { items, group_pivots: pivots, materials: s.st.materials.clone(), images: s.images.clone(), camera: s.st.camera, sun: s.st.sun, unit: s.st.unit }
 }
 
 // Every named part, without `_` helpers.
@@ -108,7 +112,7 @@ pub fn Session.target(s: Session) -> Scene {
     s.scene_with(names)
 }
 
-const TEXTURE_WORDS: str = " texture map base_color_texture normal_map rough_map "
+const TEXTURE_WORDS: str = " texture map base_color_texture normal_map rough_map emissive_texture emissive_map "
 
 // Paths used in load("...") and texture="...", to be read by the host.
 pub fn script_files(src: str) -> Vec<str> fails { Bad } {
@@ -590,7 +594,7 @@ fn Session.call(mut s: Session, name: str, move a: Args, subject: Option<Value>)
     fail unknown_function(name)
 }
 
-const FUNCTIONS: str = "box cyl cone sphere ellipsoid capsule icosphere torus revolve arc_tube tube extrude2d pipe gear loft facets thread sweep text3d hull sheet heightfield bevel_gear worm rect2d circle2d ellipse2d slot2d regpoly2d fillet2d chamfer2d offset2d union2d cut2d intersect2d text2d bezier nurbs add cut intersect union smooth_add smooth_cut smooth_intersect bevel shell solidify extrude inset subsurf move rot scale align align_z0 on mirror array radial mat color smooth flat deform bisect repair remesh decimate group inst uv_map box_uv unwrap load load_scene camera sun units assert volume surface_area size_x size_y size_z section section_loops section_area clearance grounded connected swing_clear slide_clear checkpoint rollback undo del sin cos tan asin acos atan atan2 sqrt abs floor ceil round min max clamp pow rand len sum range deg rad exp log"
+const FUNCTIONS: str = "box cyl cone sphere ellipsoid capsule icosphere torus revolve arc_tube tube extrude2d pipe gear loft facets thread sweep text3d hull sheet heightfield bevel_gear worm rect2d circle2d ellipse2d slot2d regpoly2d fillet2d chamfer2d offset2d union2d cut2d intersect2d text2d bezier nurbs add cut intersect union smooth_add smooth_cut smooth_intersect bevel shell solidify extrude inset subsurf move rot scale align align_z0 on mirror array radial mat color vcolor pivot smooth flat deform bisect repair remesh decimate group inst uv_map box_uv unwrap load load_scene camera sun units assert volume surface_area size_x size_y size_z section section_loops section_area clearance grounded connected swing_clear slide_clear checkpoint rollback undo del sin cos tan asin acos atan atan2 sqrt abs floor ceil round min max clamp pow rand len sum range deg rad exp log"
 
 fn unknown_function(name: str) -> Bad {
     let near = ""
@@ -1035,6 +1039,7 @@ fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fa
 
 // Take over the materials and pictures of a file; returns their new indices.
 fn Session.adopt(mut s: Session, path: str, got: Imported) -> Vec<u64> fails { Bad } {
+    for n in got.notes { s.notes.push("'${path}': ${n}") }
     let ids: Vec<u64> = []
     // Pictures already in the session are shared.
     let slot: Vec<u64> = []
@@ -1054,6 +1059,7 @@ fn Session.adopt(mut s: Session, path: str, got: Imported) -> Vec<u64> fails { B
         if k.texture != NO_IMAGE { k.texture = slot[k.texture] }
         if k.normal_map != NO_IMAGE { k.normal_map = slot[k.normal_map] }
         if k.rough_map != NO_IMAGE { k.rough_map = slot[k.rough_map] }
+        if k.emissive_map != NO_IMAGE { k.emissive_map = slot[k.emissive_map] }
         ids.push(add_material(mut s.st.materials, k))
     }
     ids
@@ -1117,7 +1123,7 @@ fn Bound.unit_range(b: Bound, i: u64, d: f64) -> f64 fails { Bad } {
 
 // Operators on a solid. The subject keeps its group and shading settings.
 fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Option<Value> fails { Bad } {
-    let known = " add union cut sub diff intersect smooth_add sadd smooth_cut scut smooth_intersect sintersect bevel shell solidify extrude inset subsurf subdiv move translate rot rotate scale align align_z0 on place_on mirror array pattern_linear radial pattern_radial mat material color smooth flat deform bisect repair remesh decimate lod group inst instance uv_map box_uv unwrap uv "
+    let known = " add union cut sub diff intersect smooth_add sadd smooth_cut scut smooth_intersect sintersect bevel shell solidify extrude inset subsurf subdiv move translate rot rotate scale align align_z0 on place_on mirror array pattern_linear radial pattern_radial mat material color vcolor pivot smooth flat deform bisect repair remesh decimate lod group inst instance uv_map box_uv unwrap uv "
     if !known.contains(" ${name} ") { return .None }
     let part = s.as_part(sub, "${name}()")?
     let m = part.mesh.clone()
@@ -1209,19 +1215,20 @@ fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Optio
         for k in 0..n { list.push(m.translate(out).rotate(i, 360.0 * k.to_f64() / n.to_f64())) }
         part.mesh = union_all(list)?
     } else if name == "mat" || name == "material" {
-        let b = bind(name, "name color metallic|m roughness|r alpha|opacity|a emissive emissive_strength transmission ior double_sided faces pattern scale texture|map|base_color_texture normal_map rough_map", a)?
+        let b = bind(name, "name color metallic|m roughness|r alpha|opacity|a emissive emissive_strength transmission ior double_sided faces pattern scale texture|map|base_color_texture normal_map rough_map emissive_texture|emissive_map", a)?
         let texture = s.image(b, 13, "")?
         let normal_map = s.image(b, 14, "")?
         let rough_map = s.image(b, 15, "rough")?
+        let emissive_map = s.image(b, 16, "")?
         let shade: (Vec3, f64) = if b.vals[1] is .Some(v) { parse_color(v, b.what(1))? } else if texture != NO_IMAGE { (v3(1.0, 1.0, 1.0), 1.0) } else { (v3(0.78, 0.80, 0.84), 1.0) }
         let (color, alpha) = shade
         let pattern = b.text(11, "")?
         if !pattern.is_empty() && pattern != "wood" && pattern != "checker" { fail Bad { msg: "mat(): 'pattern' must be \"wood\" or \"checker\"" } }
         let id = add_material(mut s.st.materials, Material {
             name: b.text(0, "mat")?, color, alpha: b.unit_range(4, alpha)?, metallic: b.unit_range(2, 0.0)?, roughness: b.unit_range(3, if rough_map != NO_IMAGE { 1.0 } else { 0.5 })?
-            emissive: if b.vals[5] is .Some(v) { parse_color(v, b.what(5))?.0 } else { Vec3.zero() }
+            emissive: if b.vals[5] is .Some(v) { parse_color(v, b.what(5))?.0 } else if emissive_map != NO_IMAGE { v3(1.0, 1.0, 1.0) } else { Vec3.zero() }
             emissive_strength: b.at_least_zero(6, 1.0)?, transmission: b.unit_range(7, 0.0)?, ior: b.num_or(8, 1.5)?, double_sided: b.flag(9, false)?
-            texture, normal_map, rough_map, pattern, pattern_scale: if b.vals[12].is_some() { b.positive(12)? } else { 1.0 }
+            texture, normal_map, rough_map, emissive_map, pattern, pattern_scale: if b.vals[12].is_some() { b.positive(12)? } else { 1.0 }
         })
         paint(mut part.mesh, b.text(10, "all")?, id)?
     } else if name == "color" {
@@ -1273,7 +1280,14 @@ fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Optio
     } else if name == "remesh" {
         part.mesh = remesh(m, bind(name, "voxel_size|size", a)?.at_least_zero(0, 0.0)?)?
     } else if name == "group" {
-        part.group = bind(name, "path|name", a)?.text(0, "")?
+        let b = bind(name, "path|name pivot", a)?
+        part.group = b.text(0, "")?
+        if b.vals[1] is .Some(v) { s.st.group_pivots.insert(tidy_path(part.group), to_pivot(v, b.what(1))?) }
+    } else if name == "pivot" {
+        let b = bind(name, "at|mode", a)?
+        part.pivot = .Some(to_pivot(b.need(0)?, b.what(0))?)
+    } else if name == "vcolor" {
+        s.vcolor(mut part.mesh, a)?
     } else {
         // inst(proto, at=..., rot=, scale=): copies kept as separate shells.
         let b = bind(name, "at|pos rot|rotate scale", a)?
@@ -1308,8 +1322,75 @@ fn Session.image(mut s: Session, b: Bound, i: u64, role: str) -> u64 fails { Bad
     s.images.len() - 1
 }
 
+fn to_pivot(v: Value, what: str) -> Pivot fails { Bad } {
+    if v is .Text { s } {
+        if s == "origin" { return .Origin }
+        if s == "center" { return .Center }
+        if s == "base" { return .Base }
+        fail Bad { msg: "${what} must be \"origin\", \"center\", \"base\" or a point, got '${s}'" }
+    }
+    .At { p: to_vec3(v, what)? }
+}
+
+// Colors on the corners of the selected faces: one color, a gradient from the
+// lowest to the highest point along an axis, or a ramp of (position, color).
+fn Session.vcolor(mut s: Session, mut m: Mesh, input: Args) fails { Bad } {
+    let a = input.clone()
+    let axis: u64 = 2
+    if a.pull("axis") is .Some(v) { axis = axis_index(if v is .Text { s: t } { t.clone() } else { "" }, "vcolor(): 'axis'")? }
+    let b = bind("vcolor", "color low high ramp faces multiply", a)?
+    let stops: Vec<(f64, Vec3)> = []
+    let box = m.bounds()
+    if b.vals[0] is .Some(v) { stops.push((0.0, parse_color(v, b.what(0))?.0)) }
+    if b.vals[1].is_some() != b.vals[2].is_some() { fail Bad { msg: "vcolor(): a gradient needs both low= and high=" } }
+    if b.vals[1].is_some() { stops.push((box.min.at(axis), parse_color(b.need(1)?, b.what(1))?.0)); stops.push((box.max.at(axis), parse_color(b.need(2)?, b.what(2))?.0)) }
+    if b.vals[3] is .Some(v) {
+        let .List { items } = v else { fail Bad { msg: "vcolor(): 'ramp' is a list of (position, color)" } }
+        for i in items {
+            let .List { items: q } = i else { fail Bad { msg: "vcolor(): 'ramp' is a list of (position, color)" } }
+            if q.len() != 2 { fail Bad { msg: "vcolor(): 'ramp' is a list of (position, color)" } }
+            stops.push((number(q[0], b.what(3))?, parse_color(q[1], b.what(3))?.0))
+        }
+    }
+    let ways = [b.vals[0].is_some(), b.vals[1].is_some(), b.vals[3].is_some()]
+    let count: u64 = 0
+    for w in ways { if w { count = count + 1 } }
+    if count != 1 || stops.is_empty() { fail Bad { msg: "vcolor() takes one of: a color, low= and high=, or ramp=" } }
+    if stops.len() > 64 { fail Bad { msg: "vcolor(): 'ramp' is limited to 64 stops" } }
+    for i in 1..stops.len() { if stops[i].0 < stops[i - 1].0 { fail Bad { msg: "vcolor(): 'ramp' positions must not decrease" } } }
+    // Corners must exist where the color changes pace.
+    if b.vals[3].is_some() { for q in stops { m = split_at(m, axis, q.0) } }
+    let keep = b.flag(5, false)?
+    for i in select_faces(m, b.text(4, "all")?)? {
+        let t = m.tris[i]
+        let c: Vec<u32> = []
+        for v in [t.a, t.b, t.c] {
+            let hue = ramp_color(stops, m.positions[v].at(axis))
+            c.push(pack_color(if keep { hue.mul(unpack_color(t.tint_of(v))) } else { hue }))
+        }
+        m.tris[i].tint = Tint { a: c[0], b: c[1], c: c[2] }
+        if !keep {
+            // The color replaces that of the material, which keeps its finish.
+            let k = s.st.materials[t.mat].clone()
+            k.color = v3(1.0, 1.0, 1.0)
+            if t.mat == 0 { k.name = "painted" }
+            m.tris[i].mat = add_material(mut s.st.materials, k)
+        }
+    }
+}
+
+fn ramp_color(stops: Vec<(f64, Vec3)>, x: f64) -> Vec3 {
+    if x <= stops[0].0 { return stops[0].1 }
+    for i in 1..stops.len() {
+        let (lo, a) = stops[i - 1]
+        let (hi, b) = stops[i]
+        if x < hi { return a.lerp(b, (x - lo) / (hi - lo)) }
+    }
+    stops[stops.len() - 1].1
+}
+
 fn paint(mut m: Mesh, sel: str, id: u64) fails { Bad } {
-    for i in select_faces(m, sel)? { m.tris[i].mat = id }
+    for i in select_faces(m, sel)? { m.tris[i].mat = id; m.tris[i].tint = NO_TINT }
 }
 
 // Queries, settings and session commands.
@@ -1319,6 +1400,27 @@ fn Session.command(mut s: Session, name: str, a: Args) -> Option<Value> fails { 
         let k = length_unit(u)
         if k <= 0.0 { fail Bad { msg: "units() takes \"m\", \"cm\", \"mm\", \"um\", \"in\" or \"ft\", got \"${u}\"" } }
         s.st.unit = k
+        return .Some(Value.Nothing)
+    }
+    if name == "pivot" && a.pos.len() + a.keys.len() == 1 {
+        let b = bind(name, "at|mode", a)?
+        s.st.pivot = to_pivot(b.need(0)?, b.what(0))?
+        return .Some(Value.Nothing)
+    }
+    // group("path", ["a", "b"], pivot="base") groups existing parts.
+    if name == "group" && (a.pos.len() == 1 || (a.pos.len() == 2 && a.pos[1] is .List { .. })) && a.pos[0] is .Text { .. } {
+        let b = bind(name, "path|name parts pivot", a)?
+        let path = b.text(0, "")?
+        if b.vals[1] is .Some(.List { items }) {
+            for v in items {
+                let .Text { s: n } = v else { fail Bad { msg: "group(): 'parts' is a list of part names" } }
+                let .Some(.Solid { p }) = s.st.vars.lookup(n) else { fail Bad { msg: "group(): no part is named '${n}'" } }
+                let q = p.clone()
+                q.group = path.clone()
+                s.st.vars.insert(n.clone(), Value.Solid { p: q })
+            }
+        }
+        if b.vals[2] is .Some(v) { s.st.group_pivots.insert(tidy_path(path), to_pivot(v, b.what(2))?) }
         return .Some(Value.Nothing)
     }
     if name == "load_scene" {

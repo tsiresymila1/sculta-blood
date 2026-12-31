@@ -10,11 +10,11 @@
 #define SAMPLES 4
 #define SHADOW_SIZE 2048
 
-/* 21 floats: position, normal, linear color, roughness, metallic, pattern
+/* 22 floats: position, normal, linear color, roughness, metallic, pattern
    scale (> 0 checker, < 0 wood), emission (red -1 marks the floor), alpha,
-   texture coordinate (v down), and the layers of the color, normal and
-   roughness pictures (-1 for none). */
-typedef struct { float v[21]; } Vertex;
+   texture coordinate (v down), and the layers of the color, normal,
+   roughness and emission pictures (-1 for none). */
+typedef struct { float v[22]; } Vertex;
 
 /* Scene parameters from Blood, see gpu.blood. */
 enum { P_EYE = 0, P_TARGET = 3, P_FOV = 6, P_SUN = 7, P_SUN_COLOR = 10, P_CENTER = 13, P_RADIUS = 16, P_FLOOR = 17, P_COUNT = 18 };
@@ -56,8 +56,8 @@ static const char *WGSL =
 "@group(0) @binding(3) var pics: texture_2d_array<f32>;\n"
 "@group(0) @binding(4) var pic_smp: sampler;\n"
 "@group(0) @binding(5) var data: texture_2d_array<f32>;\n"
-"struct In { @location(0) pos: vec3f, @location(1) nor: vec3f, @location(2) col: vec3f, @location(3) mat: vec3f, @location(4) glow: vec4f, @location(5) uv: vec2f, @location(6) layer: vec3f };\n"
-"struct Out { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) col: vec3f, @location(3) mat: vec3f, @location(4) glow: vec4f, @location(5) uv: vec2f, @location(6) @interpolate(flat) layer: vec3f };\n"
+"struct In { @location(0) pos: vec3f, @location(1) nor: vec3f, @location(2) col: vec3f, @location(3) mat: vec3f, @location(4) glow: vec4f, @location(5) uv: vec2f, @location(6) layer: vec4f };\n"
+"struct Out { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) col: vec3f, @location(3) mat: vec3f, @location(4) glow: vec4f, @location(5) uv: vec2f, @location(6) @interpolate(flat) layer: vec4f };\n"
 "@vertex fn vs(i: In) -> Out { return Out(u.mvp * vec4f(i.pos, 1.0), i.pos, i.nor, i.col, i.mat, i.glow, i.uv, i.layer); }\n"
 "@vertex fn vs_shadow(i: In) -> @builtin(position) vec4f { return u.light_mvp * vec4f(i.pos, 1.0); }\n"
 "struct Sky { @builtin(position) p: vec4f, @location(0) d: vec3f };\n"
@@ -107,6 +107,7 @@ static const char *WGSL =
 "    let t = a * tx.x + b * ty.x; let o = a * tx.y + b * ty.y; let m = min(dot(t, t), dot(o, o)); let g = sign(dot(px, a));\n"
 "    if (m > 0.0) { n = normalize(normalize(t) * g * q.x - normalize(o) * g * q.y + n * max(q.z, 0.05)); } }\n"
 "  let f0 = mix(vec3f(0.04), base, metal); let l = u.sun.xyz; let nl = dot(n, l); let nv = max(dot(n, v), 1e-4); var c = max(i.glow.xyz, vec3f(0.0));\n"
+"  if (i.layer.w >= 0.0) { c *= textureSampleGrad(pics, pic_smp, i.uv, i32(i.layer.w), tx, ty).rgb; }\n"
 "  if (nl > 0.0) { let h = normalize(v + l); let nh = max(dot(n, h), 0.0); let a2 = max(rough * rough * rough * rough, 1e-6);\n"
 "    let q = nh * nh * (a2 - 1.0) + 1.0; let f = f0 + (1.0 - f0) * pow(1.0 - clamp(dot(v, h), 0.0, 1.0), 5.0);\n"
 "    let vis = 0.5 / (nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2));\n"
@@ -292,7 +293,7 @@ static WGPURenderPipeline make_pipeline(Ctx *ctx, WGPUShaderModule sh, const cha
     static const struct { WGPUVertexFormat f; uint64_t o; } layout[7] = {
         {WGPUVertexFormat_Float32x3, 0}, {WGPUVertexFormat_Float32x3, 12}, {WGPUVertexFormat_Float32x3, 24},
         {WGPUVertexFormat_Float32x3, 36}, {WGPUVertexFormat_Float32x4, 48},
-        {WGPUVertexFormat_Float32x2, 64}, {WGPUVertexFormat_Float32x3, 72}};
+        {WGPUVertexFormat_Float32x2, 64}, {WGPUVertexFormat_Float32x4, 72}};
     WGPUVertexAttribute at[7] = {0};
     for (uint32_t i = 0; i < 7; i++) { at[i].format = layout[i].f; at[i].offset = layout[i].o; at[i].shaderLocation = i; }
     WGPUVertexBufferLayout vb = {0};
@@ -393,7 +394,7 @@ uint64_t sculta_wgpu_init(uint64_t window, uint32_t width, uint32_t height, cons
         ctx->capture_texture = make_texture(ctx, width, height, ctx->format, WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc, 1);
         if (!ctx->capture_texture) goto fail;
     }
-    ctx->vertex_count = (uint32_t)(floats / 21);
+    ctx->vertex_count = (uint32_t)(floats / 22);
     {
         WGPUBufferDescriptor b = {0};
         b.size = (uint64_t)ctx->vertex_count * sizeof(Vertex);

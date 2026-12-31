@@ -18,7 +18,7 @@ fn count(v: std.json.Value, key: str, fallback: u64) -> u64 {
 pub fn answer(request: str) -> Vec<u8> needs { std.tasks.Tasks } fails { sculta_core.Bad } {
     let v = std.json.Value.parse(request) catch { _ => fail sculta_core.Bad { msg: "the request is not valid JSON" } }
     let output = text(v, "output", "inspect")
-    if output == "spec" { return std.bytes.of_str(sculta_core.language_help()) }
+    if output == "spec" { return std.bytes.of_str(if text(v, "dialect", "pipe") == "compact" { sculta_core.COMPACT_HELP } else { sculta_core.language_help() }) }
     let s = sculta_core.Session.new()
     if v.get_view("files") is .Some(l) {
         for i in 0..l.len() {
@@ -28,7 +28,7 @@ pub fn answer(request: str) -> Vec<u8> needs { std.tasks.Tasks } fails { sculta_
             s.files.insert(text(f, "path", ""), data)
         }
     }
-    s.run(text(v, "script", ""))?
+    s.run(sculta_core.from_dialect(text(v, "script", ""), text(v, "dialect", "pipe"))?)?
     let all = if v.get_view("all") is .Some(x) { x.as_bool().unwrap_or(true) } else { true }
     let scene = if all { s.scene() } else { s.target() }
     if output == "inspect" { return std.bytes.of_str(sculta_core.inspect_scene(scene)) }

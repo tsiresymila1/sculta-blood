@@ -33,8 +33,8 @@ fn confine(root: str, path: str) -> str fails { sculta_core.Bad } {
 }
 
 const TOOLS: str = r#"[
-{"name":"eval","description":"Run a modeling script in the persistent session. A failing script changes nothing. Returns notes and one line per changed scene part. Call inspect with topic=language for the syntax.","inputSchema":{"type":"object","properties":{"script":{"type":"string","description":"Script, e.g. a = box(4,2,0.4) | cut(cyl(0.5,1))"},"reset":{"type":"boolean","description":"Start from an empty session"}},"required":["script"]}},
-{"name":"inspect","description":"Report parts (closed, volume, size), lint findings, or the language reference.","inputSchema":{"type":"object","properties":{"topic":{"type":"string","enum":["parts","lint","language"]}}}},
+{"name":"eval","description":"Run a modeling script in the persistent session. A failing script changes nothing. Returns notes and one line per changed scene part. Call inspect with topic=language for the syntax.","inputSchema":{"type":"object","properties":{"script":{"type":"string","description":"Script, e.g. a = box(4,2,0.4) | cut(cyl(0.5,1))"},"reset":{"type":"boolean","description":"Start from an empty session"},"dialect":{"type":"string","enum":["pipe","compact"],"description":"compact reads Sculta-DSL lines such as: new a box 4 2 1"}},"required":["script"]}},
+{"name":"inspect","description":"Report parts (closed, volume, size), lint findings, or the language reference.","inputSchema":{"type":"object","properties":{"topic":{"type":"string","enum":["parts","lint","language","compact"]}}}},
 {"name":"render","description":"Render the scene to an image you can look at.","inputSchema":{"type":"object","properties":{"view":{"type":"string","description":"camera, iso, front, back, left, right, top, bottom or quad"},"width":{"type":"integer"},"height":{"type":"integer"},"samples":{"type":"integer","description":"0 for a fast preview, 64 or more for path tracing"},"part":{"type":"string","description":"Only this part"},"path":{"type":"string","description":"Also save the PNG here"}}}},
 {"name":"export","description":"Write the scene to a file: glb, usdz, fbx, dae, obj, stl, 3mf, step, ply, off or svg by extension.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"part":{"type":"string","description":"Only this part"}},"required":["path"]}},
 {"name":"tx","description":"Undo, or save and restore named checkpoints of the session.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["checkpoint","rollback","undo","reset"]},"tag":{"type":"string"}},"required":["action"]}}
@@ -52,6 +52,7 @@ fn call_tool(mut s: sculta_core.Session, name: str, a: std.json.Value, root: str
     if name == "eval" {
         let script = get_text(a, "script", get_text(a, "expr", ""))
         if script.trim().is_empty() { fail sculta_core.Bad { msg: "eval needs a 'script'" } }
+        script = sculta_core.from_dialect(script, get_text(a, "dialect", "pipe"))?
         if get_flag(a, "reset") { s = sculta_core.Session.new() }
         for f in sculta_core.script_files(script)? {
             s.files.insert(f.clone(), std.sys.Fs.read(confine(root, f)?) catch { _ => fail sculta_core.Bad { msg: "cannot read '${f}'" } })
@@ -64,6 +65,7 @@ fn call_tool(mut s: sculta_core.Session, name: str, a: std.json.Value, root: str
     }
     if name == "inspect" {
         let topic = get_text(a, "topic", "parts")
+        if topic == "compact" { return text_result(sculta_core.COMPACT_HELP, false) }
         if topic == "language" { return text_result(sculta_core.language_help(), false) }
         if topic == "lint" {
             let l = sculta_core.lint_scene(s.scene())

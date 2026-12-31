@@ -20,7 +20,7 @@ fn push3(mut out: Vec<f32>, v: sculta_core.Vec3) {
     out.push(v.z.to_f32())
 }
 
-// Twenty-one floats per vertex, in the layout documented in wgpu_shim.c. See-through
+// Twenty-two floats per vertex, in the layout documented in wgpu_shim.c. See-through
 // faces come last so they blend over the rest.
 fn vertices(s: sculta_core.Scene, floor: bool) -> Vec<f32> {
     let out: Vec<f32> = []
@@ -37,7 +37,7 @@ fn vertices(s: sculta_core.Scene, floor: bool) -> Vec<f32> {
             push3(mut out, sculta_core.v3(0.6, 0.0, 0.0))
             push3(mut out, sculta_core.v3(-1.0, 0.0, 0.0))
             out.push(1.0f32)
-            for v in [0.0f32, 0.0f32, -1.0f32, -1.0f32, -1.0f32] { out.push(v) }
+            for v in [0.0f32, 0.0f32, -1.0f32, -1.0f32, -1.0f32, -1.0f32] { out.push(v) }
         }
     }
     let pics = sculta_core.used_images(s)
@@ -52,14 +52,14 @@ fn vertices(s: sculta_core.Scene, floor: bool) -> Vec<f32> {
                 for k in 0..3 {
                     push3(mut out, it.mesh.positions[[t.a, t.b, t.c][k]])
                     push3(mut out, n[i * 3 + k])
-                    push3(mut out, m.color.linear())
+                    push3(mut out, m.color.linear().mul(sculta_core.unpack_color([t.tint.a, t.tint.b, t.tint.c][k]).linear()))
                     push3(mut out, sculta_core.v3(m.roughness, m.metallic, if m.pattern == "wood" { -m.pattern_scale } else if m.pattern == "checker" { m.pattern_scale } else { 0.0 }))
                     push3(mut out, m.emissive.linear().scale(m.emissive_strength))
                     out.push(alpha.to_f32())
                     let uv = [t.uv.a, t.uv.b, t.uv.c][k]
                     out.push(uv.x.to_f32())
                     out.push((1.0 - uv.y).to_f32())
-                    for id in [m.texture, m.normal_map, m.rough_map] { out.push(if id == sculta_core.NO_IMAGE { -1.0f32 } else { layer_of(pics, id) }) }
+                    for id in [m.texture, m.normal_map, m.rough_map, m.emissive_map] { out.push(if id == sculta_core.NO_IMAGE { -1.0f32 } else { layer_of(pics, id) }) }
                 }
             }
         }
@@ -102,7 +102,7 @@ fn send_images(ctx: u64, s: sculta_core.Scene) -> bool needs { Sdl } {
     let colors: u64 = 0
     for k in 0..pics.len() {
         let color = false
-        for m in s.materials { if m.texture == pics[k] { color = true } }
+        for m in s.materials { if m.texture == pics[k] || m.emissive_map == pics[k] { color = true } }
         if color { colors = colors | (1u64 << k) }
         px.push_bytes(s.images[pics[k]].square(size, color))
     }

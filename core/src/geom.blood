@@ -166,13 +166,15 @@ pub fn icosphere_mesh(r: f64, levels: u64) -> Mesh {
 
 // Four children of a face, given its edge midpoints.
 fn split_four(t: Tri, q: Vec<u64>, mut out: Mesh) {
+    let (ca, cb, cc) = (unpack_color(t.tint.a), unpack_color(t.tint.b), unpack_color(t.tint.c))
+    let (cx, cy, cz) = (pack_color(ca.lerp(cb, 0.5)), pack_color(cb.lerp(cc, 0.5)), pack_color(cc.lerp(ca, 0.5)))
     let x = t.uv.a.add(t.uv.b).scale(0.5)
     let y = t.uv.b.add(t.uv.c).scale(0.5)
     let z = t.uv.c.add(t.uv.a).scale(0.5)
-    out.tris.push(Tri { a: t.a, b: q[0], c: q[2], mat: t.mat, uv: Uvs { a: t.uv.a, b: x, c: z } })
-    out.tris.push(Tri { a: q[0], b: t.b, c: q[1], mat: t.mat, uv: Uvs { a: x, b: t.uv.b, c: y } })
-    out.tris.push(Tri { a: q[2], b: q[1], c: t.c, mat: t.mat, uv: Uvs { a: z, b: y, c: t.uv.c } })
-    out.tris.push(Tri { a: q[0], b: q[1], c: q[2], mat: t.mat, uv: Uvs { a: x, b: y, c: z } })
+    out.tris.push(Tri { a: t.a, b: q[0], c: q[2], mat: t.mat, uv: Uvs { a: t.uv.a, b: x, c: z }, tint: Tint { a: t.tint.a, b: cx, c: cz } })
+    out.tris.push(Tri { a: q[0], b: t.b, c: q[1], mat: t.mat, uv: Uvs { a: x, b: t.uv.b, c: y }, tint: Tint { a: cx, b: t.tint.b, c: cy } })
+    out.tris.push(Tri { a: q[2], b: q[1], c: t.c, mat: t.mat, uv: Uvs { a: z, b: y, c: t.uv.c }, tint: Tint { a: cz, b: cy, c: t.tint.c } })
+    out.tris.push(Tri { a: q[0], b: q[1], c: q[2], mat: t.mat, uv: Uvs { a: x, b: y, c: z }, tint: Tint { a: cx, b: cy, c: cz } })
 }
 
 // Split every triangle in four at its edge midpoints.

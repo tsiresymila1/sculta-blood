@@ -27,7 +27,7 @@ struct Node3 {
 }
 
 @derive(Copy)
-struct Face { p: Vec3, e1: Vec3, e2: Vec3, n0: Vec3, n1: Vec3, n2: Vec3, mat: u64, uv: Uvs }
+struct Face { p: Vec3, e1: Vec3, e2: Vec3, n0: Vec3, n1: Vec3, n2: Vec3, mat: u64, uv: Uvs, tint: Tint }
 
 // Corner and edges only, packed for the hot loop.
 @derive(Copy)
@@ -65,7 +65,7 @@ fn build_world(s: Scene, o: RenderOptions) -> World {
         for i in 0..it.mesh.tris.len() {
             let t = it.mesh.tris[i]
             let p = it.mesh.positions[t.a]
-            raw.push(Face { p, e1: it.mesh.positions[t.b].sub(p), e2: it.mesh.positions[t.c].sub(p), n0: n[i * 3], n1: n[i * 3 + 1], n2: n[i * 3 + 2], mat: t.mat, uv: t.uv })
+            raw.push(Face { p, e1: it.mesh.positions[t.b].sub(p), e2: it.mesh.positions[t.c].sub(p), n0: n[i * 3], n1: n[i * 3 + 1], n2: n[i * 3 + 2], mat: t.mat, uv: t.uv, tint: t.tint })
         }
     }
     let order: Vec<u64> = []
@@ -210,11 +210,14 @@ fn World.surface(w: World, o: Vec3, d: Vec3, h: Hit) -> Surface {
     if n.dot(d) > -0.01 { n = n.sub(d.scale(n.dot(d) + 0.01)).norm() }
     let m = w.mats[f.mat]
     let color = w.colors[f.mat].scale(if m.pattern.is_empty() { 1.0 } else { pattern_at(m, p, geo) })
+    if f.tint != NO_TINT { color = color.mul(w.light_of(f.tint.a).scale(1.0 - h.u - h.v).add(w.light_of(f.tint.b).scale(h.u)).add(w.light_of(f.tint.c).scale(h.v))) }
     let metal = m.metallic
     let rough = m.roughness
+    let glow = m.emissive.linear().scale(m.emissive_strength)
     if m.textured() {
         let uv = f.uv.a.scale(1.0 - h.u - h.v).add(f.uv.b.scale(h.u)).add(f.uv.c.scale(h.v))
         if m.texture != NO_IMAGE { color = color.mul(w.texel(m.texture, uv, true)) }
+        if m.emissive_map != NO_IMAGE { glow = glow.mul(w.texel(m.emissive_map, uv, true)) }
         if m.rough_map != NO_IMAGE { let q = w.texel(m.rough_map, uv, false); rough = rough * q.y; metal = metal * q.z }
         if m.normal_map != NO_IMAGE {
             let d1 = f.uv.b.sub(f.uv.a)
@@ -232,9 +235,11 @@ fn World.surface(w: World, o: Vec3, d: Vec3, h: Hit) -> Surface {
     Surface {
         p, n, geo, front, color, metal, rough: std.f64.max(rough, 0.03)
         glass: std.f64.max(m.transmission, 1.0 - m.alpha), ior: m.ior
-        glow: m.emissive.linear().scale(m.emissive_strength)
+        glow
     }
 }
+
+fn World.light_of(w: World, c: u32) -> Vec3 { v3(w.lut[(c & 255u32).to_u64()], w.lut[((c >> 8) & 255u32).to_u64()], w.lut[((c >> 16) & 255u32).to_u64()]) }
 
 // Bilinear, repeating texture lookup.
 fn World.texel(w: World, id: u64, uv: Vec2, srgb: bool) -> Vec3 {

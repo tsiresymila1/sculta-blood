@@ -5,7 +5,7 @@ Modeleur 3D paramétrique (langage Sculta-Pipe) en **Blood**.
 - `core/` : bibliothèque Blood pure, un seul namespace `sculta_core`, sans FFI ni accès fichier.
 - `desktop/` : CLI (`src/main.blood`), MCP (`src/mcp.blood`), GPU (`src/gpu.blood` + `shim.c`, `wgpu_shim.c`).
 - `wasm/` : entrée WASI + `sculta.mjs`.
-- `examples/*.sculta` : exécutés par `scripts/test_exports.py`.
+- `examples/*.sculta` et `*.dsl` (dialecte compact) : exécutés par `scripts/test_exports.py`.
 
 ## Valider avant commit
 ```bash
@@ -29,6 +29,7 @@ bash scripts/build_wasm.sh && node scripts/test_wasm.mjs   # si core/ ou wasm/ c
 - Erreurs utilisateur : `fail Bad { msg }`, avec la cause et si possible le remède. Jamais d'opération ignorée en silence.
 - Toute opération sur solide renvoie un maillage qui passe `is_closed_oriented`, ou échoue.
 - Une opération qui déplace des sommets doit mettre à jour ou effacer les surfaces exactes (`Mesh.surfs`, `Tri.surf`) : voir `surface.blood`.
+- Une opération qui coupe une face crée ses morceaux avec `Tri.piece`, qui garde matériau, texture, couleur et surface.
 - Tolérances relatives à la taille du modèle (`Mesh.diag()`), jamais absolues.
 - Nouvelle fonction du langage : l'ajouter dans `eval.blood`, dans `FUNCTIONS` (suggestions) et dans `language_help()` (`report.blood`).
 - L'éclairage existe en double : `shading.blood`/`render.blood` et le WGSL de `wgpu_shim.c`. Modifier les deux.

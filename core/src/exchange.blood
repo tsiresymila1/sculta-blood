@@ -78,7 +78,7 @@ pub fn export_dae(s: Scene, stem: str) -> str {
     let x = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<COLLADA xmlns=\"http://www.collada.org/2005/11/COLLADASchema\" version=\"1.4.1\">\n<asset><contributor><authoring_tool>sculta-blood</authoring_tool></contributor><created>1970-01-01T00:00:00Z</created><modified>1970-01-01T00:00:00Z</modified><unit name=\"${unit_name(s.unit)}\" meter=\"${trim_num(s.unit)}\"/><up_axis>Z_UP</up_axis></asset>\n"
     let mats = used_materials(s)
     let pics: Vec<u64> = []
-    if !stem.is_empty() { for i in mats { let id = s.materials[i].texture; if id != NO_IMAGE && !pics.contains(id) { pics.push(id) } } }
+    if !stem.is_empty() { for i in mats { for id in [s.materials[i].texture, s.materials[i].emissive_map] { if id != NO_IMAGE && !pics.contains(id) { pics.push(id) } } } }
     if !pics.is_empty() {
         x.push("<library_images>")
         for id in pics { x.push("<image id=\"pic${id}\"><init_from>${uri_text(texture_file(s, stem, id))}</init_from></image>") }
@@ -89,9 +89,10 @@ pub fn export_dae(s: Scene, stem: str) -> str {
         let m = s.materials[i]
         let seen = pics.contains(m.texture)
         x.push("<effect id=\"fx${i}\"><profile_COMMON>")
-        if seen { x.push("<newparam sid=\"surface\"><surface type=\"2D\"><init_from>pic${m.texture}</init_from></surface></newparam><newparam sid=\"sampler\"><sampler2D><source>surface</source></sampler2D></newparam>") }
+        let lit = pics.contains(m.emissive_map)
+        for q in [(seen, "", m.texture), (lit, "2", m.emissive_map)] { if q.0 { x.push("<newparam sid=\"surface${q.1}\"><surface type=\"2D\"><init_from>pic${q.2}</init_from></surface></newparam><newparam sid=\"sampler${q.1}\"><sampler2D><source>surface${q.1}</source></sampler2D></newparam>") } }
         let shine = std.f64.max(2.0 / std.f64.max(m.roughness * m.roughness, 0.001) - 2.0, 1.0)
-        x.push("<technique sid=\"common\"><phong>${dae_color("emission", m.emissive, 1.0)}")
+        x.push("<technique sid=\"common\"><phong>${if lit { "<emission><texture texture=\"sampler2\" texcoord=\"UV\"/></emission>" } else { dae_color("emission", m.emissive, 1.0) }}")
         x.push(if seen { "<diffuse><texture texture=\"sampler\" texcoord=\"UV\"/></diffuse>" } else { dae_color("diffuse", m.color, 1.0) })
         x.push("${dae_color("specular", v3(0.04, 0.04, 0.04).lerp(m.color, m.metallic), 1.0)}<shininess><float>${fmt_f64(std.f64.min(shine, 1000.0))}</float></shininess><transparency><float>${fmt_f64(m.alpha * (1.0 - 0.8 * m.transmission))}</float></transparency></phong></technique></profile_COMMON></effect>")
     }
@@ -101,13 +102,15 @@ pub fn export_dae(s: Scene, stem: str) -> str {
     for k in 0..s.items.len() {
         let it = s.items[k]
         let corner = corner_normals(it.mesh, it.smooth)
+        let origin = it.origin()
+        let hues = part_hues(it.mesh)
         let pos: Vec<f64> = []
-        for p in it.mesh.positions { pos.push(p.x); pos.push(p.y); pos.push(p.z) }
+        for q in it.mesh.positions { let p = q.sub(origin); pos.push(p.x); pos.push(p.y); pos.push(p.z) }
         let nor: Vec<f64> = []
         for p in corner { nor.push(p.x); nor.push(p.y); nor.push(p.z) }
         let uvs: Vec<f64> = []
         for t in it.mesh.tris { for q in [t.uv.a, t.uv.b, t.uv.c] { uvs.push(q.x); uvs.push(q.y) } }
-        x.push("<geometry id=\"g${k}\" name=\"${xml_text(it.name)}\"><mesh>${dae_source("g${k}-p", pos, "XYZ")}${dae_source("g${k}-n", nor, "XYZ")}${dae_source("g${k}-t", uvs, "ST")}<vertices id=\"g${k}-v\"><input semantic=\"POSITION\" source=\"#g${k}-p\"/></vertices>")
+        x.push("<geometry id=\"g${k}\" name=\"${xml_text(it.name)}\"><mesh>${dae_source("g${k}-p", pos, "XYZ")}${dae_source("g${k}-n", nor, "XYZ")}${dae_source("g${k}-t", uvs, "ST")}${if hues.is_empty() { "" } else { dae_source("g${k}-c", hues, "RGB") }}<vertices id=\"g${k}-v\"><input semantic=\"POSITION\" source=\"#g${k}-p\"/></vertices>")
         for i in part_materials(it.mesh) {
             let n: u64 = 0
             let list = ""
@@ -118,7 +121,7 @@ pub fn export_dae(s: Scene, stem: str) -> str {
                 let ids = [t.a, t.b, t.c]
                 for c in 0..3 { if !list.is_empty() { list.push(" ") }; std.text.push_u64(mut list, ids[c]); list.push(" "); std.text.push_u64(mut list, 3 * f + c); list.push(" "); std.text.push_u64(mut list, 3 * f + c) }
             }
-            x.push("<triangles material=\"m${i}\" count=\"${n}\"><input semantic=\"VERTEX\" source=\"#g${k}-v\" offset=\"0\"/><input semantic=\"NORMAL\" source=\"#g${k}-n\" offset=\"1\"/><input semantic=\"TEXCOORD\" source=\"#g${k}-t\" offset=\"2\" set=\"0\"/><p>${list}</p></triangles>")
+            x.push("<triangles material=\"m${i}\" count=\"${n}\"><input semantic=\"VERTEX\" source=\"#g${k}-v\" offset=\"0\"/><input semantic=\"NORMAL\" source=\"#g${k}-n\" offset=\"1\"/><input semantic=\"TEXCOORD\" source=\"#g${k}-t\" offset=\"2\" set=\"0\"/>${if hues.is_empty() { "" } else { "<input semantic=\"COLOR\" source=\"#g${k}-c\" offset=\"2\" set=\"0\"/>" }}<p>${list}</p></triangles>")
         }
         x.push("</mesh></geometry>\n")
     }
@@ -128,22 +131,33 @@ pub fn export_dae(s: Scene, stem: str) -> str {
     x
 }
 
+// Red, green and blue per corner, or nothing for a part without colors.
+fn part_hues(m: Mesh) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let any = false
+    for t in m.tris { if t.painted() { any = true; break } }
+    if any { for t in m.tris { for q in [t.tint.a, t.tint.b, t.tint.c] { let c = unpack_color(q); out.push(c.x); out.push(c.y); out.push(c.z) } } }
+    out
+}
+
 fn part_materials(m: Mesh) -> Vec<u64> {
     let out: Vec<u64> = []
     for t in m.tris { if !out.contains(t.mat) { out.push(t.mat) } }
     out
 }
 
+fn dae_offset(p: Vec3) -> str { if p.len() == 0.0 { "" } else { "<translate>${xyz(p, " ")}</translate>" } }
+
 fn dae_group(s: Scene, all: Vec<Group3>, at: u64, mut x: str) {
     for k in 0..s.items.len() {
         if group_of(all, s.items[k].group) != at { continue }
-        x.push("<node id=\"n${k}\" name=\"${xml_name(s.items[k].name)}\"><instance_geometry url=\"#g${k}\"><bind_material><technique_common>")
+        x.push("<node id=\"n${k}\" name=\"${xml_name(s.items[k].name)}\">${dae_offset(s.items[k].origin().sub(s.group_origin(all[at].path)))}<instance_geometry url=\"#g${k}\"><bind_material><technique_common>")
         for i in part_materials(s.items[k].mesh) { x.push("<instance_material symbol=\"m${i}\" target=\"#mat${i}\"><bind_vertex_input semantic=\"UV\" input_semantic=\"TEXCOORD\" input_set=\"0\"/></instance_material>") }
         x.push("</technique_common></bind_material></instance_geometry></node>")
     }
     for i in 1..all.len() {
         if all[i].parent != at { continue }
-        x.push("<node id=\"grp${i}\" name=\"${xml_name(last_name(all[i].path))}\">")
+        x.push("<node id=\"grp${i}\" name=\"${xml_name(last_name(all[i].path))}\">${dae_offset(s.group_origin(all[i].path).sub(s.group_origin(all[at].path)))}")
         dae_group(s, all, i, mut x)
         x.push("</node>")
     }
@@ -153,7 +167,7 @@ fn dae_group(s: Scene, all: Vec<Group3>, at: u64, mut x: str) {
 pub fn dae_files(s: Scene, stem: str) -> Vec<ZipFile> {
     let out: Vec<ZipFile> = []
     let done: Set<u64> = Set.new()
-    for i in used_materials(s) { let id = s.materials[i].texture; if id != NO_IMAGE && done.insert(id) { out.push(ZipFile { name: texture_file(s, stem, id), data: s.images[id].file.clone() }) } }
+    for i in used_materials(s) { for id in [s.materials[i].texture, s.materials[i].emissive_map] { if id != NO_IMAGE && done.insert(id) { out.push(ZipFile { name: texture_file(s, stem, id), data: s.images[id].file.clone() }) } } }
     out
 }
 
@@ -233,6 +247,14 @@ fn Fbx.setting(mut f: Fbx, name: str, kind: str, label: str, x: f64) {
     f.leaf("P", if kind == "int" || kind == "enum" { p.int(x.to_i64()) } else { p.real(x) })
 }
 
+// Position below the parent.
+fn Fbx.place(mut f: Fbx, p: Vec3) {
+    if p.len() == 0.0 { return }
+    let at = f.open("Properties70", props())
+    f.leaf("P", props().text("Lcl Translation").text("Lcl Translation").text("").text("A").real(p.x).real(p.y).real(p.z))
+    f.close(at)
+}
+
 fn Fbx.color(mut f: Fbx, name: str, c: Vec3) { f.leaf("P", props().text(name).text("Color").text("").text("A").real(c.x).real(c.y).real(c.z)) }
 
 fn Fbx.layer(mut f: Fbx, name: str, map: str, how: str, data: str, p: Props) {
@@ -264,7 +286,7 @@ pub fn export_fbx(s: Scene) -> Vec<u8> fails { Bad } {
     let pics: Vec<u64> = []
     for i in mats {
         let m = s.materials[i]
-        for q in [("DiffuseColor", m.texture), ("NormalMap", m.normal_map)] { if q.1 != NO_IMAGE { maps.push((i, q.0.clone(), q.1)); if !pics.contains(q.1) { pics.push(q.1) } } }
+        for q in [("DiffuseColor", m.texture), ("NormalMap", m.normal_map), ("EmissiveColor", m.emissive_map)] { if q.1 != NO_IMAGE { maps.push((i, q.0.clone(), q.1)); if !pics.contains(q.1) { pics.push(q.1) } } }
     }
     let at = f.open("FBXHeaderExtension", props())
     f.leaf("FBXHeaderVersion", props().int(1003))
@@ -300,7 +322,9 @@ pub fn export_fbx(s: Scene) -> Vec<u8> fails { Bad } {
     at = f.open("Objects", props())
     for k in 0..s.items.len() {
         let it = s.items[k]
-        let m = it.mesh.scale(s.unit * 100.0)
+        let origin = it.origin()
+        let m = it.mesh.translate(origin.neg()).scale(s.unit * 100.0)
+        let hues = part_hues(m)
         let own = part_materials(m)
         let pos: Vec<f64> = []
         for p in m.positions { pos.push(p.x); pos.push(p.y); pos.push(p.z) }
@@ -325,19 +349,25 @@ pub fn export_fbx(s: Scene) -> Vec<u8> fails { Bad } {
         f.leaf("PolygonVertexIndex", props().ints(ids))
         f.layer("LayerElementNormal", "ByPolygonVertex", "Direct", "Normals", props().reals(nor))
         f.layer("LayerElementUV", "ByPolygonVertex", "Direct", "UV", props().reals(uvs))
+        if !hues.is_empty() {
+            let rgba: Vec<f64> = []
+            for i in 0..hues.len() { rgba.push(hues[i]); if i % 3 == 2 { rgba.push(1.0) } }
+            f.layer("LayerElementColor", "ByPolygonVertex", "Direct", "Colors", props().reals(rgba))
+        }
         f.layer("LayerElementMaterial", "ByPolygon", "IndexToDirect", "Materials", props().ints(slots))
         let l = f.open("Layer", props().int(0))
         f.leaf("Version", props().int(100))
-        for kind in ["LayerElementNormal", "LayerElementUV", "LayerElementMaterial"] { let e = f.open("LayerElement", props()); f.leaf("Type", props().text(kind)); f.leaf("TypedIndex", props().int(0)); f.close(e) }
+        for kind in ["LayerElementNormal", "LayerElementUV", "LayerElementMaterial", "LayerElementColor"] { if kind == "LayerElementColor" && hues.is_empty() { continue }; let e = f.open("LayerElement", props()); f.leaf("Type", props().text(kind)); f.leaf("TypedIndex", props().int(0)); f.close(e) }
         f.close(l)
         f.close(g)
         let n = f.open("Model", props().id(model + k).named(it.name, "Model").text("Mesh"))
         f.leaf("Version", props().int(232))
+        f.place(origin.sub(s.group_origin(tidy_path(it.group))).scale(s.unit * 100.0))
         f.leaf("Shading", props().text("T"))
         f.leaf("Culling", props().text("CullingOff"))
         f.close(n)
     }
-    for i in 1..all.len() { let n = f.open("Model", props().id(nulls + i).named(last_name(all[i].path), "Model").text("Null")); f.leaf("Version", props().int(232)); f.close(n) }
+    for i in 1..all.len() { let n = f.open("Model", props().id(nulls + i).named(last_name(all[i].path), "Model").text("Null")); f.leaf("Version", props().int(232)); f.place(s.group_origin(all[i].path).sub(s.group_origin(all[all[i].parent].path)).scale(s.unit * 100.0)); f.close(n) }
     for i in mats {
         let m = s.materials[i]
         let n = f.open("Material", props().id(mat + i).named(m.name, "Material").text(""))

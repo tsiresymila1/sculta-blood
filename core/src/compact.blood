@@ -1,0 +1,211 @@
+namespace sculta_core
+
+// Sculta-DSL, the compact dialect: one positional command per line. Each line
+// is rewritten as one line of the pipeline language, so messages keep their
+// line numbers.
+
+pub const COMPACT_HELP: str = "sculta-blood compact dialect: one command per line, # starts a comment
+
+  new ID box sx sy sz | cyl r h [segs] [ax] | cone r0 r1 h [segs] [ax] | sph r [segs]
+         ico r [levels] | tor R r | rev segs r,z r,z ... | tube r x,y,z x,y,z ...
+         arc cx cy cz rx rz a0 a1 r [segs] | ext2 z0 z1 x,y x,y x,y ...
+      then any of: ax x|y|z   rot rx ry rz   z0 z   @ x y z , x y z ...
+  add|sub|int ID (PART | box ...)      booleans; @ repeats the shape
+  bev ID edges w [segs]    shl ID t [open|closed]    ext ID faces d    ins ID faces a [d]
+  subdiv ID n    mov ID x y z    rot ID x y z    scl ID x y z    z0 ID z    mir ID x|y|z
+  del ID    ckpt NAME    rb NAME    undo    units m|cm|mm|um|in|ft
+
+  Numbers may be simple products or ratios: 2/3, 0.5*2.
+"
+
+const COMPACT_SHAPES: str = " box cyl cone sph sphere ico icosphere tor torus rev arc tube ext2 "
+
+fn compact_num(t: str) -> str fails { Bad } {
+    for op in ["", "/", "*"] {
+        let p: Vec<str> = if op.is_empty() { Vec.filled<str>(1, t.clone()) } else { t.split(op) }
+        if p.len() != (if op.is_empty() { 1 } else { 2 }) { continue }
+        let v: Vec<f64> = []
+        for q in p { let x = std.num.parse_f64(if q.starts_with("+") { q[1..q.len()].clone() } else { q.clone() }) catch { std.Malformed { .. } => break }; if x.abs() < 1e300 { v.push(x) } }
+        if v.len() != p.len() || (op == "/" && v[1] == 0.0) { continue }
+        return if op == "/" { "(${v[0]}/${v[1]})" } else if op == "*" { "(${v[0]}*${v[1]})" } else if v[0] < 0.0 { "(${v[0]})" } else { "${v[0]}" }
+    }
+    fail Bad { msg: "expected a number, got '${t}'" }
+}
+
+fn compact_name(t: str) -> str fails { Bad } {
+    let ok = !t.is_empty() && !is_digit(t.byte(0))
+    for b in std.bytes.of_str(t) { if !is_digit(b) && !is_letter(b) { ok = false } }
+    if !ok { fail Bad { msg: "'${t}' is not a name: use letters, digits and _" } }
+    t.clone()
+}
+
+struct Words { w: Vec<str>, i: u64 }
+
+fn Words.left(s: Words) -> u64 { s.w.len() - s.i }
+
+fn Words.next(mut s: Words, what: str) -> str fails { Bad } {
+    if s.i >= s.w.len() { fail Bad { msg: "${what} is missing" } }
+    s.i = s.i + 1
+    s.w[s.i - 1].clone()
+}
+
+fn Words.num(mut s: Words, what: str) -> str fails { Bad } { compact_num(s.next(what)?)? }
+
+fn Words.option(s: Words) -> bool { s.i < s.w.len() && " @ z0 ax rot x y z X Y Z ".contains(" ${s.w[s.i]} ") }
+
+// The rest of the shape's own words as points of n numbers.
+fn Words.points(mut s: Words, n: u64) -> str fails { Bad } {
+    let out: Vec<str> = []
+    while s.left() > 0 && !s.option() {
+        let t = s.next("a point")?
+        let p: Vec<str> = []
+        for q in t.split(",") { p.push(compact_num(q)?) }
+        if p.len() != n { fail Bad { msg: "expected ${n} numbers joined by commas, got '${t}'" } }
+        out.push("(${std.text.join(p, ", ")})")
+    }
+    "[${std.text.join(out, ", ")}]"
+}
+
+fn compact_axis(t: str) -> str fails { Bad } {
+    let a = t.lower()
+    if a != "x" && a != "y" && a != "z" { fail Bad { msg: "the axis must be x, y or z, got '${t}'" } }
+    a
+}
+
+// A shape with its placement: the expression, and the points it goes to.
+fn compact_shape(mut s: Words) -> (str, Vec<str>) fails { Bad } {
+    let kind = s.next("a shape")?
+    let axis = "z"
+    let list: Vec<str> = []
+    let e = ""
+    if kind == "rev" { let n = s.num("segs")?; e = "revolve(${s.points(2)?}, segs=${n})" }
+    else if kind == "tube" { let r = s.num("r")?; e = "tube(${s.points(3)?}, r=${r})" }
+    else if kind == "ext2" { let a = s.num("z0")?; let b = s.num("z1")?; e = "extrude2d(${s.points(2)?}, ${a}, ${b})" }
+    else if kind == "arc" {
+        for w in ["cx", "cy", "cz", "rx", "rz", "a0", "a1", "r"] { list.push(s.num(w)?) }
+        e = "arc_tube((${list[0]}, ${list[1]}, ${list[2]}), ${std.text.join(list.slice(3, 8), ", ")}${if s.left() > 0 && !s.option() { ", segs=${s.num("segs")?}" } else { "" }})"
+    } else {
+        // Name, required numbers, then an optional one and an optional axis.
+        let forms: Vec<(str, str, str, bool)> = [("box", "box", "sx sy sz", false), ("cyl", "cyl", "r h", true), ("cone", "cone", "r0 r1 h", true), ("sph", "sphere", "r", true), ("sphere", "sphere", "r", true), ("ico", "icosphere", "r", true), ("icosphere", "icosphere", "r", true), ("tor", "torus", "R r", false), ("torus", "torus", "R r", false)]
+        for f in forms {
+            if f.0 != kind { continue }
+            for w in f.2.split(" ") { list.push(s.num("${kind}: ${w}")?) }
+            if f.3 && s.left() > 0 && !s.option() { list.push(s.num("segs")?) }
+            e = "${f.1}(${std.text.join(list, ", ")})"
+            if (kind == "cyl" || kind == "cone") && s.left() > 0 && " x y z X Y Z ".contains(" ${s.w[s.i]} ") { axis = compact_axis(s.next("the axis")?)? }
+        }
+        if e.is_empty() { fail Bad { msg: "unknown shape '${kind}' (${COMPACT_SHAPES.trim()})" } }
+    }
+    let turn = ""
+    let lift = ""
+    let at: Vec<str> = []
+    while s.left() > 0 {
+        let w = s.next("an option")?
+        if w == "ax" { axis = compact_axis(s.next("the axis")?)? } else if w == "rot" { turn = " | rot(${s.num("rx")?}, ${s.num("ry")?}, ${s.num("rz")?})" } else if w == "z0" { lift = " | align_z0(${s.num("z0")?})" } else if w == "@" {
+            let rest = std.text.join(s.w.slice(s.i, s.w.len()), " ")
+            s.i = s.w.len()
+            for g in rest.split(",") {
+                let p: Vec<str> = []
+                for q in words(g) { p.push(compact_num(q)?) }
+                if p.is_empty() { continue }
+                if p.len() != 3 { fail Bad { msg: "'@' takes points x y z separated by commas, got '${g.trim()}'" } }
+                at.push(std.text.join(p, ", "))
+            }
+        } else { fail Bad { msg: "unexpected '${w}'" } }
+    }
+    let side = if axis == "x" { " | rot(0, 90, 0)" } else if axis == "y" { " | rot(90, 0, 0)" } else { "" }
+    ("${e}${side}${turn}${lift}", at)
+}
+
+fn placed(e: str, at: Vec<str>) -> str { if at.is_empty() { e.clone() } else { "${e} | move(${at[0]})" } }
+
+fn compact_line(line: str) -> str fails { Bad } {
+    let s = Words { w: words(line.replace(" ,", ",").replace(", ", " , ")), i: 0 }
+    let cmd = s.next("a command")?
+    if cmd == "new" || COMPACT_SHAPES.contains(" ${cmd} ") {
+        let id = compact_name(s.next("the name")?)?
+        // "box ID ..." is short for "new ID box ...".
+        if cmd != "new" { s.i = 1; s.w[1] = cmd.clone() }
+        let (e, at) = compact_shape(mut s)?
+        if at.len() > 1 { fail Bad { msg: "new places one shape; use add ${id} for the others" } }
+        return "${id} = ${placed(e, at)}"
+    }
+    if cmd == "undo" { if s.left() > 0 { fail Bad { msg: "undo takes nothing" } }; return "undo()" }
+    let id = s.next("${cmd}: the name")?
+    let out = ""
+    if cmd == "units" { out = "units(${json_text(id)})" }
+    else if cmd == "ckpt" { out = "checkpoint(${json_text(compact_name(id)?)})" }
+    else if cmd == "rb" { out = "rollback(${json_text(compact_name(id)?)})" }
+    else if cmd == "del" { out = "del(${json_text(compact_name(id)?)})" }
+    else {
+        id = compact_name(id)?
+        let op = ""
+        if cmd == "add" || cmd == "sub" || cmd == "int" {
+            let f = if cmd == "add" { "add" } else if cmd == "sub" { "cut" } else { "intersect" }
+            if s.left() > 0 && COMPACT_SHAPES.contains(" ${s.w[s.i]} ") {
+                let (e, at) = compact_shape(mut s)?
+                if at.is_empty() { op = "${f}(${e})" } else {
+                    let all: Vec<str> = []
+                    for p in at { all.push("${f}(${e} | move(${p}))") }
+                    op = std.text.join(all, " | ")
+                }
+            } else { op = "${f}(${compact_name(s.next("${cmd}: a part or a shape")?)?})" }
+        }
+        else if cmd == "bev" { op = "bevel(${json_text(s.next("bev: the edges")?)}, ${s.num("bev: the width")?}${if s.left() > 0 { ", segs=${s.num("segs")?}" } else { "" }})" }
+        else if cmd == "shl" {
+            let t = s.num("shl: the thickness")?
+            let mode = if s.left() > 0 { s.next("the mode")? } else { "open" }
+            if mode != "open" && mode != "closed" { fail Bad { msg: "shl: expected open or closed, got '${mode}'" } }
+            op = "shell(${t}, open_top=${mode == "open"})"
+        }
+        else if cmd == "ext" { op = "extrude(${json_text(s.next("ext: the faces")?)}, ${s.num("ext: the distance")?})" }
+        else if cmd == "ins" { op = "inset(${json_text(s.next("ins: the faces")?)}, ${s.num("ins: the amount")?}, ${if s.left() > 0 { s.num("the depth")? } else { "0" }})" }
+        else if cmd == "subdiv" { op = "subsurf(${s.num("subdiv: the levels")?})" }
+        else if cmd == "mov" { op = "move(${s.num("mov: x")?}, ${s.num("mov: y")?}, ${s.num("mov: z")?})" }
+        else if cmd == "rot" { op = "rot(${s.num("rot: x")?}, ${s.num("rot: y")?}, ${s.num("rot: z")?})" }
+        else if cmd == "scl" { op = "scale(${s.num("scl: x")?}, ${s.num("scl: y")?}, ${s.num("scl: z")?})" }
+        else if cmd == "z0" { op = "align_z0(${s.num("z0: the height")?})" }
+        else if cmd == "mir" { op = "mirror(\"${compact_axis(s.next("mir: the axis")?)?}\")" }
+        else { fail Bad { msg: "unknown command '${cmd}' (new, add, sub, int, bev, shl, ext, ins, subdiv, mov, rot, scl, z0, mir, del, ckpt, rb, undo, units)" } }
+        out = "${id} = ${id} | ${op}"
+    }
+    if s.left() > 0 { fail Bad { msg: "${cmd}: unexpected '${s.w[s.i]}'" } }
+    out
+}
+
+// The same script in the pipeline language.
+pub fn compact_to_pipe(src: str) -> str fails { Bad } {
+    let out: Vec<str> = []
+    let n: u64 = 0
+    for raw in src.split("\n") {
+        n = n + 1
+        let line = raw.split("#")[0].trim()
+        out.push(if line.is_empty() { "" } else { compact_line(line) catch { Bad { msg } => fail at_line(n, msg) } })
+    }
+    std.text.join(out, "\n")
+}
+
+// Script text of a dialect as the pipeline language.
+pub fn from_dialect(src: str, dialect: str) -> str fails { Bad } {
+    if " compact dsl sculta-dsl b ".contains(" ${dialect} ") { return compact_to_pipe(src)? }
+    if !" pipe sculta-pipe default a ".contains(" ${dialect} ") { fail Bad { msg: "unknown dialect '${dialect}' (pipe, compact)" } }
+    src.clone()
+}
+
+test "compact scripts build the same solids" {
+    let src = "units mm # plate\nnew p box 40 20 4 z0 0\nsub p cyl 2 10 24 @ 15 5 2 , -15 5 2 , 0 -5 2\nbev p vertical 2 4\nnew c cone 3 1 6 y @ 0 0 20\ncyl d 1 6/2 ax x\nmov d 0 0 10*3\nadd p c\nckpt k\nscl p 2 2 2\nrb k\nnew r rev 32 0,0 2,0 2,3 0,3 @ 50 0 0\nnew e ext2 0 2 0,0 4,0 0,4 @ 60 0 0\nmir e x\ndel d"
+    let a = Session.new()
+    a.run(compact_to_pipe(src)?)?
+    let b = run_ok("units(\"mm\")\np = box(40, 20, 4, z0=0) | cut(cyl(2, 10, 24), at=[(15, 5, 2), (-15, 5, 2), (0, -5, 2)]) | bevel(vertical, 2, segs=4) | add(cone(3, 1, 6) | rot(90, 0, 0) | move(0, 0, 20))\nr = revolve([(0,0),(2,0),(2,3),(0,3)]) | move(50, 0, 0)\ne = extrude2d([(0,0),(4,0),(0,4)], 0, 2) | move(60, 0, 0) | mirror(x)")?
+    let (x, y) = (a.scene(), b.scene())
+    for it in y.items {
+        let hit = false
+        for q in x.items { if q.name == it.name { hit = (q.mesh.volume() - it.mesh.volume()).abs() < 1e-6 && q.mesh.bounds().min.dist(it.mesh.bounds().min) < 1e-9 } }
+        assert hit
+    }
+    assert x.items.len() == 4 && x.unit == 0.001
+    for bad in ["new p box 1 1", "new p box 1 1 1 7", "sub p", "bev p all 1 2 3", "mov p 1 2 x", "new 1p box 1 1 1", "fly p", "new p box 1 1 1 @ 1 2", "new p rev 8 1", "shl p 1 ajar"] {
+        let said = compact_to_pipe("\n${bad}") catch { Bad { msg } => msg }
+        assert said.starts_with("line 2: ")
+    }
+}
