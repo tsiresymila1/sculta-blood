@@ -260,7 +260,7 @@ fn edit_distance(a: str, b: str) -> u64 {
 
 fn Session.tick(mut s: Session) fails { Bad } {
     s.steps = s.steps + 1
-    if s.steps > 1000000 { fail Bad { msg: "script exceeds 1000000 evaluation steps" } }
+    if s.steps > 1000000000 { fail Bad { msg: "script exceeds a billion evaluation steps" } }
 }
 
 fn Session.eval(mut s: Session, n: Node) -> Value fails { Bad } {
@@ -301,7 +301,7 @@ fn Session.eval(mut s: Session, n: Node) -> Value fails { Bad } {
 fn Session.comprehend(mut s: Session, body: Node, clauses: Vec<Clause>, k: u64, mut out: Vec<Value>) fails { Bad } {
     if k == clauses.len() {
         out.push(s.eval(body)?)
-        if out.len() > 10000 { fail Bad { msg: "a list comprehension is limited to 10000 items" } }
+        if out.len() > 10000000 { fail Bad { msg: "a list comprehension is limited to ten million items" } }
         return
     }
     let vars = clauses[k].vars.clone()
@@ -352,7 +352,7 @@ fn Session.operate(mut s: Session, op: str, args: Vec<Node>) -> Value fails { Ba
         if a is .Text { .. } || b is .Text { .. } {
             let out = plain_text(a)
             out.push(plain_text(b))
-            if out.len() > 65536 { fail Bad { msg: "text is too long" } }
+            if out.len() > 16777216 { fail Bad { msg: "text is too long" } }
             return Value.Text { s: out }
         }
         if a is .List { items: x } {
@@ -397,6 +397,8 @@ fn Session.eval_args(mut s: Session, name: str, args: Vec<Arg>, piped: bool) -> 
     let words = name == "mirror" || name == "align" || name == "bevel" || name == "extrude" || name == "inset" || name == "between" || (name == "on" && !piped)
     for a in args {
         let raw = words || a.name == "axis" || a.name == "faces" || a.name == "edges" || a.name == "join" || a.name == "plane"
+        // A macro is passed by name.
+        if a.name == "fn" { if a.value is .Name { s: w } { out.keys.push("fn"); out.named.push(Value.Text { s: w.clone() }); continue } }
         let v = if raw && a.value is .Name { s: w } { if is_word(w) { Value.Text { s: w.clone() } } else { s.eval(a.value)? } } else { s.eval(a.value)? }
         if a.name.is_empty() {
             if !out.keys.is_empty() { fail Bad { msg: "${name}(): positional arguments must come before named ones" } }
@@ -568,7 +570,7 @@ fn axis_turn(m: Mesh, axis: u64) -> Mesh { if axis == 0 { m.rotate(1, 90.0) } el
 
 fn copies(m: Mesh, at: Vec<Vec3>) -> Mesh fails { Bad } {
     if at.len() == 1 { return m.translate(at[0]) }
-    if at.len() > 2000 { fail Bad { msg: "at= is limited to 2000 placements" } }
+    if at.len() > 1000000 { fail Bad { msg: "at= is limited to a million placements" } }
     let list: Vec<Mesh> = []
     for p in at { list.push(m.translate(p)) }
     union_all(list)?
@@ -594,7 +596,7 @@ fn Session.call(mut s: Session, name: str, move a: Args, subject: Option<Value>)
     fail unknown_function(name)
 }
 
-const FUNCTIONS: str = "box cyl cone sphere ellipsoid capsule icosphere torus revolve arc_tube tube extrude2d pipe gear loft facets thread sweep text3d hull sheet heightfield bevel_gear worm rect2d circle2d ellipse2d slot2d regpoly2d fillet2d chamfer2d offset2d union2d cut2d intersect2d text2d bezier nurbs add cut intersect union smooth_add smooth_cut smooth_intersect bevel shell solidify extrude inset subsurf move rot scale align align_z0 on mirror array radial mat color vcolor pivot smooth flat deform bisect repair remesh decimate group inst uv_map box_uv unwrap load load_scene camera sun units assert volume surface_area size_x size_y size_z section section_loops section_area clearance grounded connected swing_clear slide_clear checkpoint rollback undo del sin cos tan asin acos atan atan2 sqrt abs floor ceil round min max clamp pow rand len sum range deg rad exp log"
+const FUNCTIONS: str = "box cyl cone sphere ellipsoid capsule icosphere torus revolve arc_tube tube extrude2d pipe gear loft facets thread sweep text3d hull sheet heightfield bevel_gear worm rect2d circle2d ellipse2d slot2d regpoly2d fillet2d chamfer2d offset2d union2d cut2d intersect2d text2d bezier nurbs add cut intersect union smooth_add smooth_cut smooth_intersect bevel shell solidify extrude inset subsurf move rot scale align align_z0 on mirror array radial mat color vcolor pivot imprint scatter smooth flat deform bisect repair remesh decimate group inst uv_map box_uv unwrap load load_scene camera sun units assert volume surface_area size_x size_y size_z section section_loops section_area clearance grounded connected swing_clear slide_clear checkpoint rollback undo del sin cos tan asin acos atan atan2 sqrt abs floor ceil round min max clamp pow rand len sum range deg rad exp log"
 
 fn unknown_function(name: str) -> Bad {
     let near = ""
@@ -681,7 +683,7 @@ fn Session.math(mut s: Session, name: str, a: Args) -> Option<Value> fails { Bad
         let step = b.num_or(2, 1.0)?
         if step == 0.0 { fail Bad { msg: "range() step must not be 0" } }
         let n = std.f64.max(((to - from) / step - 1e-9).ceil(), 0.0)
-        if n > 10000.0 { fail Bad { msg: "range() is limited to 10000 items" } }
+        if n > 10000000.0 { fail Bad { msg: "range() is limited to ten million items" } }
         let out: Vec<Value> = []
         for i in 0..n.to_u64() { out.push(Value.Num { v: from + step * i.to_f64() }) }
         return .Some(Value.List { items: out })
@@ -691,8 +693,8 @@ fn Session.math(mut s: Session, name: str, a: Args) -> Option<Value> fails { Bad
     if name == "bezier" {
         let b = bind(name, "points|pts segs|segments", a)?
         let p = to_points3(b.need(0)?, b.what(0))?
-        if p.len() < 2 || p.len() > 64 { fail Bad { msg: "bezier() needs 2 to 64 points" } }
-        return .Some(from_points3(bezier_points(p, b.count(1, 24, 1, 512)?)))
+        if p.len() < 2 || p.len() > 1000 { fail Bad { msg: "bezier() needs 2 to 1000 points" } }
+        return .Some(from_points3(bezier_points(p, b.count(1, 24, 1, 65536)?)))
     }
     if name == "nurbs" {
         let b = bind(name, "points|pts degree segs|segments weights", a)?
@@ -704,7 +706,7 @@ fn Session.math(mut s: Session, name: str, a: Args) -> Option<Value> fails { Bad
             if items.len() != p.len() { fail Bad { msg: "nurbs() needs one weight per point" } }
             for i in 0..w.len() { w[i] = number(items[i], "weight")?; if w[i] <= 0.0 { fail Bad { msg: "nurbs() weights must be positive" } } }
         }
-        return .Some(from_points3(nurbs_points(p, w, b.count(1, 3, 1, 8)?, b.count(2, 32, 1, 512)?)))
+        return .Some(from_points3(nurbs_points(p, w, b.count(1, 3, 1, 64)?, b.count(2, 32, 1, 65536)?)))
     }
     .None
 }
@@ -725,7 +727,7 @@ fn Session.profile(mut s: Session, name: str, a: Args) -> Option<Value> fails { 
         if !OUTLINE_FORMATS.split(", ").contains(extension(path)) { return .None }
         let b = bind(name, "path|file segs|segments", a)?
         let .Some(bytes) = s.files.lookup(path) else { fail Bad { msg: "load(): cannot read '${path}'" } }
-        let got = import_outline(path, bytes, s.st.unit, b.count(1, 32, 4, 512)?)?
+        let got = import_outline(path, bytes, s.st.unit, b.count(1, 32, 4, 65536)?)?
         for n in got.notes { s.notes.push(n.clone()) }
         return .Some(Value.Flat { s: got.sketch.clone() })
     }
@@ -734,27 +736,27 @@ fn Session.profile(mut s: Session, name: str, a: Args) -> Option<Value> fails { 
         at = b.vals[2].clone()
         loop1 = rect_loop(b.positive(0)?, b.positive(1)?)
         let r = b.at_least_zero(3, 0.0)?
-        if r > 0.0 { loop1 = round_corners(Sketch { loops: [loop1] }, r, b.count(4, 32, 4, 512)? / 4).loops[0].clone() }
+        if r > 0.0 { loop1 = round_corners(Sketch { loops: [loop1] }, r, b.count(4, 32, 4, 65536)? / 4).loops[0].clone() }
     } else if name == "circle2d" {
         let b = bind(name, "r|radius at|center segs|segments", a)?
         at = b.vals[1].clone()
-        loop1 = circle_points(b.positive(0)?, b.count(2, 32, 3, 512)?)
+        loop1 = circle_points(b.positive(0)?, b.count(2, 32, 3, 65536)?)
     } else if name == "ellipse2d" {
         let b = bind(name, "rx ry at|center segs|segments", a)?
         at = b.vals[2].clone()
         let k = b.positive(1)?
         let r = b.positive(0)?
-        for p in circle_points(1.0, b.count(3, 32, 3, 512)?) { loop1.push(v2(p.x * r, p.y * k)) }
+        for p in circle_points(1.0, b.count(3, 32, 3, 65536)?) { loop1.push(v2(p.x * r, p.y * k)) }
     } else if name == "slot2d" {
         let b = bind(name, "length|len|l width|w at|center segs|segments", a)?
         at = b.vals[2].clone()
         if b.positive(0)? <= b.positive(1)? { fail Bad { msg: "slot2d(): 'length' must be greater than 'width'" } }
-        loop1 = slot_loop(b.positive(0)?, b.positive(1)?, b.count(3, 32, 8, 512)?)
+        loop1 = slot_loop(b.positive(0)?, b.positive(1)?, b.count(3, 32, 8, 65536)?)
     } else if name == "regpoly2d" {
         let b = bind(name, "n|sides r|radius at|center rot|rotate", a)?
         at = b.vals[2].clone()
         let from = deg_to_rad(b.num_or(3, 0.0)?)
-        loop1 = arc_points(v2(0.0, 0.0), b.positive(1)?, from, from + std.f64.TAU, b.count(0, 6, 3, 512)?, false)
+        loop1 = arc_points(v2(0.0, 0.0), b.positive(1)?, from, from + std.f64.TAU, b.count(0, 6, 3, 65536)?, false)
     } else if name == "text2d" {
         let b = bind(name, "text size|height", a)?
         return .Some(Value.Flat { s: text_sketch(b.text(0, "")?, if b.vals[1].is_some() { b.positive(1)? } else { 0.5 })? })
@@ -767,7 +769,7 @@ fn Session.flat_op(s: Session, name: str, sub: Value, a: Args) -> Option<Value> 
     let what = "${name}(): the profile"
     if name == "fillet2d" {
         let b = bind(name, "r|radius segs|segments", a)?
-        let segs = b.count(1, 8, 2, 128)?
+        let segs = b.count(1, 8, 2, 65536)?
         // Points may carry their own radius: (x, y, r).
         if sub is .List { items } {
             if !items.is_empty() && b.vals[0].is_none() {
@@ -784,7 +786,7 @@ fn Session.flat_op(s: Session, name: str, sub: Value, a: Args) -> Option<Value> 
         let b = bind(name, "d|delta|dist join segs|segments", a)?
         let join = b.text(1, "miter")?
         if join != "miter" && join != "round" { fail Bad { msg: "offset2d(): 'join' must be \"miter\" or \"round\"" } }
-        let r = offset_sketch(to_sketch(sub, what)?, b.num(0)?, join == "round", b.count(2, 32, 4, 512)?)?
+        let r = offset_sketch(to_sketch(sub, what)?, b.num(0)?, join == "round", b.count(2, 32, 4, 65536)?)?
         if r.loops.is_empty() { fail Bad { msg: "offset2d() leaves nothing of the profile" } }
         return .Some(Value.Flat { s: r })
     }
@@ -851,34 +853,34 @@ fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fa
         m = box_mesh(x, if b.vals[1].is_some() { b.positive(1)? } else { x }, if b.vals[2].is_some() { b.positive(2)? } else { x })
     } else if name == "cyl" || name == "cylinder" || name == "prism" {
         let b = bind(name, "r|radius h|height|len|length segs|segments|sides", a)?
-        m = cyl_mesh(b.positive(0)?, b.positive(1)?, b.count(2, 32, 3, 512)?)
+        m = cyl_mesh(b.positive(0)?, b.positive(1)?, b.count(2, 32, 3, 65536)?)
     } else if name == "cone" || name == "frustum" {
         let b = bind(name, "r0|r_bot|r_bottom r1|r_top h|height segs|segments", a)?
         let r0 = b.at_least_zero(0, 0.5)?
         let r1 = b.at_least_zero(1, 0.0)?
         if r0 == 0.0 && r1 == 0.0 { fail Bad { msg: "cone() needs a radius above 0" } }
-        m = cone_mesh(r0, r1, b.positive(2)?, b.count(3, 32, 3, 512)?)
+        m = cone_mesh(r0, r1, b.positive(2)?, b.count(3, 32, 3, 65536)?)
     } else if name == "sphere" {
         let b = bind(name, "r|radius segs|segments rings", a)?
-        let n = b.count(1, 32, 3, 512)?
-        m = sphere_mesh(b.positive(0)?, n, b.count(2, std.num.max(n / 2, 12), 2, 256)?)
+        let n = b.count(1, 32, 3, 65536)?
+        m = sphere_mesh(b.positive(0)?, n, b.count(2, std.num.max(n / 2, 12), 2, 65536)?)
     } else if name == "ellipsoid" {
         let b = bind(name, "rx ry rz segs|segments rings", a)?
-        let n = b.count(3, 32, 3, 512)?
-        m = sphere_mesh(1.0, n, b.count(4, std.num.max(n / 2, 12), 2, 256)?).transform(Affine.scaling(v3(b.positive(0)?, b.positive(1)?, b.positive(2)?)))
+        let n = b.count(3, 32, 3, 65536)?
+        m = sphere_mesh(1.0, n, b.count(4, std.num.max(n / 2, 12), 2, 65536)?).transform(Affine.scaling(v3(b.positive(0)?, b.positive(1)?, b.positive(2)?)))
     } else if name == "capsule" {
         let b = bind(name, "r|radius h|height|len|length segs|segments", a)?
         let r = b.positive(0)?
         if b.positive(1)? < 2.0 * r { fail Bad { msg: "capsule(): 'h' must be at least twice 'r'" } }
-        m = capsule_mesh(r, b.positive(1)?, b.count(2, 32, 4, 512)?)
+        m = capsule_mesh(r, b.positive(1)?, b.count(2, 32, 4, 65536)?)
     } else if name == "icosphere" {
         let b = bind(name, "r|radius subdiv|subdivisions|level|levels", a)?
-        m = icosphere_mesh(b.positive(0)?, b.count(1, 1, 0, 5)?)
+        m = icosphere_mesh(b.positive(0)?, b.count(1, 1, 0, 9)?)
     } else if name == "torus" {
         let b = bind(name, "R|major r|minor segs|segments rings", a)?
         if b.positive(1)? >= b.positive(0)? { fail Bad { msg: "torus(): 'R' must be greater than 'r'" } }
-        let n = b.count(2, 32, 3, 512)?
-        m = torus_mesh(b.positive(0)?, b.positive(1)?, n, b.count(3, std.num.max(n / 2, 12), 3, 256)?)
+        let n = b.count(2, 32, 3, 65536)?
+        m = torus_mesh(b.positive(0)?, b.positive(1)?, n, b.count(3, std.num.max(n / 2, 12), 3, 65536)?)
     } else if name == "revolve" {
         let b = bind(name, "profile|points|pts segs|segments", a)?
         let v = b.need(0)?
@@ -886,24 +888,24 @@ fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fa
         let p: Vec<Vec2> = []
         for i in items { let q = to_vec2(i, b.what(0))?; if q.x < 0.0 { fail Bad { msg: "revolve(): radii must not be negative" } }; p.push(q) }
         if p.len() < 2 { fail Bad { msg: "revolve() needs at least two points" } }
-        m = revolve_mesh(p, b.count(1, 32, 3, 512)?)
+        m = revolve_mesh(p, b.count(1, 32, 3, 65536)?)
     } else if name == "arc_tube" {
         let b = bind(name, "center rx|r_x rz|r_z start|start_deg|a0 end|end_deg|a1 r|tube_r|radius segs|segments", a)?
         let c = if b.vals[0] is .Some(v) { to_vec3(v, b.what(0))? } else { Vec3.zero() }
-        m = arc_tube_mesh(c, b.positive(1)?, b.positive(2)?, b.num_or(3, -90.0)?, b.num_or(4, 90.0)?, if b.vals[5].is_some() { b.positive(5)? } else { 0.08 }, b.count(6, 16, 3, 256)?)?
+        m = arc_tube_mesh(c, b.positive(1)?, b.positive(2)?, b.num_or(3, -90.0)?, b.num_or(4, 90.0)?, if b.vals[5].is_some() { b.positive(5)? } else { 0.08 }, b.count(6, 16, 3, 65536)?)?
     } else if name == "tube" {
         let b = bind(name, "points|pts r|radius segs|segments closed", a)?
-        m = tube_mesh(to_points3(b.need(0)?, b.what(0))?, if b.vals[1].is_some() { b.positive(1)? } else { 0.08 }, b.count(2, 16, 3, 256)?, b.flag(3, false)?)?
+        m = tube_mesh(to_points3(b.need(0)?, b.what(0))?, if b.vals[1].is_some() { b.positive(1)? } else { 0.08 }, b.count(2, 16, 3, 65536)?, b.flag(3, false)?)?
     } else if name == "pipe" {
         let b = bind(name, "ro|r_out|outer|r ri|r_in|inner h|height|len|length segs|segments", a)?
         let ro = b.positive(0)?
         let ri = b.positive(1)?
         if ri >= ro { fail Bad { msg: "pipe(): 'ri' must be smaller than 'ro'" } }
         let h = b.positive(2)? / 2.0
-        m = revolve_mesh([v2(ri, -h), v2(ro, -h), v2(ro, h), v2(ri, h), v2(ri, -h)], b.count(3, 32, 3, 512)?)
+        m = revolve_mesh([v2(ri, -h), v2(ro, -h), v2(ro, h), v2(ri, h), v2(ri, -h)], b.count(3, 32, 3, 65536)?)
     } else if name == "gear" {
         let b = bind(name, "teeth|z|n module|m h|height pressure_angle|pa bore|bore_r", a)?
-        let z = b.count(0, 0, 4, 400)?
+        let z = b.count(0, 0, 4, 65536)?
         let md = if b.vals[1].is_some() { b.positive(1)? } else { 1.0 }
         let h = if b.vals[2].is_some() { b.positive(2)? } else { 1.0 }
         let pa = b.num_or(3, 20.0)?
@@ -926,7 +928,7 @@ fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fa
             list.push((number(q[0], "loft(): section height")?, sk.loops[0].clone()))
         }
         if b.flag(2, false)? { for q in list { if q.1.len() != list[0].1.len() { fail Bad { msg: "loft(exact=true): sections have different point counts" } } } }
-        m = loft_mesh(list, b.count(1, 24, 8, 256)?)?
+        m = loft_mesh(list, b.count(1, 24, 8, 65536)?)?
     } else if name == "facets" {
         let b = bind(name, "points|pts|verts faces t|thickness|wall offset", a)?
         let v = b.need(1)?
@@ -944,7 +946,7 @@ fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fa
         if !why.is_empty() { fail Bad { msg: "facets(): the faces do not form a closed solid: ${why}" } }
     } else if name == "bevel_gear" {
         let b = bind(name, "teeth|z|n module|m cone|cone_angle face_width|fw|w pressure_angle|pa bore|bore_r", a)?
-        let z = b.count(0, 0, 6, 200)?
+        let z = b.count(0, 0, 6, 65536)?
         let md = if b.vals[1].is_some() { b.positive(1)? } else { 1.0 }
         let cone = b.num_or(2, 45.0)?
         if cone < 5.0 || cone > 85.0 { fail Bad { msg: "bevel_gear(): 'cone' must be from 5 to 85 degrees" } }
@@ -960,8 +962,8 @@ fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fa
         let rp = if b.vals[3].is_some() { b.positive(3)? } else { 5.0 * md }
         if rp < 1.5 * md { fail Bad { msg: "worm(): 'pitch_radius' must be at least 1.5 times the module" } }
         let l = if b.vals[2].is_some() { b.positive(2)? } else { 20.0 * md }
-        if l > 1000.0 * md { fail Bad { msg: "worm() is limited to a length of 1000 modules" } }
-        m = worm_mesh(md, b.count(1, 1, 1, 8)?, l, rp, b.count(4, 32, 12, 128)?)
+        if l > 100000.0 * md { fail Bad { msg: "worm() is limited to a length of 100000 modules" } }
+        m = worm_mesh(md, b.count(1, 1, 1, 64)?, l, rp, b.count(4, 32, 12, 65536)?)
     } else if name == "sheet" {
         let b = bind(name, "rows|grid|points|pts thickness|t|wall wrap_u|closed", a)?
         let .List { items } = b.need(0)? else { fail Bad { msg: "sheet(): 'rows' must be a list of rows of points" } }
@@ -990,7 +992,7 @@ fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fa
         let b = bind(name, "r0|r_minor|r_min|minor r1|r_major|r_maj|major pitch|p turns|n", a)?
         if b.positive(1)? <= b.positive(0)? { fail Bad { msg: "thread(): 'r1' must be greater than 'r0'" } }
         let t = b.positive(3)?
-        if t > 200.0 { fail Bad { msg: "thread() is limited to 200 turns" } }
+        if t > 10000.0 { fail Bad { msg: "thread() is limited to 10000 turns" } }
         m = thread_mesh(b.positive(0)?, b.positive(1)?, b.positive(2)?, t)
     } else if name == "sweep" {
         let b = bind(name, "profile path scale_end|taper twist|twist_deg closed", a)?
@@ -1020,7 +1022,7 @@ fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fa
         let b = bind(name, "path|file yup segs|segments", a)?
         let path = b.text(0, "")?
         let .Some(bytes) = s.files.lookup(path) else { fail Bad { msg: "load(): cannot read '${path}'" } }
-        let got = import_file(path, bytes, s.st.unit, b.count(2, 32, 8, 256)?)?
+        let got = import_file(path, bytes, s.st.unit, b.count(2, 32, 8, 65536)?)?
         if b.vals[1].is_some() && !path.ends_with(".glb") && b.flag(1, false)? { got.mesh = got.mesh.rotate(0, 90.0) }
         m = got.mesh.clone()
         let ids = s.adopt(path, got)?
@@ -1047,7 +1049,7 @@ fn Session.adopt(mut s: Session, path: str, got: Imported) -> Vec<u64> fails { B
         let at: u64 = 0
         while at < s.images.len() && s.images[at].file != q.file { at = at + 1 }
         if at == s.images.len() {
-            if at >= 64 { fail Bad { msg: "a session is limited to 64 textures" } }
+            if at >= 4096 { fail Bad { msg: "a session is limited to 4096 textures" } }
             let im = q.clone()
             im.name = "${path}#${slot.len()}"
             s.images.push(im)
@@ -1123,7 +1125,7 @@ fn Bound.unit_range(b: Bound, i: u64, d: f64) -> f64 fails { Bad } {
 
 // Operators on a solid. The subject keeps its group and shading settings.
 fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Option<Value> fails { Bad } {
-    let known = " add union cut sub diff intersect smooth_add sadd smooth_cut scut smooth_intersect sintersect bevel shell solidify extrude inset subsurf subdiv move translate rot rotate scale align align_z0 on place_on mirror array pattern_linear radial pattern_radial mat material color vcolor pivot smooth flat deform bisect repair remesh decimate lod group inst instance uv_map box_uv unwrap uv "
+    let known = " add union cut sub diff intersect smooth_add sadd smooth_cut scut smooth_intersect sintersect bevel shell solidify extrude inset subsurf subdiv move translate rot rotate scale align align_z0 on place_on mirror array pattern_linear radial pattern_radial mat material color vcolor pivot imprint smooth flat deform bisect repair remesh decimate lod group inst instance uv_map box_uv unwrap uv "
     if !known.contains(" ${name} ") { return .None }
     let part = s.as_part(sub, "${name}()")?
     let m = part.mesh.clone()
@@ -1142,11 +1144,11 @@ fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Optio
         let b = bind(name, "b|other r|radius|k at res", a)?
         let tool = copies(s.mesh(b, 0)?, placements(b.vals[2].clone(), b.what(2))?)?
         let op = if name.contains("add") { BoolOp.Union } else if name.contains("int") { BoolOp.Intersection } else { BoolOp.Difference }
-        part.mesh = smooth_boolean(m, tool, op, b.positive(1)?, b.count(3, 48, 16, 160)?)?
+        part.mesh = smooth_boolean(m, tool, op, b.positive(1)?, b.count(3, 48, 16, 65536)?)?
         if part.mesh.tris.is_empty() { fail Bad { msg: "${name}() leaves nothing of the solid" } }
     } else if name == "bevel" {
         let b = bind(name, "edges|select w|width|r|radius segs|segments", a)?
-        part.mesh = bevel_solid(m, b.text(0, "sharp")?, b.positive(1)?, b.count(2, 1, 1, 32)?)?
+        part.mesh = bevel_solid(m, b.text(0, "sharp")?, b.positive(1)?, b.count(2, 1, 1, 1024)?)?
     } else if name == "shell" {
         let b = bind(name, "t|thickness|wall open_top", a)?
         part.mesh = shell_solid(m, b.positive(0)?, b.flag(1, true)?)?
@@ -1164,10 +1166,10 @@ fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Optio
         part.mesh = extrude_faces(m, b.text(0, "top")?, b.at_least_zero(1, 0.0)?, b.num_or(2, 0.0)?)?
     } else if name == "subsurf" || name == "subdiv" {
         let b = bind(name, "levels|level|n crease", a)?
-        let n = b.count(0, 1, 0, 4)?
+        let n = b.count(0, 1, 0, 8)?
         let faces = m.tris.len()
         for _i in 0..n { faces = faces * 4 }
-        if faces > 400000 { fail Bad { msg: "subsurf() would create ${faces} faces; the limit is 400000" } }
+        if faces > 20000000 { fail Bad { msg: "subsurf() would create ${faces} faces; the limit is 20 million" } }
         part.mesh = subdivide(m, n, b.flag(1, false)?)
     } else if name == "move" || name == "translate" {
         let b = bind(name, "x y z", a)?
@@ -1203,13 +1205,13 @@ fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Optio
         let b = bind(name, "n|count step", a)?
         let step = to_vec3(b.need(1)?, b.what(1))?
         let list: Vec<Mesh> = []
-        for i in 0..b.count(0, 0, 1, 512)? { list.push(m.translate(step.scale(i.to_f64()))) }
+        for i in 0..b.count(0, 0, 1, 1000000)? { list.push(m.translate(step.scale(i.to_f64()))) }
         part.mesh = union_all(list)?
     } else if name == "radial" || name == "pattern_radial" {
         let axis = a.pull("axis")
         let i = if axis is .Some(v) { axis_index(if v is .Text { s: t } { t.clone() } else { "" }, "radial(): 'axis'")? } else { 2 }
         let b = bind(name, "n|count r|radius", a)?
-        let n = b.count(0, 0, 1, 512)?
+        let n = b.count(0, 0, 1, 1000000)?
         let out = unit_axis(if i == 0 { 1 } else { 0 }).scale(b.num_or(1, 0.0)?)
         let list: Vec<Mesh> = []
         for k in 0..n { list.push(m.translate(out).rotate(i, 360.0 * k.to_f64() / n.to_f64())) }
@@ -1230,7 +1232,7 @@ fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Optio
             emissive_strength: b.at_least_zero(6, 1.0)?, transmission: b.unit_range(7, 0.0)?, ior: b.num_or(8, 1.5)?, double_sided: b.flag(9, false)?
             texture, normal_map, rough_map, emissive_map, pattern, pattern_scale: if b.vals[12].is_some() { b.positive(12)? } else { 1.0 }
         })
-        paint(mut part.mesh, b.text(10, "all")?, id)?
+        s.paint(mut part.mesh, b.text(10, "all")?, id)?
     } else if name == "color" {
         let faces = a.pull("faces")
         let alpha = a.pull("alpha")
@@ -1238,7 +1240,7 @@ fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Optio
         for k in a.keys { if !k.is_empty() { fail Bad { msg: "color() has no argument '${k}'" } } }
         let (color, al) = parse_color(v, "color()")?
         let id = add_material(mut s.st.materials, Material { name: "color", color, alpha: if alpha is .Some(x) { number(x, "color(): 'alpha'")? } else { al } })
-        paint(mut part.mesh, if faces is .Some(.Text { s: t }) { t.clone() } else { "all" }, id)?
+        s.paint(mut part.mesh, if faces is .Some(.Text { s: t }) { t.clone() } else { "all" }, id)?
     } else if name == "smooth" {
         part.smooth = std.f64.clamp(bind(name, "angle", a)?.num_or(0, 35.0)?, 0.0, 180.0)
     } else if name == "flat" {
@@ -1247,8 +1249,39 @@ fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Optio
     } else if name == "deform" {
         let axis = a.pull("axis")
         let i = if axis is .Some(v) { axis_index(if v is .Text { s: t } { t.clone() } else { "" }, "deform(): 'axis'")? } else { 2 }
-        let b = bind(name, "mode angle factor subdivs", a)?
-        part.mesh = deform_mesh(m, b.text(0, "")?, i, b.num_or(1, 45.0)?, b.num_or(2, 0.5)?, b.count(3, 16, 1, 64)?)?
+        // The axis may also come second: deform("twist", z, 90).
+        if a.pos.len() > 1 { if a.pos[1] is .Text { s: t } { i = axis_index(t, "deform(): 'axis'")?; let rest: Vec<Value> = [a.pos[0].clone()]; for k in 2..a.pos.len() { rest.push(a.pos[k].clone()) }; a.pos = rest } }
+        let mode = if a.pos.is_empty() { "" } else if a.pos[0] is .Text { s: t } { t.clone() } else { "" }
+        if mode == "shear" {
+            let dir = a.pull("dir")
+            let k = (i + 1) % 3
+            if dir is .Some(v) { k = axis_index(if v is .Text { s: t } { t.clone() } else { "" }, "deform(): 'dir'")? }
+            if k == i { fail Bad { msg: "deform(\"shear\"): 'dir' must differ from 'axis'" } }
+            let b = bind(name, "mode factor angle", a)?
+            if b.vals[1].is_some() && b.vals[2].is_some() { fail Bad { msg: "deform(\"shear\") takes 'factor' or 'angle', not both" } }
+            let angle = b.num_or(2, 0.0)?
+            if angle.abs() >= 89.0 { fail Bad { msg: "deform(\"shear\"): 'angle' must be between -89 and 89 degrees" } }
+            part.mesh = shear_mesh(m, i, k, if b.vals[2].is_some() { deg_to_rad(angle).tan() } else { b.num_or(1, 0.5)? })
+        } else if mode == "curve" {
+            let b = bind(name, "mode path subdivs", a)?
+            part.mesh = curve_mesh(m, i, to_points3(b.need(1)?, b.what(1))?, b.count(2, 32, 1, 65536)?)?
+        } else if mode == "lattice" {
+            let b = bind(name, "mode corners subdivs", a)?
+            part.mesh = lattice_mesh(m, to_points3(b.need(1)?, b.what(1))?, b.count(2, 8, 1, 4096)?)?
+        } else if mode == "noise" {
+            let b = bind(name, "mode amount|amp scale octaves seed", a)?
+            part.mesh = noise_mesh(m, b.positive(1)?, if b.vals[2].is_some() { b.positive(2)? } else { 0.2 * m.diag() }, b.count(3, 4, 1, 32)?, b.count(4, 0, 0, 1000000)?)?
+        } else {
+            let b = bind(name, "mode angle factor subdivs", a)?
+            part.mesh = deform_mesh(m, b.text(0, "")?, i, b.num_or(1, 45.0)?, b.num_or(2, 0.5)?, b.count(3, 16, 1, 65536)?)?
+        }
+    } else if name == "imprint" {
+        let b = bind(name, "profile|curves|curve|text faces tag", a)?
+        let tag = b.text(2, "imprint")?
+        let w = weld_closed(m)
+        let mark: Map<u64, u64> = Map.new()
+        for t in w.tris { if !mark.contains(t.mat) { let k = s.st.materials[t.mat].clone(); k.name = tag.clone(); mark.insert(t.mat, add_material(mut s.st.materials, k)) } }
+        part.mesh = imprint_mesh(w, to_sketch(b.need(0)?, b.what(0))?, s.faces(w, b.text(1, "top")?)?, mark)?
     } else if name == "bisect" {
         let b = bind(name, "normal offset clear_inner", a)?
         part.mesh = bisect_solid(m, if b.vals[0] is .Some(v) { to_vec3(v, b.what(0))? } else { unit_axis(2) }, b.num_or(1, 0.0)?, b.flag(2, false)?)?
@@ -1287,7 +1320,7 @@ fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Optio
         let b = bind(name, "at|mode", a)?
         part.pivot = .Some(to_pivot(b.need(0)?, b.what(0))?)
     } else if name == "vcolor" {
-        s.vcolor(mut part.mesh, a)?
+        s.vcolor(mut part.mesh, part.smooth, a)?
     } else {
         // inst(proto, at=..., rot=, scale=): copies kept as separate shells.
         let b = bind(name, "at|pos rot|rotate scale", a)?
@@ -1299,7 +1332,7 @@ fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Optio
         for p in placements(b.vals[0].clone(), b.what(0))? { part.mesh.append(one.translate(p)) }
     }
     fill_uvs(mut part.mesh, s.st.materials)
-    if part.mesh.tris.len() > 1000000 { fail Bad { msg: "${name}() creates more than 1000000 faces" } }
+    if part.mesh.tris.len() > 50000000 { fail Bad { msg: "${name}() creates more than 50 million faces" } }
     if !valid_coordinates(part.mesh) { fail Bad { msg: "${name}() moves geometry outside the supported range" } }
     .Some(Value.Solid { p: part })
 }
@@ -1313,7 +1346,7 @@ fn Session.image(mut s: Session, b: Bound, i: u64, role: str) -> u64 fails { Bad
     // The file may have changed since the last run; older parts keep theirs.
     let source = crc32(bytes)
     for k in 0..s.images.len() { if s.images[k].name == name && s.images[k].source == source { return k } }
-    if s.images.len() >= 64 { fail Bad { msg: "a session is limited to 64 textures" } }
+    if s.images.len() >= 4096 { fail Bad { msg: "a session is limited to 4096 textures" } }
     let m = decode_image(path, bytes)?
     if role == "rough" { m = m.as_roughness() }
     m.name = name
@@ -1334,11 +1367,11 @@ fn to_pivot(v: Value, what: str) -> Pivot fails { Bad } {
 
 // Colors on the corners of the selected faces: one color, a gradient from the
 // lowest to the highest point along an axis, or a ramp of (position, color).
-fn Session.vcolor(mut s: Session, mut m: Mesh, input: Args) fails { Bad } {
+fn Session.vcolor(mut s: Session, mut m: Mesh, smooth: f64, input: Args) fails { Bad } {
     let a = input.clone()
     let axis: u64 = 2
     if a.pull("axis") is .Some(v) { axis = axis_index(if v is .Text { s: t } { t.clone() } else { "" }, "vcolor(): 'axis'")? }
-    let b = bind("vcolor", "color low high ramp faces multiply", a)?
+    let b = bind("vcolor", "color low high ramp faces|tag multiply fn sun shadow ambient steps ao", a)?
     let stops: Vec<(f64, Vec3)> = []
     let box = m.bounds()
     if b.vals[0] is .Some(v) { stops.push((0.0, parse_color(v, b.what(0))?.0)) }
@@ -1352,20 +1385,52 @@ fn Session.vcolor(mut s: Session, mut m: Mesh, input: Args) fails { Bad } {
             stops.push((number(q[0], b.what(3))?, parse_color(q[1], b.what(3))?.0))
         }
     }
-    let ways = [b.vals[0].is_some(), b.vals[1].is_some(), b.vals[3].is_some()]
     let count: u64 = 0
-    for w in ways { if w { count = count + 1 } }
-    if count != 1 || stops.is_empty() { fail Bad { msg: "vcolor() takes one of: a color, low= and high=, or ramp=" } }
-    if stops.len() > 64 { fail Bad { msg: "vcolor(): 'ramp' is limited to 64 stops" } }
+    for k in [0u64, 1, 3, 6] { if b.vals[k].is_some() { count = count + 1 } }
+    let ao = b.unit_range(11, 0.0)?
+    let baked = b.vals[7].is_some() || ao > 0.0
+    if count > 1 || (count == 0 && !baked) || (b.vals[3].is_some() && stops.is_empty()) { fail Bad { msg: "vcolor() takes one of: a color, low= and high=, ramp= or fn=; sun= and ao= may stand alone" } }
     for i in 1..stops.len() { if stops[i].0 < stops[i - 1].0 { fail Bad { msg: "vcolor(): 'ramp' positions must not decrease" } } }
+    let call: Option<Macro> = .None
+    if b.vals[6].is_some() {
+        call = s.st.macros.lookup(b.text(6, "")?)
+        if call.is_none() { fail Bad { msg: "vcolor(): 'fn' must name a macro such as def tint(p, n) = (p[0], 0, 1)" } }
+    }
+    let sun: Option<Vec3> = .None
+    if b.vals[7] is .Some(v) { let d = to_vec3(v, b.what(7))?; if d.len() < 1e-9 { fail Bad { msg: "vcolor(): 'sun' must not be zero" } }; sun = .Some(d.norm()) }
+    let ambient = b.unit_range(9, 0.35)?
+    let steps = b.count(10, 0, 0, 65536)?
+    if steps == 1 { fail Bad { msg: "vcolor(): 'steps' is 0 for smooth light, or at least 2" } }
     // Corners must exist where the color changes pace.
     if b.vals[3].is_some() { for q in stops { m = split_at(m, axis, q.0) } }
-    let keep = b.flag(5, false)?
-    for i in select_faces(m, b.text(4, "all")?)? {
+    // Without a color of its own, light darkens what is there.
+    let keep = b.flag(5, false)? || count == 0
+    let normals = if baked || call.is_some() { corner_normals(m, smooth) } else { Vec.new<Vec3>() }
+    let dark = if ao > 0.0 { hidden_sky(m, normals) } else { Vec.new<f64>() }
+    for i in s.faces(m, b.text(4, "all")?)? {
         let t = m.tris[i]
         let c: Vec<u32> = []
-        for v in [t.a, t.b, t.c] {
-            let hue = ramp_color(stops, m.positions[v].at(axis))
+        for k in 0..3 {
+            let v = [t.a, t.b, t.c][k]
+            let p = m.positions[v]
+            let hue = v3(1.0, 1.0, 1.0)
+            if call is .Some(f) {
+                let n = normals[3 * i + k]
+                let args = Args { pos: [Value.List { items: [Value.Num { v: p.x }, Value.Num { v: p.y }, Value.Num { v: p.z }] }, Value.List { items: [Value.Num { v: n.x }, Value.Num { v: n.y }, Value.Num { v: n.z }] }], keys: [], named: [] }
+                let r = s.call_macro("fn", f, args, .None)?
+                let .List { items } = r else { fail Bad { msg: "vcolor(): 'fn' must return (r, g, b), got ${show_value(r)}" } }
+                if items.len() < 3 { fail Bad { msg: "vcolor(): 'fn' must return (r, g, b), got ${show_value(r)}" } }
+                let q: Vec<f64> = []
+                for x in items { q.push(if x is .Flag { b: on } { if on { 1.0 } else { 0.0 } } else { std.f64.clamp(number(x, "vcolor(): the color from 'fn'")?, 0.0, 1.0) }) }
+                hue = v3(q[0], q[1], q[2])
+            } else if !stops.is_empty() { hue = ramp_color(stops, p.at(axis)) }
+            if sun is .Some(d) {
+                // Half-Lambert light, smooth or in bands.
+                let l = normals[3 * i + k].dot(d) * 0.5 + 0.5
+                if steps > 0 { l = std.f64.min((l * steps.to_f64()).floor(), (steps - 1).to_f64()) / (steps - 1).to_f64() }
+                hue = if b.vals[8] is .Some(q) { parse_color(q, b.what(8))?.0.lerp(hue, l) } else { hue.scale(ambient + (1.0 - ambient) * l) }
+            }
+            if ao > 0.0 { hue = hue.scale(1.0 - ao * dark[3 * i + k]) }
             c.push(pack_color(if keep { hue.mul(unpack_color(t.tint_of(v))) } else { hue }))
         }
         m.tris[i].tint = Tint { a: c[0], b: c[1], c: c[2] }
@@ -1379,6 +1444,16 @@ fn Session.vcolor(mut s: Session, mut m: Mesh, input: Args) fails { Bad } {
     }
 }
 
+// Faces by direction, or by the name of their material.
+fn Session.faces(s: Session, m: Mesh, sel: str) -> Vec<u64> fails { Bad } {
+    if face_matches(sel, unit_axis(2)).is_none() {
+        let out: Vec<u64> = []
+        for i in 0..m.tris.len() { if s.st.materials[m.tris[i].mat].name == sel { out.push(i) } }
+        if !out.is_empty() { return out }
+    }
+    select_faces(m, sel)?
+}
+
 fn ramp_color(stops: Vec<(f64, Vec3)>, x: f64) -> Vec3 {
     if x <= stops[0].0 { return stops[0].1 }
     for i in 1..stops.len() {
@@ -1389,8 +1464,8 @@ fn ramp_color(stops: Vec<(f64, Vec3)>, x: f64) -> Vec3 {
     stops[stops.len() - 1].1
 }
 
-fn paint(mut m: Mesh, sel: str, id: u64) fails { Bad } {
-    for i in select_faces(m, sel)? { m.tris[i].mat = id; m.tris[i].tint = NO_TINT }
+fn Session.paint(s: Session, mut m: Mesh, sel: str, id: u64) fails { Bad } {
+    for i in s.faces(m, sel)? { m.tris[i].mat = id; m.tris[i].tint = NO_TINT }
 }
 
 // Queries, settings and session commands.
@@ -1428,8 +1503,8 @@ fn Session.command(mut s: Session, name: str, a: Args) -> Option<Value> fails { 
         let path = b.text(0, "")?
         if !SCENE_FORMATS.split(", ").contains(extension(path)) { fail Bad { msg: "load_scene() reads parts from ${SCENE_FORMATS} files; use load() for '${path}'" } }
         let .Some(bytes) = s.files.lookup(path) else { fail Bad { msg: "load_scene(): cannot read '${path}'" } }
-        let got = import_file(path, bytes, s.st.unit, b.count(1, 32, 8, 256)?)?
-        if got.parts.len() > 5000 { fail Bad { msg: "load_scene(): '${path}' has more than 5000 parts; use load()" } }
+        let got = import_file(path, bytes, s.st.unit, b.count(1, 32, 8, 65536)?)?
+        if got.parts.len() > 1000000 { fail Bad { msg: "load_scene(): '${path}' has more than a million parts; use load()" } }
         let ids = s.adopt(path, got)?
         // Parts that are already there keep their names.
         let taken: Set<str> = Set.new()
@@ -1492,6 +1567,13 @@ fn Session.command(mut s: Session, name: str, a: Args) -> Option<Value> fails { 
             s.st.vars.insert(n.clone(), Value.Solid { p })
         }
         return .Some(Value.Nothing)
+    }
+    if name == "scatter" {
+        let b = bind(name, "part|mesh|p count|n seed faces|tag", a)?
+        let m = s.mesh(b, 0)?
+        let out: Vec<Value> = []
+        for p in scatter_points(m, s.faces(m, b.text(3, "all")?)?, b.count(1, 0, 1, 10000000)?, b.count(2, 0, 0, 1000000000)?) { out.push(Value.List { items: [Value.Num { v: p.x }, Value.Num { v: p.y }, Value.Num { v: p.z }] }) }
+        return .Some(Value.List { items: out })
     }
     if name == "volume" || name == "surface_area" || name == "size_x" || name == "size_y" || name == "size_z" {
         let m = s.mesh(bind(name, "part|p", a)?, 0)?

@@ -9,7 +9,7 @@ pub fn sheet_mesh(rows: Vec<Vec<Vec3>>, thickness: f64, wrap: bool) -> Mesh fail
     let nu = if nv > 0 { rows[0].len() } else { 0 }
     if nv < 2 || nu < (if wrap { 3 } else { 2 }) { fail Bad { msg: "sheet() needs at least two rows of ${if wrap { "three" } else { "two" }} points" } }
     for r in rows { if r.len() != nu { fail Bad { msg: "sheet(): every row needs the same number of points (${nu})" } } }
-    if nu * nv > 200000 { fail Bad { msg: "sheet() is limited to 200000 points" } }
+    if nu * nv > 20000000 { fail Bad { msg: "sheet() is limited to 20 million points" } }
     let m = Mesh.empty()
     for r in rows { for p in r { let _ = m.vertex(p) } }
     let cols = if wrap { nu } else { nu - 1 }
@@ -53,7 +53,7 @@ pub fn heightfield_mesh(g: Heights, cell: f64, fixed: bool, base: f64, scale: f6
     let nv = g.rows.len()
     let nu = if nv > 0 { g.rows[0].len() } else { 0 }
     if nu < 2 || nv < 2 { fail Bad { msg: "heightfield() needs at least two rows of two heights" } }
-    if nu * nv > 400000 { fail Bad { msg: "heightfield() is limited to 400000 heights, got ${nu * nv}" } }
+    if nu * nv > 20000000 { fail Bad { msg: "heightfield() is limited to 20 million heights, got ${nu * nv}" } }
     let low: f64 = 1e300
     let high: f64 = -1e300
     for r in g.rows {
@@ -113,7 +113,7 @@ pub fn read_heights(path: str, b: Vec<u8>, unit: f64) -> Heights fails { Bad } {
             row.push(x)
         }
         if esri { for x in row { all.push(x) } } else { g.rows.push(row) }
-        if all.len() > 400000 { fail Bad { msg: "'${path}' has more than 400000 heights" } }
+        if all.len() > 20000000 { fail Bad { msg: "'${path}' has more than 20 million heights" } }
     }
     if esri {
         if side > 0.0 && (side / g.cell - 1.0).abs() > 1e-9 { fail Bad { msg: "'${path}' has cells that are not square; resample the grid first" } }

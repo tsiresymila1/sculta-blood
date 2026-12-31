@@ -159,7 +159,7 @@ pub fn parse_script(src: str) -> Vec<Line> fails { Bad } {
         out.push(Line { stmt: p.statement()?, line })
         if !(p.lx.toks[p.i] is .Line) { fail at_line(p.line(), "unexpected ${p.show()}") }
         p.skip_lines()
-        if out.len() > 4096 { fail at_line(line, "script has more than 4096 statements") }
+        if out.len() > 1000000 { fail at_line(line, "script has more than a million statements") }
     }
     out
 }

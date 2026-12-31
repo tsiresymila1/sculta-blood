@@ -184,7 +184,7 @@ pub fn remesh(m: Mesh, voxel: f64) -> Mesh fails { Bad } {
     check_operand(m, "the solid")?
     let h = if voxel > 0.0 { voxel } else { m.diag() / 28.0 }
     let (box, n) = grid_for(m.bounds(), h)
-    if n[0] * n[1] * n[2] > 20000000 { fail Bad { msg: "voxel size ${h} is too small for this part" } }
+    if n[0] * n[1] * n[2] > 500000000 { fail Bad { msg: "voxel size ${h} is too small for this part" } }
     let out = polygonize(sample_mesh(m, box, h, n, 2.5 * h))
     out.set_material(m.tris[0].mat)
     out

@@ -976,7 +976,7 @@ fn Brep.tessellate(mut b: Brep, face: u64, s: Shape3, zone: Vec<Contour>, size: 
             }
             if !changed { break }
             t.settle()
-            if t.patch.tris.len() > 400000 { fail Bad { msg: "STEP face #${face} needs too many triangles; use a lower segs=" } }
+            if t.patch.tris.len() > 20000000 { fail Bad { msg: "STEP face #${face} needs too many triangles; use a lower segs=" } }
         }
     }
     // Two faces may draw a chord between the same border points: split it here.
@@ -1122,7 +1122,7 @@ fn Assembly.node(mut a: Assembly, f: StepFile, rep: u64) -> u64 fails { Bad } {
 
 fn Assembly.walk(mut a: Assembly, f: StepFile, root: u64, at: Affine, path: str, depth: u64) fails { Bad } {
     a.visits = a.visits + 1
-    if depth > 32 || a.visits > 50000 || a.placed.len() > 20000 { fail Bad { msg: "the STEP assembly is nested too deeply or has too many parts" } }
+    if depth > 32 || a.visits > 5000000 || a.placed.len() > 1000000 { fail Bad { msg: "the STEP assembly is nested too deeply or has too many parts" } }
     let name = ""
     for i in 0..a.reps.len() { if name.is_empty() && find_set(mut a.parent, i) == root { name = a.names.lookup(a.reps[i]).unwrap_or("") } }
     let bodies: u64 = 0
@@ -1305,7 +1305,7 @@ pub fn import_step(bytes: Vec<u8>, unit: f64, segs: u64) -> Imported fails { Bad
             let own = if (try step_first(f, p.id)) is .Ok(a) { if !a.is_empty() && a[0] is .Text { s } { s.clone() } else { "" } } else { "" }
             parts.push(Piece { name: if !own.is_empty() && !p.alone { own } else if !p.name.is_empty() { p.name.clone() } else if !own.is_empty() { own } else { "part" }, group: p.group.clone(), mesh: q })
         }
-        if out.tris.len() > 2000000 { fail Bad { msg: "the STEP file needs more than 2000000 triangles; use a lower segs=" } }
+        if out.tris.len() > 50000000 { fail Bad { msg: "the STEP file needs more than 50 million triangles; use a lower segs=" } }
     }
     Imported { mesh: out, materials: mats, parts }
 }

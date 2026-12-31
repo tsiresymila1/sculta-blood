@@ -487,7 +487,7 @@ pub fn split_at(m: Mesh, axis: u64, x: f64) -> Mesh {
 // Split triangles until edges are at most `limit` long along the axis.
 fn refine(m: Mesh, axis: u64, limit: f64) -> Mesh {
     let out = m.clone()
-    for _i in 0..7 {
+    for _i in 0..32 {
         let longest: f64 = 0.0
         for t in out.tris {
             let a = out.positions[t.a].at(axis)
@@ -495,7 +495,7 @@ fn refine(m: Mesh, axis: u64, limit: f64) -> Mesh {
             let c = out.positions[t.c].at(axis)
             longest = std.f64.max(longest, std.f64.max((a - b).abs(), std.f64.max((b - c).abs(), (c - a).abs())))
         }
-        if longest <= limit || out.tris.len() > 100000 { break }
+        if longest <= limit || out.tris.len() > 20000000 { break }
         out = split_midpoints(out)
     }
     out

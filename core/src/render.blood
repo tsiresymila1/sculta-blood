@@ -506,7 +506,7 @@ pub fn camera_for(s: Scene, view: str, aspect: f64) -> Camera fails { Bad } {
 }
 
 pub fn render_rgba(s: Scene, o: RenderOptions) -> Vec<u8> needs { std.tasks.Tasks } fails { Bad } {
-    if o.width < 8 || o.height < 8 || o.width * o.height > 40000000 { fail Bad { msg: "image size must be from 8x8 to 40 megapixels" } }
+    if o.width < 8 || o.height < 8 || o.width > 65536 || o.height > 65536 || o.width * o.height > 268435456 { fail Bad { msg: "image size must be from 8x8 to 268 megapixels" } }
     if o.view == "quad" { return render_quad(s, o)? }
     let cam = camera_for(s, o.view, o.width.to_f64() / o.height.to_f64())?
     let w = build_world(s, o)

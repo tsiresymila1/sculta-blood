@@ -142,7 +142,7 @@ fn Drawing.skip(mut d: Drawing, what: str) { if !d.skipped.contains(what) { d.sk
 fn Drawing.add(mut d: Drawing, l: Vec<Vec2>, closed: bool, m: Flat2) fails { Bad } {
     if l.len() < 2 { return }
     d.points = d.points + l.len()
-    if d.points > 200000 { fail Bad { msg: "the drawing has more than 200000 points; use a lower segs=" } }
+    if d.points > 20000000 { fail Bad { msg: "the drawing has more than 20 million points; use a lower segs=" } }
     let out: Vec<Vec2> = []
     for p in l { out.push(m.apply(p)) }
     if closed { d.closed.push(out) } else { d.open.push(out) }
@@ -484,7 +484,7 @@ fn read_dxf(b: Vec<u8>, mut d: Drawing, unit: f64) -> f64 fails { Bad } {
         if code == 0 { all.push(DxfEntity { kind: rows[2 * i + 1].clone(), codes: [] }) } else if !all.is_empty() { all[all.len() - 1].codes.push((code, rows[2 * i + 1].clone())) }
     }
     let k = unit
-    let f = Dxf { blocks: Map.new(), budget: 100000 }
+    let f = Dxf { blocks: Map.new(), budget: 10000000 }
     let model: Vec<DxfEntity> = []
     let section = ""
     let block = ""
@@ -540,7 +540,7 @@ fn Dxf.draw(mut f: Dxf, mut d: Drawing, items: Vec<DxfEntity>, m: Flat2, depth: 
     while i < items.len() {
         let e = items[i].clone()
         i = i + 1
-        if f.budget == 0 { fail Bad { msg: "the DXF drawing has more than 100000 entities" } }
+        if f.budget == 0 { fail Bad { msg: "the DXF drawing has more than ten million entities" } }
         f.budget = f.budget - 1
         // Hidden, or on a paper layout.
         let off = e.num(60, 0.0)? == 1.0 || e.num(67, 0.0)? == 1.0

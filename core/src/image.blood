@@ -15,7 +15,7 @@ pub struct Image {
     source: u32 = 0u32
 }
 
-const MAX_PIXELS: u64 = 40000000
+const MAX_PIXELS: u64 = 268435456
 
 pub fn Image.of_pixels(name: str, width: u64, height: u64, rgba: Vec<u8>) -> Image {
     Image { name: name.clone(), width, height, rgba: rgba.clone(), file: encode_png(width, height, rgba), mime: "image/png" }
@@ -57,24 +57,50 @@ fn decode_png(name: str, b: Vec<u8>) -> Image fails { Bad } {
     let h = u32_be(head, 4)
     let depth = head[8].to_u64()
     let kind = head[9]
-    if w == 0 || h == 0 || w > MAX_PIXELS || h > MAX_PIXELS || w * h > MAX_PIXELS { fail Bad { msg: "'${name}' is larger than 40 megapixels" } }
-    if head[12] != 0u8 { fail Bad { msg: "'${name}' is an interlaced PNG; save it without interlacing" } }
+    if w == 0 || h == 0 || w > MAX_PIXELS || h > MAX_PIXELS || w * h > MAX_PIXELS { fail Bad { msg: "'${name}' is larger than 268 megapixels" } }
+    if head[12] > 1u8 { fail bad }
     let ch: u64 = if kind == 0u8 || kind == 3u8 { 1 } else if kind == 2u8 { 3 } else if kind == 4u8 { 2 } else if kind == 6u8 { 4 } else { fail bad }
     if !(depth == 8 || (depth == 16 && kind != 3u8) || ((depth == 1 || depth == 2 || depth == 4) && ch == 1)) { fail bad }
     let step = std.num.max(ch * depth / 8, 1)
     let row = (w * ch * depth + 7) / 8
-    let raw = std.compress.deflate.inflate(data[2..data.len()], std.compress.deflate.Options { max_out: (row + 1) * h + 64 }) catch { _ => fail bad }
-    if raw.len() < (row + 1) * h { fail bad }
+    // One pass over all pixels, or the seven of interlaced files: first column
+    // and row, then the steps between pixels.
+    let passes: Vec<[u64; 4]> = if head[12] == 0u8 { Vec.filled<[u64; 4]>(1, [0, 0, 1, 1]) } else { [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]] }
+    let total: u64 = 0
+    for q in passes { if w > q[0] && h > q[1] { total = total + (((w - q[0] + q[2] - 1) / q[2] * ch * depth + 7) / 8 + 1) * ((h - q[1] + q[3] - 1) / q[3]) } }
+    let raw = std.compress.deflate.inflate(data[2..data.len()], std.compress.deflate.Options { max_out: total + 64 }) catch { _ => fail bad }
+    if raw.len() < total { fail bad }
     let px = Vec.filled<u8>(row * h, 0u8)
-    for y in 0..h {
-        let f = raw[y * (row + 1)]
-        if f > 4u8 { fail bad }
-        for x in 0..row {
-            let a: i64 = if x >= step { px[y * row + x - step].to_i64() } else { 0 }
-            let u: i64 = if y > 0 { px[(y - 1) * row + x].to_i64() } else { 0 }
-            let c: i64 = if y > 0 && x >= step { px[(y - 1) * row + x - step].to_i64() } else { 0 }
-            let add = if f == 0u8 { 0 } else if f == 1u8 { a } else if f == 2u8 { u } else if f == 3u8 { (a + u) / 2 } else { paeth(a, u, c) }
-            px[y * row + x] = ((raw[y * (row + 1) + 1 + x].to_i64() + add) & 255).to_u8()
+    let from: u64 = 0
+    for q in passes {
+        if w <= q[0] || h <= q[1] { continue }
+        let pw = (w - q[0] + q[2] - 1) / q[2]
+        let ph = (h - q[1] + q[3] - 1) / q[3]
+        let wide = (pw * ch * depth + 7) / 8
+        let part = Vec.filled<u8>(wide * ph, 0u8)
+        for y in 0..ph {
+            let f = raw[from + y * (wide + 1)]
+            if f > 4u8 { fail bad }
+            for x in 0..wide {
+                let a: i64 = if x >= step { part[y * wide + x - step].to_i64() } else { 0 }
+                let u: i64 = if y > 0 { part[(y - 1) * wide + x].to_i64() } else { 0 }
+                let c: i64 = if y > 0 && x >= step { part[(y - 1) * wide + x - step].to_i64() } else { 0 }
+                let add = if f == 0u8 { 0 } else if f == 1u8 { a } else if f == 2u8 { u } else if f == 3u8 { (a + u) / 2 } else { paeth(a, u, c) }
+                part[y * wide + x] = ((raw[from + y * (wide + 1) + 1 + x].to_i64() + add) & 255).to_u8()
+            }
+        }
+        from = from + (wide + 1) * ph
+        if passes.len() == 1 { px = part; break }
+        // Put the pixels in their place, bit by bit below one byte.
+        for y in 0..ph {
+            for x in 0..pw {
+                let (tx, ty) = (q[0] + x * q[2], q[1] + y * q[3])
+                if depth >= 8 { let n = ch * depth / 8; for k in 0..n { px[ty * row + tx * n + k] = part[y * wide + x * n + k] } } else {
+                    let v = (part[y * wide + x * depth / 8].to_u64() >> (8 - depth - x * depth % 8)) & ((1u64 << depth) - 1)
+                    let at = ty * row + tx * depth / 8
+                    px[at] = (px[at].to_u64() | (v << (8 - depth - tx * depth % 8))).to_u8()
+                }
+            }
         }
     }
     let out = Vec.with_capacity<u8>(w * h * 4)
@@ -151,7 +177,85 @@ fn Bits.symbol(mut s: Bits, h: Huff) -> Option<u8> {
     .None
 }
 
-struct Part8 { id: u8, h: u64, v: u64, q: u64, dc: u64, ac: u64, last: i64, w: u64, plane: Vec<u8> }
+// Component of a JPEG: sampling, tables, and its coefficients by block.
+struct Part8 { id: u8, h: u64, v: u64, q: u64, dc: u64, ac: u64, last: i64, wide: u64, tall: u64, c: Vec<i16>, plane: Vec<u8> }
+
+struct Scan8 { from: u64, to: u64, high: u64, low: u64, run: u64 }
+
+fn small(x: i64) -> i16 { std.num.clamp(x, -32768, 32767).to_i16() }
+
+// One block of a scan. Files with a single full scan are the plain case;
+// progressive ones send ranges of coefficients, then their lower bits.
+fn Bits.block(mut s: Bits, mut p: Part8, at: u64, dc: Option<Huff>, ac: Option<Huff>, mut q: Scan8) -> bool {
+    let k = q.from
+    if k == 0 {
+        if q.high == 0 {
+            let .Some(t) = dc else { return false }
+            let .Some(z) = s.symbol(t) else { return false }
+            if z > 15u8 { return false }
+            p.last = std.num.clamp(p.last + s.value(z.to_u64()), -1000000, 1000000)
+            p.c[at] = small(p.last * (1i64 << q.low.to_i64()))
+        } else if s.bit() == 1 { p.c[at] = small(p.c[at].to_i64() | (1i64 << q.low.to_i64())) }
+        k = 1
+    }
+    if q.to == 0 { return true }
+    let .Some(t) = ac else { return false }
+    let one = 1i64 << q.low.to_i64()
+    if q.high == 0 {
+        if q.run > 0 { q.run = q.run - 1; return true }
+        while k <= q.to {
+            let .Some(rs) = s.symbol(t) else { return false }
+            let size = (rs & 15u8).to_u64()
+            let skip = (rs >> 4).to_u64()
+            if size == 0 {
+                if skip == 15 { k = k + 16; continue }
+                // The rest of this block and of the next ones is zero.
+                q.run = (1u64 << skip) - 1
+                for i in 0..skip { q.run = q.run + (s.bit().to_u64() << (skip - 1 - i)) }
+                return true
+            }
+            k = k + skip
+            if k > q.to { return false }
+            p.c[at + ZIGZAG[k]] = small(s.value(size) * one)
+            k = k + 1
+        }
+        return true
+    }
+    // One more bit for known coefficients, and new ones of size one.
+    if q.run == 0 {
+        while k <= q.to {
+            let .Some(rs) = s.symbol(t) else { return false }
+            let size = (rs & 15u8).to_u64()
+            let skip = (rs >> 4).to_u64()
+            let fresh: i64 = 0
+            if size == 0 {
+                if skip < 15 {
+                    q.run = 1u64 << skip
+                    for i in 0..skip { q.run = q.run + (s.bit().to_u64() << (skip - 1 - i)) }
+                    break
+                }
+            } else if size == 1 { fresh = if s.bit() == 1 { one } else { -one } } else { return false }
+            while k <= q.to {
+                let i = at + ZIGZAG[k]
+                k = k + 1
+                if p.c[i] != 0i16 { s.sharpen(mut p, i, one) } else {
+                    if skip == 0 { if fresh != 0 { p.c[i] = small(fresh) }; break }
+                    skip = skip - 1
+                }
+            }
+        }
+    }
+    if q.run > 0 {
+        while k <= q.to { let i = at + ZIGZAG[k]; if p.c[i] != 0i16 { s.sharpen(mut p, i, one) }; k = k + 1 }
+        q.run = q.run - 1
+    }
+    true
+}
+
+fn Bits.sharpen(mut s: Bits, mut p: Part8, i: u64, one: i64) {
+    let x = p.c[i].to_i64()
+    if s.bit() == 1 && x.abs() & one == 0 { p.c[i] = small(if x > 0 { x + one } else { x - one }) }
+}
 
 fn decode_jpeg(name: str, b: Vec<u8>) -> Image fails { Bad } {
     let bad = Bad { msg: "'${name}' is a damaged JPEG file" }
@@ -161,18 +265,20 @@ fn decode_jpeg(name: str, b: Vec<u8>) -> Image fails { Bad } {
     let parts: Vec<Part8> = []
     let w: u64 = 0
     let h: u64 = 0
+    let (mh, mv, nx, ny) = (1u64, 1u64, 0u64, 0u64)
     let restart: u64 = 0
+    let gradual = false
+    let seen: Set<u8> = Set.new()
+    let scans: u64 = 0
     let at: u64 = 2
-    let wave: Vec<f64> = []
-    for x in 0..8 { for u in 0..8 { wave.push((if u == 0 { 0.5f64.sqrt() } else { 1.0 }) * 0.5 * ((2 * x + 1).to_f64() * u.to_f64() * std.f64.PI / 16.0).cos()) } }
     loop {
         while at < b.len() && b[at] != 255u8 { at = at + 1 }
         while at < b.len() && b[at] == 255u8 { at = at + 1 }
-        if at + 3 > b.len() { fail bad }
+        // A plain file may lack its end mark; a gradual one would be blurred.
+        if at + 3 > b.len() || b[at] == 217u8 { if parts.is_empty() || seen.len() < parts.len() || (gradual && (at >= b.len() || b[at] != 217u8)) { fail bad }; break }
         let m = b[at]
         at = at + 1
-        if m == 217u8 { fail bad }
-        if m == 1u8 || (m >= 208u8 && m <= 216u8) { continue }
+        if m <= 1u8 || (m >= 208u8 && m <= 216u8) { continue }
         let n = (b[at].to_u64() << 8) | b[at + 1].to_u64()
         if n < 2 || at + n > b.len() { fail bad }
         let s = b[at + 2..at + n].to_vec()
@@ -212,99 +318,102 @@ fn decode_jpeg(name: str, b: Vec<u8>) -> Image fails { Bad } {
         } else if m == 221u8 {
             if s.len() < 2 { fail bad }
             restart = (s[0].to_u64() << 8) | s[1].to_u64()
-        } else if m == 192u8 || m == 193u8 {
-            if s.len() < 6 || s[0] != 8u8 { fail bad }
+        } else if m >= 192u8 && m <= 194u8 {
+            if s.len() < 6 || s[0] != 8u8 || !parts.is_empty() { fail bad }
+            gradual = m == 194u8
             h = (s[1].to_u64() << 8) | s[2].to_u64()
             w = (s[3].to_u64() << 8) | s[4].to_u64()
             let c = s[5].to_u64()
             if w == 0 || h == 0 || !(c == 1 || c == 3) || s.len() < 6 + 3 * c { fail Bad { msg: "'${name}' uses a JPEG color format that is not supported" } }
-            if w * h > MAX_PIXELS { fail Bad { msg: "'${name}' is larger than 40 megapixels" } }
-            parts = []
+            if w * h > MAX_PIXELS { fail Bad { msg: "'${name}' is larger than 268 megapixels" } }
             for i in 0..c {
                 let f = s[7 + 3 * i]
                 let sh = (f >> 4).to_u64()
                 let sv = (f & 15u8).to_u64()
                 if sh == 0 || sv == 0 || sh > 4 || sv > 4 || s[8 + 3 * i] > 3u8 { fail bad }
-                parts.push(Part8 { id: s[6 + 3 * i], h: sh, v: sv, q: s[8 + 3 * i].to_u64(), dc: 0, ac: 0, last: 0, w: 0, plane: [] })
+                parts.push(Part8 { id: s[6 + 3 * i], h: if c == 1 { 1 } else { sh }, v: if c == 1 { 1 } else { sv }, q: s[8 + 3 * i].to_u64(), dc: 0, ac: 0, last: 0, wide: 0, tall: 0, c: [], plane: [] })
             }
-        } else if m >= 194u8 && m <= 207u8 && m != 200u8 && m != 204u8 {
-            fail Bad { msg: "'${name}' is a progressive JPEG; save it as baseline JPEG or PNG" }
+            for p in parts { mh = std.num.max(mh, p.h); mv = std.num.max(mv, p.v) }
+            nx = (w + 8 * mh - 1) / (8 * mh)
+            ny = (h + 8 * mv - 1) / (8 * mv)
+            for i in 0..c { parts[i].wide = nx * parts[i].h; parts[i].tall = ny * parts[i].v; parts[i].c = Vec.filled<i16>(parts[i].wide * parts[i].tall * 64, 0i16) }
+        } else if m >= 195u8 && m <= 207u8 && m != 200u8 && m != 204u8 {
+            fail Bad { msg: "'${name}' uses a rare JPEG coding; save it again as JPEG or PNG" }
         } else if m == 218u8 {
-            if parts.is_empty() || s.is_empty() || s[0].to_u64() != parts.len() || s.len() < 1 + 2 * parts.len() { fail bad }
-            for i in 0..parts.len() {
-                parts[i].dc = (s[2 + 2 * i] >> 4).to_u64() & 3
-                parts[i].ac = 4 + (s[2 + 2 * i] & 3u8).to_u64()
-                if s[1 + 2 * i] != parts[i].id || quant[parts[i].q].is_empty() || tables[parts[i].dc].is_none() || tables[parts[i].ac].is_none() { fail bad }
+            let n = if s.is_empty() { 0 } else { s[0].to_u64() }
+            scans = scans + 1
+            if n == 0 || n > parts.len() || s.len() < 4 + 2 * n || scans > 1000 { fail bad }
+            let list: Vec<u64> = []
+            for i in 0..n {
+                let k: u64 = 0
+                while k < parts.len() && parts[k].id != s[1 + 2 * i] { k = k + 1 }
+                if k == parts.len() || list.contains(k) { fail bad }
+                parts[k].dc = (s[2 + 2 * i] >> 4).to_u64() & 3
+                parts[k].ac = 4 + (s[2 + 2 * i] & 3u8).to_u64()
+                let _ = seen.insert(parts[k].id)
+                list.push(k)
             }
-            break
-        }
-    }
-    let mh: u64 = 1
-    let mv: u64 = 1
-    for p in parts { mh = std.num.max(mh, p.h); mv = std.num.max(mv, p.v) }
-    if parts.len() == 1 { parts[0].h = 1; parts[0].v = 1; mh = 1; mv = 1 }
-    let nx = (w + 8 * mh - 1) / (8 * mh)
-    let ny = (h + 8 * mv - 1) / (8 * mv)
-    for i in 0..parts.len() {
-        parts[i].w = nx * parts[i].h * 8
-        parts[i].plane = Vec.filled<u8>(parts[i].w * ny * parts[i].v * 8, 128u8)
-    }
-    let bits = Bits { b: b.clone(), at, acc: 0, n: 0, short: false }
-    for mcu in 0..nx * ny {
-        if bits.short { fail bad }
-        if restart > 0 && mcu > 0 && mcu % restart == 0 {
-            bits.n = 0
-            while bits.at + 1 < b.len() && !(b[bits.at] == 255u8 && b[bits.at + 1] >= 208u8 && b[bits.at + 1] <= 215u8) { bits.at = bits.at + 1 }
-            bits.at = bits.at + 2
+            let q = if gradual { Scan8 { from: s[1 + 2 * n].to_u64(), to: s[2 + 2 * n].to_u64(), high: (s[3 + 2 * n] >> 4).to_u64(), low: (s[3 + 2 * n] & 15u8).to_u64(), run: 0 } } else { Scan8 { from: 0, to: 63, high: 0, low: 0, run: 0 } }
+            if q.to > 63 || q.from > q.to || q.low > 13 || (gradual && q.from == 0 && q.to > 0) || (q.from > 0 && n > 1) { fail bad }
+            // A scan of one component skips the padding of shared units.
+            let alone = n == 1
+            let p0 = list[0]
+            let across = if alone { (((w * parts[p0].h + mh - 1) / mh) + 7) / 8 } else { nx }
+            let down = if alone { (((h * parts[p0].v + mv - 1) / mv) + 7) / 8 } else { ny }
+            let bits = Bits { b: b.clone(), at, acc: 0, n: 0, short: false }
+            for mcu in 0..across * down {
+                if restart > 0 && mcu > 0 && mcu % restart == 0 {
+                    bits.n = 0
+                    q.run = 0
+                    while bits.at + 1 < b.len() && !(b[bits.at] == 255u8 && b[bits.at + 1] >= 208u8 && b[bits.at + 1] <= 215u8) { bits.at = bits.at + 1 }
+                    bits.at = bits.at + 2
+                    for i in 0..parts.len() { parts[i].last = 0 }
+                }
+                for i in list {
+                    let (dc, ac) = (tables[parts[i].dc].clone(), tables[parts[i].ac].clone())
+                    let (bw, bh): (u64, u64) = if alone { (1, 1) } else { (parts[i].h, parts[i].v) }
+                    for y in 0..bh { for x in 0..bw {
+                        let block = ((mcu / across) * bh + y) * parts[i].wide + (mcu % across) * bw + x
+                        if !bits.block(mut parts[i], block * 64, dc, ac, mut q) || bits.short { fail bad }
+                    } }
+                }
+            }
             for i in 0..parts.len() { parts[i].last = 0 }
+            at = std.num.min(bits.at, b.len())
         }
-        for i in 0..parts.len() {
-            for by in 0..parts[i].v {
-                for bx in 0..parts[i].h {
-                    let c: [f64; 64] = [0.0; 64]
-                    let .Some(dc) = tables[parts[i].dc] else { fail bad }
-                    let .Some(ac) = tables[parts[i].ac] else { fail bad }
-                    let .Some(z) = bits.symbol(dc) else { fail bad }
-                    if z > 15u8 { fail bad }
-                    parts[i].last = std.num.clamp(parts[i].last + bits.value(z.to_u64()), -1000000, 1000000)
-                    let q = quant[parts[i].q].view_of()
-                    c[0] = parts[i].last.to_f64() * q[0]
-                    let k: u64 = 1
-                    while k < 64 {
-                        let .Some(rs) = bits.symbol(ac) else { fail bad }
-                        let size = (rs & 15u8).to_u64()
-                        let skip = (rs >> 4).to_u64()
-                        if size == 0 { if skip == 15 { k = k + 16; continue }; break }
-                        k = k + skip
-                        if k > 63 { fail bad }
-                        c[ZIGZAG[k]] = bits.value(size).to_f64() * q[ZIGZAG[k]]
-                        k = k + 1
-                    }
-                    // Separable inverse cosine transform.
-                    let half: [f64; 64] = [0.0; 64]
-                    for v in 0..8 { for x in 0..8 { let t: f64 = 0.0; for u in 0..8 { t = t + wave[x * 8 + u] * c[v * 8 + u] }; half[v * 8 + x] = t } }
-                    let ox = (mcu % nx * parts[i].h + bx) * 8
-                    let oy = (mcu / nx * parts[i].v + by) * 8
-                    let pw = parts[i].w
-                    for y in 0..8 {
-                        for x in 0..8 {
-                            let t: f64 = 128.5
-                            for v in 0..8 { t = t + wave[y * 8 + v] * half[v * 8 + x] }
-                            parts[i].plane[(oy + y) * pw + ox + x] = std.f64.clamp(t, 0.0, 255.0).to_u8()
-                        }
-                    }
+    }
+    let wave: Vec<f64> = []
+    for x in 0..8 { for u in 0..8 { wave.push((if u == 0 { 0.5f64.sqrt() } else { 1.0 }) * 0.5 * ((2 * x + 1).to_f64() * u.to_f64() * std.f64.PI / 16.0).cos()) } }
+    for i in 0..parts.len() {
+        let q = quant[parts[i].q].clone()
+        if q.is_empty() { fail bad }
+        let pw = parts[i].wide * 8
+        parts[i].plane = Vec.filled<u8>(pw * parts[i].tall * 8, 128u8)
+        for block in 0..parts[i].wide * parts[i].tall {
+            let c: [f64; 64] = [0.0; 64]
+            for k in 0..64 { c[k] = parts[i].c[block * 64 + k].to_i64().to_f64() * q[k] }
+            // Separable inverse cosine transform.
+            let half: [f64; 64] = [0.0; 64]
+            for v in 0..8 { for x in 0..8 { let t: f64 = 0.0; for u in 0..8 { t = t + wave[x * 8 + u] * c[v * 8 + u] }; half[v * 8 + x] = t } }
+            let ox = block % parts[i].wide * 8
+            let oy = block / parts[i].wide * 8
+            for y in 0..8 {
+                for x in 0..8 {
+                    let t: f64 = 128.5
+                    for v in 0..8 { t = t + wave[y * 8 + v] * half[v * 8 + x] }
+                    parts[i].plane[(oy + y) * pw + ox + x] = std.f64.clamp(t, 0.0, 255.0).to_u8()
                 }
             }
         }
+        parts[i].c = []
     }
-    if bits.short { fail bad }
     let out = Vec.with_capacity<u8>(w * h * 4)
     for y in 0..h {
         for x in 0..w {
-            let l = parts[0].plane[y * parts[0].v / mv * parts[0].w + x * parts[0].h / mh].to_f64()
+            let l = parts[0].plane[y * parts[0].v / mv * parts[0].wide * 8 + x * parts[0].h / mh].to_f64()
             if parts.len() == 1 { for _c in 0..3 { out.push(l.to_u8()) } } else {
-                let cb = parts[1].plane[y * parts[1].v / mv * parts[1].w + x * parts[1].h / mh].to_f64() - 128.0
-                let cr = parts[2].plane[y * parts[2].v / mv * parts[2].w + x * parts[2].h / mh].to_f64() - 128.0
+                let cb = parts[1].plane[y * parts[1].v / mv * parts[1].wide * 8 + x * parts[1].h / mh].to_f64() - 128.0
+                let cr = parts[2].plane[y * parts[2].v / mv * parts[2].wide * 8 + x * parts[2].h / mh].to_f64() - 128.0
                 for t in [l + 1.402 * cr, l - 0.344136 * cb - 0.714136 * cr, l + 1.772 * cb] { out.push(std.f64.clamp(t + 0.5, 0.0, 255.0).to_u8()) }
             }
             out.push(255u8)

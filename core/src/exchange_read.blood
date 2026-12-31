@@ -276,7 +276,7 @@ fn Dae.material(mut d: Dae, at: u64) -> u64 fails { Bad } {
 
 fn Dae.visit(mut d: Dae, at: u64, parent: Affine, path: str, depth: u64) fails { Bad } {
     d.visits = d.visits + 1
-    if depth > 64 || d.visits > 50000 { fail Bad { msg: "the DAE scene is nested too deeply or has too many parts" } }
+    if depth > 64 || d.visits > 5000000 { fail Bad { msg: "the DAE scene is nested too deeply or has too many parts" } }
     let world = parent
     let name = d.attr(at, "name")
     if name.is_empty() { name = d.attr(at, "id") }
@@ -394,7 +394,7 @@ fn FbxRead.records(mut f: FbxRead, at0: u64, end: u64, depth: u64) -> Vec<u64> f
         let len = if f.wide { u32_at(f.b, at + 16).to_u64() } else { u32_at(f.b, at + 8).to_u64() }
         let name = f.b[at + head - 1].to_u64()
         let from = at + head + name
-        if next > end || from + len > next || next <= at || f.n.len() > 4000000 { fail fbx_bad() }
+        if next > end || from + len > next || next <= at || f.n.len() > 40000000 { fail fbx_bad() }
         let vals: Vec<FbxVal> = []
         let p = from
         for _i in 0..count { let (v, q) = f.value(p, from + len)?; vals.push(v); p = q }
@@ -455,7 +455,7 @@ fn FbxRead.lines(mut f: FbxRead, mut at: u64, depth: u64) -> Vec<u64> fails { Ba
         for k in f.n[id].kids { if f.n[k].name == "a" { inner = .Some(f.n[k].vals.clone()) } }
         if inner is .Some(l) { let v: Vec<f64> = []; for q in l { v.push(fbx_num(q)) }; vals = [FbxVal.Nums { v }] }
         f.n[id].vals = vals
-        if f.n.len() > 4000000 { fail fbx_bad() }
+        if f.n.len() > 40000000 { fail fbx_bad() }
     }
 }
 
@@ -620,7 +620,7 @@ fn Fbx3.material(mut f: Fbx3, id: i64) -> u64 fails { Bad } {
 
 fn Fbx3.visit(mut f: Fbx3, id: i64, parent: Affine, path: str, depth: u64) fails { Bad } {
     f.visits = f.visits + 1
-    if depth > 64 || f.visits > 100000 { fail Bad { msg: "the FBX scene is nested too deeply or has too many parts" } }
+    if depth > 64 || f.visits > 5000000 { fail Bad { msg: "the FBX scene is nested too deeply or has too many parts" } }
     let world = parent
     let inner = path.clone()
     if f.objects.lookup(id) is .Some(at) {
