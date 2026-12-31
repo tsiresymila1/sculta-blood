@@ -1,0 +1,11 @@
+# Bevel gears at a right angle, a worm, terrain and a curved sheet.
+units("mm")
+def seat(z, m, cone, w) = bevel_gear(z, m, cone, face_width=w, bore=4) | align("z", "min", -m*z/2/tan(rad(cone)) - 1.25*m*sin(rad(cone)) - 0.5*m)
+_cone = deg(atan(0.5))
+pinion = seat(20, 2, _cone, 8) | rot(0, 0, 9) | mat("brass", color=(0.85, 0.65, 0.30), metallic=1, roughness=0.3)
+wheel = seat(40, 2, 90 - _cone, 8) | rot(0, 90, 0) | mat("steel", color=(0.62, 0.66, 0.72), metallic=1, roughness=0.3)
+worm1 = worm(2, 1, 60, axis=y) | move(50, -10, -30.2) | mat("steel", color=(0.62, 0.66, 0.72), metallic=1, roughness=0.3)
+hills = heightfield([[2 + sin(i*0.5)*cos(j*0.4) for i in range(36)] for j in range(36)], cell=1.2, z_scale=3) | move(95, 20, -43) | mat("grass", color=(0.35, 0.55, 0.25), roughness=0.9)
+wave = sheet([[(i*3, j*3, sin(i*0.6)*3) for i in range(14)] for j in range(10)], 0.8) | move(75, -50, -35) | mat("coral", color=(0.90, 0.32, 0.22))
+assert clearance(pinion, wheel) > 0, "the teeth mesh without touching"
+camera((190, -210, 110), (38, -8, -12), fov=36)

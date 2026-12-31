@@ -380,9 +380,11 @@ pub fn gear_loop(teeth: u64, module: f64, pressure: f64) -> Vec<Vec2> {
     let out: Vec<Vec2> = []
     let steps: u64 = 6
     let from = std.f64.max(rb, rr)
+    // With many teeth the involute already starts at the root.
+    let foot = half - involute(rr, rb)
     for i in 0..teeth {
         let mid = std.f64.TAU * i.to_f64() / z
-        out.push(polar(rr, mid - half))
+        out.push(polar(rr, mid - foot))
         for k in 0..=steps {
             let r = from + (ra - from) * k.to_f64() / steps.to_f64()
             if r > rr + 1e-9 { out.push(polar(r, mid - std.f64.max(half - involute(r, rb), 0.02 / z))) }
@@ -391,7 +393,7 @@ pub fn gear_loop(teeth: u64, module: f64, pressure: f64) -> Vec<Vec2> {
             let r = ra + (from - ra) * k.to_f64() / steps.to_f64()
             if r > rr + 1e-9 { out.push(polar(r, mid + std.f64.max(half - involute(r, rb), 0.02 / z))) }
         }
-        out.push(polar(rr, mid + half))
+        out.push(polar(rr, mid + foot))
     }
     out
 }
@@ -457,6 +459,14 @@ test "primitives are closed solids of the right volume" {
     assert solid_near(torus_mesh(2.0, 0.5, 64, 32), pi * pi, 0.02)
     assert solid_near(revolve_mesh([v2(5.0, 0.0), v2(10.0, 0.0), v2(10.0, 5.0), v2(5.0, 5.0), v2(5.0, 0.0)], 96), pi * 375.0, 0.01)
     assert solid_near(thread_mesh(1.0, 1.2, 0.3, 4.0), pi * 1.2 * 1.2, 0.3)
+}
+
+test "gears of any tooth count are simple outlines" {
+    for z in [6u64, 20, 42, 120, 300] {
+        let m = extrude_mesh(Sketch { loops: [gear_loop(z, 1.0, 20.0)] }, 0.0, 1.0)?
+        let r = z.to_f64() / 2.0
+        assert is_closed_oriented(m) && !has_self_intersections(m) && (m.volume() / (std.f64.PI * r * r) - 1.0).abs() < 0.2
+    }
 }
 
 test "swept solids" {

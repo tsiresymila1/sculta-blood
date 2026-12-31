@@ -101,7 +101,7 @@ export async function loadSculta(source) {
     inspect: (script, { files } = {}) => text({ script, files, output: "inspect" }),
     /** Findings, one per line; empty when there are none. */
     lint: (script, { files } = {}) => text({ script, files, output: "lint" }),
-    /** format: glb, usdz, obj, stl, 3mf, step, ply, off or svg. `all: false` keeps the last part only. */
+    /** format: glb, usdz, fbx, dae, obj, stl, 3mf, step, ply, off or svg. `all: false` keeps the last part only. */
     exportMesh: (script, format, { all = true, files } = {}) => ask({ script, files, output: format, all }),
     /** PNG bytes. Options: width, height, samples, view, all, files. */
     renderPng: (script, options = {}) => ask({ ...options, script, output: "png" }),

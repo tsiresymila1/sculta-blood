@@ -1,0 +1,255 @@
+namespace sculta_core
+
+// Solids built from grids of points: sheets, terrain, bevel gears and worms.
+
+// Give a grid of points a thickness. The grid is the side seen when rows run
+// to the right and follow each other upwards.
+pub fn sheet_mesh(rows: Vec<Vec<Vec3>>, thickness: f64, wrap: bool) -> Mesh fails { Bad } {
+    let nv = rows.len()
+    let nu = if nv > 0 { rows[0].len() } else { 0 }
+    if nv < 2 || nu < (if wrap { 3 } else { 2 }) { fail Bad { msg: "sheet() needs at least two rows of ${if wrap { "three" } else { "two" }} points" } }
+    for r in rows { if r.len() != nu { fail Bad { msg: "sheet(): every row needs the same number of points (${nu})" } } }
+    if nu * nv > 200000 { fail Bad { msg: "sheet() is limited to 200000 points" } }
+    let m = Mesh.empty()
+    for r in rows { for p in r { let _ = m.vertex(p) } }
+    let cols = if wrap { nu } else { nu - 1 }
+    for j in 0..nv - 1 { for i in 0..cols { let e = (i + 1) % nu; m.quad(j * nu + i, j * nu + e, (j + 1) * nu + e, (j + 1) * nu + i) } }
+    // Offset against the area-weighted normals, keeping the wall thickness on
+    // slanted neighbours.
+    let n = nu * nv
+    let around = Vec.filled<Vec<Vec3>>(n, [])
+    for t in m.tris { let k = m.normal(t).norm(); for v in [t.a, t.b, t.c] { around[v].push(k) } }
+    let sum = Vec.filled<Vec3>(n, Vec3.zero())
+    for t in m.tris { for v in [t.a, t.b, t.c] { sum[v] = sum[v].add(m.normal(t)) } }
+    for v in 0..n {
+        let d = sum[v].norm()
+        let least: f64 = 1.0
+        for k in around[v] { least = std.f64.min(least, k.dot(d)) }
+        if d.len() < 0.5 || least < 0.1 { fail Bad { msg: "sheet() folds back on itself at row ${v / nu}, point ${v % nu}" } }
+        let _ = m.vertex(m.positions[v].sub(d.scale(thickness / least)))
+    }
+    let faces = m.tris.len()
+    for i in 0..faces { let t = m.tris[i]; m.face(t.a + n, t.c + n, t.b + n) }
+    // Walls along the open borders.
+    for i in 0..cols {
+        let e = (i + 1) % nu
+        m.quad(i, i + n, e + n, e)
+        let top = (nv - 1) * nu
+        m.quad(top + e, top + e + n, top + i + n, top + i)
+    }
+    if !wrap { for j in 0..nv - 1 { m.quad((j + 1) * nu, (j + 1) * nu + n, j * nu + n, j * nu); let k = nu - 1; m.quad(j * nu + k, j * nu + k + n, (j + 1) * nu + k + n, (j + 1) * nu + k) } }
+    let why = manifold_error(m)
+    if !why.is_empty() { fail Bad { msg: "sheet(): points repeat (${why})" } }
+    if has_self_intersections(m) { fail Bad { msg: "sheet(): a thickness of ${trim_num(thickness)} makes the two sides cross; use a thinner sheet or a smoother grid" } }
+    if m.volume() < 0.0 { m.flip() }
+    m
+}
+
+// Rows of heights from north to south.
+pub struct Heights { rows: Vec<Vec<f64>>, cell: f64, missing: u64 }
+
+// Terrain standing on a flat base, centred on the origin.
+pub fn heightfield_mesh(g: Heights, cell: f64, fixed: bool, base: f64, scale: f64) -> Mesh fails { Bad } {
+    let nv = g.rows.len()
+    let nu = if nv > 0 { g.rows[0].len() } else { 0 }
+    if nu < 2 || nv < 2 { fail Bad { msg: "heightfield() needs at least two rows of two heights" } }
+    if nu * nv > 400000 { fail Bad { msg: "heightfield() is limited to 400000 heights, got ${nu * nv}" } }
+    let low: f64 = 1e300
+    let high: f64 = -1e300
+    for r in g.rows {
+        if r.len() != nu { fail Bad { msg: "heightfield(): every row needs the same number of heights (${nu})" } }
+        for h in r { low = std.f64.min(low, h * scale); high = std.f64.max(high, h * scale) }
+    }
+    if fixed && base >= low { fail Bad { msg: "heightfield(): 'base' must be below the lowest height, ${trim_num(low)}" } }
+    // Terrain that reaches the default base gets a slab under it.
+    let floor = if fixed || low > 0.0 { base } else { low - std.f64.max(0.1 * (high - low), 0.5 * cell) }
+    let m = Mesh.empty()
+    for j in 0..nv { for i in 0..nu { let _ = m.vertex(v3((i.to_f64() - (nu - 1).to_f64() / 2.0) * cell, ((nv - 1).to_f64() / 2.0 - j.to_f64()) * cell, g.rows[j][i] * scale)) } }
+    for j in 0..nv - 1 { for i in 0..nu - 1 { m.quad(j * nu + i, (j + 1) * nu + i, (j + 1) * nu + i + 1, j * nu + i + 1) } }
+    // Border, counter-clockwise from above, and its shadow on the base.
+    let rim: Vec<u64> = []
+    for i in 0..nu - 1 { rim.push((nv - 1) * nu + i) }
+    for j in 0..nv - 1 { rim.push((nv - 1 - j) * nu + nu - 1) }
+    for i in 0..nu - 1 { rim.push(nu - 1 - i) }
+    for j in 0..nv - 1 { rim.push(j * nu) }
+    let first = m.positions.len()
+    for v in rim { let p = m.positions[v]; let _ = m.vertex(v3(p.x, p.y, floor)) }
+    let mid = m.vertex(v3(0.0, 0.0, floor))
+    let n = rim.len()
+    for k in 0..n { let e = (k + 1) % n; m.quad(rim[k], first + k, first + e, rim[e]); m.face(mid, first + e, first + k) }
+    m
+}
+
+// ESRI ASCII grid, or plain rows of numbers.
+pub fn read_heights(path: str, b: Vec<u8>, unit: f64) -> Heights fails { Bad } {
+    let g = Heights { rows: [], cell: 1.0, missing: 0 }
+    let hole: Option<f64> = .None
+    let cols: u64 = 0
+    let all: Vec<f64> = []
+    let esri = false
+    let low: f64 = 1e300
+    for line in text_of(b, "height")?.lines() {
+        let w = words(line.replace(",", " ").replace(";", " "))
+        if w.is_empty() || w[0].starts_with("#") { continue }
+        let key = w[0].lower()
+        if w.len() == 2 && " ncols nrows xllcorner yllcorner xllcenter yllcenter cellsize nodata_value dx dy ".contains(" ${key} ") {
+            let x = read_num(w[1], "height")?
+            esri = true
+            if key == "ncols" { cols = if x >= 2.0 && x < 1e6 { x.to_u64() } else { fail bad_file("height") } }
+            // Survey grids are in meters.
+            if key == "cellsize" || key == "dx" { g.cell = x / unit }
+            if key == "nodata_value" { hole = .Some(x) }
+            continue
+        }
+        let row: Vec<f64> = []
+        for t in w {
+            let x = read_num(t, "height")?
+            if !(x.abs() < 1e9) { fail bad_file("height") }
+            if hole.is_none() || hole.unwrap_or(0.0) != x { low = std.f64.min(low, x) }
+            row.push(x)
+        }
+        if esri { for x in row { all.push(x) } } else { g.rows.push(row) }
+        if all.len() > 400000 { fail Bad { msg: "'${path}' has more than 400000 heights" } }
+    }
+    if esri {
+        if cols < 2 || all.len() % cols != 0 || !(g.cell > 0.0) { fail bad_file("height") }
+        for j in 0..all.len() / cols { g.rows.push(all.slice(j * cols, (j + 1) * cols)) }
+        for j in 0..g.rows.len() { for i in 0..cols {
+            if hole is .Some(x) { if g.rows[j][i] == x { g.missing = g.missing + 1; if low > 1e200 { fail Bad { msg: "'${path}' has no height" } }; g.rows[j][i] = low } }
+            g.rows[j][i] = g.rows[j][i] / unit
+        } }
+    }
+    g
+}
+
+// Straight bevel gear on its large end, teeth pointing up to the apex. The
+// teeth are those of the spur gear unrolled from the back cone (Tredgold).
+pub fn bevel_gear_mesh(teeth: u64, module: f64, cone: f64, width: f64, pressure: f64, bore: f64) -> Mesh fails { Bad } {
+    let z = teeth.to_f64()
+    let rp = module * z / 2.0
+    let rv = rp / cone.cos()
+    let rb = rv * deg_to_rad(pressure).cos()
+    let ra = rv + module
+    let rr = std.f64.max(rv - 1.25 * module, 0.2 * rv)
+    let pa = deg_to_rad(pressure)
+    let half = module * std.f64.PI / 4.0 / rv + (pa.tan() - pa)
+    // Radius on the back cone and angle on it, for one side of a tooth.
+    let side: Vec<(f64, f64)> = [(rr, half - involute(rr, rb))]
+    let from = std.f64.max(rb, rr)
+    for k in 0..=6 { let r = from + (ra - from) * k.to_f64() / 6.0; if r > rr * (1.0 + 1e-9) { side.push((r, std.f64.max(half - involute(r, rb), 0.02 * module / rv))) } }
+    let ring: Vec<Vec3> = []
+    for i in 0..teeth {
+        let mid = std.f64.TAU * i.to_f64() / z
+        for pass in 0..2 {
+            for k in 0..side.len() {
+                let (r, a) = side[if pass == 0 { k } else { side.len() - 1 - k }]
+                // Angles stretch from the unrolled cone to the gear.
+                let t = mid + (if pass == 0 { -a } else { a }) / cone.cos()
+                let q = rp + (r - rv) * cone.cos()
+                ring.push(v3(q * t.cos(), q * t.sin(), (r - rv) * cone.sin()))
+            }
+        }
+    }
+    let least = (rp - 1.25 * module * cone.cos()) * (1.0 - width * cone.sin() / rp)
+    if least <= 0.0 { fail Bad { msg: "bevel_gear(): too few teeth for this cone and face width" } }
+    if bore >= 0.9 * least { fail Bad { msg: "bevel_gear(): 'bore' must be less than ${trim_num((900.0 * least).floor() / 1000.0)}" } }
+    let apex = v3(0.0, 0.0, rp / cone.tan())
+    let k = 1.0 - width * cone.sin() / rp
+    let small: Vec<Vec3> = []
+    for p in ring { small.push(apex.add(p.sub(apex).scale(k))) }
+    let low = (rr - rv) * cone.sin()
+    // The back is a flat hub just below the teeth.
+    let base = low - 0.5 * module
+    let top = apex.z + (low - apex.z) * k
+    let m = Mesh.empty()
+    let n = ring.len()
+    for p in ring { let _ = m.vertex(p) }
+    for p in small { let _ = m.vertex(p) }
+    for i in 0..n { let e = (i + 1) % n; m.quad(i, e, n + e, n + i) }
+    let hole = if bore > 0.0 { reversed(circle_points(bore, 48)) } else { Vec.new<Vec2>() }
+    let h = hole.len()
+    for z in [base, top] { for p in hole { let _ = m.vertex(v3(p.x, p.y, z)) } }
+    for i in 0..h { let e = (i + 1) % h; m.quad(2 * n + i, 2 * n + e, 2 * n + h + e, 2 * n + h + i) }
+    // Each tooth end is a strip between its two flanks; the feet of all teeth
+    // lie in one plane.
+    let c = side.len()
+    for end in 0..2 {
+        let faces: Vec<(u64, u64, u64)> = []
+        let flat: Vec<Vec2> = []
+        let ids: Vec<u64> = []
+        for i in 0..teeth {
+            let a = end * n + 2 * c * i
+            let b = a + 2 * c - 1
+            for q in 0..c - 1 { faces.push((a + q, a + q + 1, b - q)); faces.push((a + q + 1, b - q - 1, b - q)) }
+            for v in [a, b] { ids.push(v); flat.push(v2(m.positions[v].x, m.positions[v].y)) }
+        }
+        if end == 0 {
+            let feet = ids.clone()
+            for i in 0..feet.len() { let p = m.positions[feet[i]]; ids[i] = m.vertex(v3(p.x, p.y, base)) }
+            for i in 0..feet.len() { let e = (i + 1) % feet.len(); m.quad(ids[i], ids[e], feet[e], feet[i]) }
+        }
+        for i in 0..h { ids.push(2 * n + end * h + i) }
+        for t in triangulate(if h > 0 { [flat, hole.clone()] } else { [flat] }) { faces.push((ids[t[0]], ids[t[1]], ids[t[2]])) }
+        for f in faces { if end == 0 { m.face(f.2, f.1, f.0) } else { m.face(f.0, f.1, f.2) } }
+    }
+    if m.volume() < 0.0 { m.flip() }
+    let why = manifold_error(m)
+    if !why.is_empty() || has_self_intersections(m) { fail Bad { msg: "bevel_gear(): these teeth cannot be cut; use more teeth or a narrower face" } }
+    m.translate(v3(0.0, 0.0, -m.bounds().min.z))
+}
+
+// Right-handed worm with trapezoid teeth. Its cross-section turns with height.
+pub fn worm_mesh(module: f64, starts: u64, length: f64, rp: f64, segs: u64) -> Mesh {
+    let pitch = std.f64.PI * module
+    let lead = pitch * starts.to_f64()
+    let (ra, rr) = (rp + module, rp - 1.25 * module)
+    let t = deg_to_rad(20.0).tan()
+    // Half widths along the axis at the tip and at the root, as a share of the pitch.
+    let tip = (pitch / 4.0 - module * t) / pitch
+    let root = (pitch / 4.0 + 1.25 * module * t) / pitch
+    let shape: Vec<(f64, f64)> = []
+    let arc = std.num.max(segs / starts / 4, 2)
+    for i in 0..arc { shape.push((-tip + 2.0 * tip * i.to_f64() / arc.to_f64(), ra)) }
+    let flank = std.num.max(segs / starts / 8, 2)
+    for i in 0..flank { let f = i.to_f64() / flank.to_f64(); shape.push((tip + (root - tip) * f, ra + (rr - ra) * f)) }
+    for i in 0..arc { shape.push((root + (1.0 - 2.0 * root) * i.to_f64() / arc.to_f64(), rr)) }
+    for i in 0..flank { let f = i.to_f64() / flank.to_f64(); shape.push((1.0 - root + (root - tip) * f, rr + (ra - rr) * f)) }
+    let rows = std.num.max((length / lead * segs.to_f64()).ceil().to_u64(), 1)
+    let rings: Vec<Vec<Vec3>> = []
+    for j in 0..=rows {
+        let z = length * j.to_f64() / rows.to_f64()
+        let ring: Vec<Vec3> = []
+        for s in 0..starts { for q in shape { let a = std.f64.TAU * ((s.to_f64() + q.0) / starts.to_f64() + z / lead); ring.push(v3(q.1 * a.cos(), q.1 * a.sin(), z - length / 2.0)) } }
+        rings.push(ring)
+    }
+    skin(rings, false)
+}
+
+test "sheets and terrain" {
+    let rows: Vec<Vec<Vec3>> = []
+    for j in 0..9 { let r: Vec<Vec3> = []; for i in 0..13 { r.push(v3(i.to_f64(), j.to_f64(), (i.to_f64() * 0.5).sin())) }; rows.push(r) }
+    let m = sheet_mesh(rows, 0.1, false)?
+    assert is_closed_oriented(m) && (m.volume() - 0.1 * 8.0 * 12.6).abs() < 0.3
+    let pipe: Vec<Vec<Vec3>> = []
+    for j in 0..5 { let r: Vec<Vec3> = []; for p in circle_points(2.0, 48) { r.push(v3(p.x, p.y, j.to_f64())) }; pipe.push(r) }
+    let w = sheet_mesh(pipe, 0.5, true)?
+    assert is_closed_oriented(w) && (w.volume() - std.f64.PI * 4.0 * (4.0 - 2.25)).abs() < 0.2
+    assert (try sheet_mesh(rows, 5.0, false)).is_err() && (try sheet_mesh([rows[0].clone()], 0.1, false)).is_err()
+    let h = Heights { rows: [[1.0, 1.0, 1.0], [1.0, 4.0, 1.0], [1.0, 1.0, 1.0]], cell: 1.0, missing: 0 }
+    let t = heightfield_mesh(h, 2.0, false, 0.0, 1.0)?
+    assert is_closed_oriented(t) && t.volume() > 16.0 && t.bounds().max.z == 4.0 && t.bounds().size().x == 4.0
+    let g = read_heights("a.asc", std.bytes.of_str("ncols 2\nnrows 2\ncellsize 10\nNODATA_value -9999\n5 6\n7 -9999\n"), 1.0)?
+    assert g.rows.len() == 2 && g.rows[1][1] == 5.0 && g.cell == 10.0 && g.missing == 1
+}
+
+test "bevel gears and worms" {
+    for c in [20.0f64, 45.0, 70.0] { for bore in [0.0f64, 2.0] {
+        let m = bevel_gear_mesh(20, 1.0, deg_to_rad(c), 0.25 * 10.0 / deg_to_rad(c).sin(), 20.0, bore)?
+        assert is_closed_oriented(m) && m.volume() > 0.0 && shells(m).1 == 1
+    } }
+    for starts in [1u64, 2, 4] {
+        let w = worm_mesh(1.0, starts, 20.0, 6.0, 32)
+        assert is_closed_oriented(w) && !has_self_intersections(w)
+        assert w.volume() > std.f64.PI * 4.75 * 4.75 * 20.0 && w.volume() < std.f64.PI * 49.0 * 20.0
+    }
+}

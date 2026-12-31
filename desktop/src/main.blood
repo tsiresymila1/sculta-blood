@@ -8,7 +8,7 @@ Input: a script file (.sculta), a model (glb, obj, stl, 3mf, step, ply, off), - 
 
   inspect <input>            Check parts: closed, volume, size
   lint <input>               Find thin walls, overlaps, floating parts
-  export <input> <file>      Write glb, usdz, obj, stl, 3mf, step, ply, off or svg (alias: convert)
+  export <input> <file>      Write glb, usdz, fbx, dae, obj, stl, 3mf, step, ply, off or svg (alias: convert)
   render <input> <file.png>  CPU render: fast preview, or path tracing with --samples
   gpu <input> <file.png>     One GPU frame, without a window
   view <input>               Interactive GPU window (drag, arrows, wheel, space, esc)
@@ -81,12 +81,14 @@ fn write_file(path: str, data: Vec<u8>) needs { std.sys.Fs } fails { sculta_core
 }
 
 // Evaluate the input argument: script file, mesh file, stdin or inline text.
-fn open_input(arg: str) -> sculta_core.Session needs { std.sys.Fs, std.sys.Stdio } fails { sculta_core.Bad } {
+// With `whole`, files that name their parts keep them apart.
+fn open_input(arg: str, whole: bool) -> sculta_core.Session needs { std.sys.Fs, std.sys.Stdio } fails { sculta_core.Bad } {
     let s = sculta_core.Session.new()
     let e = sculta_core.extension(arg)
     let is_mesh = sculta_core.IMPORT_FORMATS.split(", ").contains(e) && !arg.contains("(")
     let dir = ""
-    let src = if is_mesh { "part = load(\"${arg}\")" } else if arg == "-" {
+    let split = whole && sculta_core.SCENE_FORMATS.split(", ").contains(e)
+    let src = if is_mesh && split { "load_scene(\"${arg}\")" } else if is_mesh { "part = load(\"${arg}\")" } else if arg == "-" {
         let b = std.sys.Stdio.read_all_bytes(16777216) catch { _ => fail bad("cannot read the script from stdin") }
         b.to_str() catch { _ => fail bad("the script is not UTF-8 text") }
     } else if e == "sculta" {
@@ -124,7 +126,7 @@ fn run_command(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Task
     let known: Vec<str> = ["inspect", "eval", "validate", "lint", "export", "convert", "render", "gpu", "view", "draw"]
     if !known.contains(cmd) { fail bad("unknown command '${cmd}'; run 'sculta_blood help'") }
     if o.words.is_empty() { fail bad("${cmd} needs an input") }
-    let s = open_input(o.words[0])?
+    let s = open_input(o.words[0], o.scene)?
     for n in s.notes { std.sys.Stdio.write_out("${n}\n")? }
     if cmd == "inspect" || cmd == "eval" || cmd == "validate" {
         let scene = if o.part.is_empty() { s.scene() } else { pick(s, o.part, false)? }
@@ -160,6 +162,11 @@ fn run_command(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Task
         let (text, rough) = sculta_core.export_step(scene)?
         write_file(path, std.bytes.of_str(text))?
         for n in rough { std.sys.Stdio.eprintln("note: part '${n}' is written as flat facets: its curved surfaces could not be rebuilt exactly; a higher segs= often helps") }
+    } else if ext == "dae" {
+        let name = path.split("/")
+        let stem = name[name.len() - 1][0..name[name.len() - 1].len() - 4].clone()
+        write_file(path, std.bytes.of_str(sculta_core.export_dae(scene, stem)))?
+        for f in sculta_core.dae_files(scene, stem) { write_file(std.path.join(std.path.parent(path) ?? "", f.name), f.data)? }
     } else if ext == "obj" {
         // Colors live in a material file next to the model.
         let mtl = "${path[0..path.len() - 4]}.mtl"

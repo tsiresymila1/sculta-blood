@@ -1,0 +1,418 @@
+namespace sculta_core
+
+// Collada (DAE) and FBX, for 3D editors and game engines.
+
+// ---- Tree of groups shared by both formats ----
+
+struct Group3 { path: str, parent: u64 }
+
+// Groups in the order parents, children; group 0 is the scene.
+fn group_tree(s: Scene) -> Vec<Group3> {
+    let out: Vec<Group3> = [Group3 { path: "", parent: 0 }]
+    for it in s.items {
+        let path = ""
+        let up: u64 = 0
+        for name in tidy_path(it.group).split("/") {
+            if name.is_empty() { continue }
+            path = joined_path(path, name)
+            let at: u64 = 0
+            while at < out.len() && out[at].path != path { at = at + 1 }
+            if at == out.len() { out.push(Group3 { path: path.clone(), parent: up }) }
+            up = at
+        }
+    }
+    out
+}
+
+fn group_of(all: Vec<Group3>, path: str) -> u64 {
+    let p = tidy_path(path)
+    for i in 0..all.len() { if all[i].path == p { return i } }
+    0
+}
+
+fn last_name(path: str) -> str { let p = path.split("/"); p[p.len() - 1].clone() }
+
+// ---- Collada 1.4 ----
+
+fn floats(v: Vec<f64>) -> str {
+    let out = ""
+    for i in 0..v.len() { if i > 0 { out.push(" ") }; out.push(fmt_f64(v[i])) }
+    out
+}
+
+fn dae_source(id: str, v: Vec<f64>, names: str) -> str {
+    let n = names.len()
+    let params = ""
+    for i in 0..n { params.push("<param name=\"${names[i..i + 1]}\" type=\"float\"/>") }
+    "<source id=\"${id}\"><float_array id=\"${id}-a\" count=\"${v.len()}\">${floats(v)}</float_array><technique_common><accessor source=\"#${id}-a\" count=\"${v.len() / n}\" stride=\"${n}\">${params}</accessor></technique_common></source>"
+}
+
+fn dae_color(tag: str, c: Vec3, a: f64) -> str { "<${tag}><color>${xyz(c, " ")} ${fmt_f64(a)}</color></${tag}>" }
+
+// Pictures are referred to as files next to the model; without a stem they are
+// left out.
+pub fn export_dae(s: Scene, stem: str) -> str {
+    let x = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<COLLADA xmlns=\"http://www.collada.org/2005/11/COLLADASchema\" version=\"1.4.1\">\n<asset><contributor><authoring_tool>sculta-blood</authoring_tool></contributor><created>1970-01-01T00:00:00Z</created><modified>1970-01-01T00:00:00Z</modified><unit name=\"${unit_name(s.unit)}\" meter=\"${trim_num(s.unit)}\"/><up_axis>Z_UP</up_axis></asset>\n"
+    let mats = used_materials(s)
+    let pics: Vec<u64> = []
+    if !stem.is_empty() { for i in mats { let id = s.materials[i].texture; if id != NO_IMAGE && !pics.contains(id) { pics.push(id) } } }
+    if !pics.is_empty() {
+        x.push("<library_images>")
+        for id in pics { x.push("<image id=\"pic${id}\"><init_from>${xml_text(texture_file(s, stem, id))}</init_from></image>") }
+        x.push("</library_images>\n")
+    }
+    x.push("<library_effects>")
+    for i in mats {
+        let m = s.materials[i]
+        let seen = pics.contains(m.texture)
+        x.push("<effect id=\"fx${i}\"><profile_COMMON>")
+        if seen { x.push("<newparam sid=\"surface\"><surface type=\"2D\"><init_from>pic${m.texture}</init_from></surface></newparam><newparam sid=\"sampler\"><sampler2D><source>surface</source></sampler2D></newparam>") }
+        let shine = std.f64.max(2.0 / std.f64.max(m.roughness * m.roughness, 0.001) - 2.0, 1.0)
+        x.push("<technique sid=\"common\"><phong>${dae_color("emission", m.emissive, 1.0)}")
+        x.push(if seen { "<diffuse><texture texture=\"sampler\" texcoord=\"UV\"/></diffuse>" } else { dae_color("diffuse", m.color, 1.0) })
+        x.push("${dae_color("specular", v3(0.04, 0.04, 0.04).lerp(m.color, m.metallic), 1.0)}<shininess><float>${fmt_f64(std.f64.min(shine, 1000.0))}</float></shininess><transparency><float>${fmt_f64(m.alpha * (1.0 - 0.8 * m.transmission))}</float></transparency></phong></technique></profile_COMMON></effect>")
+    }
+    x.push("</library_effects>\n<library_materials>")
+    for i in mats { x.push("<material id=\"mat${i}\" name=\"${xml_text(s.materials[i].name)}\"><instance_effect url=\"#fx${i}\"/></material>") }
+    x.push("</library_materials>\n<library_geometries>")
+    for k in 0..s.items.len() {
+        let it = s.items[k]
+        let corner = corner_normals(it.mesh, it.smooth)
+        let pos: Vec<f64> = []
+        for p in it.mesh.positions { pos.push(p.x); pos.push(p.y); pos.push(p.z) }
+        let nor: Vec<f64> = []
+        for p in corner { nor.push(p.x); nor.push(p.y); nor.push(p.z) }
+        let uvs: Vec<f64> = []
+        for t in it.mesh.tris { for q in [t.uv.a, t.uv.b, t.uv.c] { uvs.push(q.x); uvs.push(q.y) } }
+        x.push("<geometry id=\"g${k}\" name=\"${xml_text(it.name)}\"><mesh>${dae_source("g${k}-p", pos, "XYZ")}${dae_source("g${k}-n", nor, "XYZ")}${dae_source("g${k}-t", uvs, "ST")}<vertices id=\"g${k}-v\"><input semantic=\"POSITION\" source=\"#g${k}-p\"/></vertices>")
+        for i in part_materials(it.mesh) {
+            let n: u64 = 0
+            let list = ""
+            for f in 0..it.mesh.tris.len() {
+                let t = it.mesh.tris[f]
+                if t.mat != i { continue }
+                n = n + 1
+                let ids = [t.a, t.b, t.c]
+                for c in 0..3 { if !list.is_empty() { list.push(" ") }; std.text.push_u64(mut list, ids[c]); list.push(" "); std.text.push_u64(mut list, 3 * f + c); list.push(" "); std.text.push_u64(mut list, 3 * f + c) }
+            }
+            x.push("<triangles material=\"m${i}\" count=\"${n}\"><input semantic=\"VERTEX\" source=\"#g${k}-v\" offset=\"0\"/><input semantic=\"NORMAL\" source=\"#g${k}-n\" offset=\"1\"/><input semantic=\"TEXCOORD\" source=\"#g${k}-t\" offset=\"2\" set=\"0\"/><p>${list}</p></triangles>")
+        }
+        x.push("</mesh></geometry>\n")
+    }
+    x.push("</library_geometries>\n<library_visual_scenes><visual_scene id=\"scene\" name=\"scene\">")
+    dae_group(s, group_tree(s), 0, mut x)
+    x.push("</visual_scene></library_visual_scenes>\n<scene><instance_visual_scene url=\"#scene\"/></scene>\n</COLLADA>\n")
+    x
+}
+
+fn part_materials(m: Mesh) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for t in m.tris { if !out.contains(t.mat) { out.push(t.mat) } }
+    out
+}
+
+fn dae_group(s: Scene, all: Vec<Group3>, at: u64, mut x: str) {
+    for k in 0..s.items.len() {
+        if group_of(all, s.items[k].group) != at { continue }
+        x.push("<node id=\"n${k}\" name=\"${xml_text(s.items[k].name)}\"><instance_geometry url=\"#g${k}\"><bind_material><technique_common>")
+        for i in part_materials(s.items[k].mesh) { x.push("<instance_material symbol=\"m${i}\" target=\"#mat${i}\"><bind_vertex_input semantic=\"UV\" input_semantic=\"TEXCOORD\" input_set=\"0\"/></instance_material>") }
+        x.push("</technique_common></bind_material></instance_geometry></node>")
+    }
+    for i in 1..all.len() {
+        if all[i].parent != at { continue }
+        x.push("<node id=\"grp${i}\" name=\"${xml_text(last_name(all[i].path))}\">")
+        dae_group(s, all, i, mut x)
+        x.push("</node>")
+    }
+}
+
+// Pictures a DAE file refers to.
+pub fn dae_files(s: Scene, stem: str) -> Vec<ZipFile> {
+    let out: Vec<ZipFile> = []
+    let done: Set<u64> = Set.new()
+    for i in used_materials(s) { let id = s.materials[i].texture; if id != NO_IMAGE && done.insert(id) { out.push(ZipFile { name: texture_file(s, stem, id), data: s.images[id].file.clone() }) } }
+    out
+}
+
+// ---- Binary FBX 7.4 ----
+
+struct Props { b: Vec<u8>, n: u32 }
+
+fn props() -> Props { Props { b: [], n: 0u32 } }
+
+fn Props.tag(mut p: Props, c: str) { p.b.push_bytes(c); p.n = p.n + 1u32 }
+
+fn push_i64(mut b: Vec<u8>, x: i64) { let u = if x < 0 { (0u64).wrapping_sub((-x).to_u64()) } else { x.to_u64() }; b.push_u32_le((u & 4294967295).to_u32()); b.push_u32_le((u >> 32).to_u32()) }
+
+fn push_f64(mut b: Vec<u8>, x: f64) { let u = x.to_bits(); b.push_u32_le((u & 4294967295).to_u32()); b.push_u32_le((u >> 32).to_u32()) }
+
+fn Props.id(p: Props, x: u64) -> Props { let q = p.clone(); q.tag("L"); push_i64(mut q.b, x.to_i64()); q }
+fn Props.int(p: Props, x: i64) -> Props { let q = p.clone(); q.tag("I"); q.b.push_u32_le(if x < 0 { (4294967296i64 + x).to_u32() } else { x.to_u32() }); q }
+fn Props.real(p: Props, x: f64) -> Props { let q = p.clone(); q.tag("D"); push_f64(mut q.b, x); q }
+fn Props.raw(p: Props, x: Vec<u8>) -> Props { let q = p.clone(); q.tag("R"); q.b.push_u32_le(x.len().to_u32()); q.b.push_bytes(x); q }
+fn Props.text(p: Props, x: str) -> Props { let q = p.clone(); q.tag("S"); q.b.push_u32_le(x.len().to_u32()); q.b.push_bytes(x); q }
+
+// Name and class of an object, in the order of binary files.
+fn Props.named(p: Props, name: str, class: str) -> Props {
+    let q = p.clone()
+    q.tag("S")
+    q.b.push_u32_le((name.len() + 2 + class.len()).to_u32())
+    q.b.push_bytes(name)
+    q.b.push(0u8)
+    q.b.push(1u8)
+    q.b.push_bytes(class)
+    q
+}
+
+fn Props.reals(p: Props, x: Vec<f64>) -> Props {
+    let q = p.clone()
+    q.tag("d")
+    q.b.push_u32_le(x.len().to_u32())
+    q.b.push_u32_le(0u32)
+    q.b.push_u32_le((8 * x.len()).to_u32())
+    for v in x { push_f64(mut q.b, v) }
+    q
+}
+
+fn Props.ints(p: Props, x: Vec<i64>) -> Props {
+    let q = p.clone()
+    q.tag("i")
+    q.b.push_u32_le(x.len().to_u32())
+    q.b.push_u32_le(0u32)
+    q.b.push_u32_le((4 * x.len()).to_u32())
+    for v in x { q.b.push_u32_le(if v < 0 { (4294967296i64 + v).to_u32() } else { v.to_u32() }) }
+    q
+}
+
+struct Fbx { out: Vec<u8> }
+
+// Start a record that has children; `close` ends it.
+fn Fbx.open(mut f: Fbx, name: str, p: Props) -> u64 {
+    let at = f.out.len()
+    f.out.push_u32_le(0u32)
+    f.out.push_u32_le(p.n)
+    f.out.push_u32_le(p.b.len().to_u32())
+    f.out.push(name.len().to_u8())
+    f.out.push_bytes(name)
+    f.out.push_bytes(p.b)
+    at
+}
+
+fn Fbx.close(mut f: Fbx, at: u64) {
+    for _i in 0..13 { f.out.push(0u8) }
+    f.out.put_u32_le(at, f.out.len().to_u32())
+}
+
+fn Fbx.leaf(mut f: Fbx, name: str, p: Props) { let at = f.open(name, p); f.out.put_u32_le(at, f.out.len().to_u32()) }
+
+fn Fbx.setting(mut f: Fbx, name: str, kind: str, label: str, x: f64) {
+    let p = props().text(name).text(kind).text(label).text(if kind == "Number" { "A" } else { "" })
+    f.leaf("P", if kind == "int" || kind == "enum" { p.int(x.to_i64()) } else { p.real(x) })
+}
+
+fn Fbx.color(mut f: Fbx, name: str, c: Vec3) { f.leaf("P", props().text(name).text("Color").text("").text("A").real(c.x).real(c.y).real(c.z)) }
+
+fn Fbx.layer(mut f: Fbx, name: str, map: str, how: str, data: str, p: Props) {
+    let at = f.open(name, props().int(0))
+    f.leaf("Version", props().int(101))
+    f.leaf("Name", props().text(""))
+    f.leaf("MappingInformationType", props().text(map))
+    f.leaf("ReferenceInformationType", props().text(how))
+    f.leaf(data, p)
+    f.close(at)
+}
+
+// Centimeters, Z up. Pictures are embedded.
+pub fn export_fbx(s: Scene) -> Vec<u8> fails { Bad } {
+    let f = Fbx { out: [] }
+    f.out.push_bytes("Kaydara FBX Binary  ")
+    for b in [0u8, 26u8, 0u8] { f.out.push(b) }
+    f.out.push_u32_le(7400u32)
+    let mats = used_materials(s)
+    let all = group_tree(s)
+    // Object ids by kind.
+    let geo: u64 = 1000000
+    let model: u64 = 2000000
+    let nulls: u64 = 3000000
+    let mat: u64 = 4000000
+    let tex: u64 = 5000000
+    let clip: u64 = 6000000
+    let maps: Vec<(u64, str, u64)> = []
+    let pics: Vec<u64> = []
+    for i in mats {
+        let m = s.materials[i]
+        for q in [("DiffuseColor", m.texture), ("NormalMap", m.normal_map)] { if q.1 != NO_IMAGE { maps.push((i, q.0.clone(), q.1)); if !pics.contains(q.1) { pics.push(q.1) } } }
+    }
+    let at = f.open("FBXHeaderExtension", props())
+    f.leaf("FBXHeaderVersion", props().int(1003))
+    f.leaf("FBXVersion", props().int(7400))
+    f.leaf("Creator", props().text("sculta-blood"))
+    f.close(at)
+    f.leaf("FileId", props().raw([40u8, 179u8, 42u8, 235u8, 182u8, 36u8, 204u8, 194u8, 191u8, 200u8, 176u8, 42u8, 169u8, 43u8, 252u8, 241u8]))
+    f.leaf("CreationTime", props().text("1970-01-01 10:00:00:000"))
+    f.leaf("Creator", props().text("sculta-blood"))
+    at = f.open("GlobalSettings", props())
+    f.leaf("Version", props().int(1000))
+    let set = f.open("Properties70", props())
+    for q in [("UpAxis", 2.0f64), ("UpAxisSign", 1.0), ("FrontAxis", 1.0), ("FrontAxisSign", -1.0), ("CoordAxis", 0.0), ("CoordAxisSign", 1.0), ("OriginalUpAxis", 2.0), ("OriginalUpAxisSign", 1.0)] { f.setting(q.0, "int", "Integer", q.1) }
+    f.setting("UnitScaleFactor", "double", "Number", 1.0)
+    f.setting("OriginalUnitScaleFactor", "double", "Number", 1.0)
+    f.close(set)
+    f.close(at)
+    at = f.open("Documents", props())
+    f.leaf("Count", props().int(1))
+    let doc = f.open("Document", props().id(999999).text("Scene").text("Scene"))
+    f.leaf("RootNode", props().id(0))
+    f.close(doc)
+    f.close(at)
+    f.leaf("References", props())
+    at = f.open("Definitions", props())
+    f.leaf("Version", props().int(100))
+    let counts = [("GlobalSettings", 1u64), ("Geometry", s.items.len()), ("Model", s.items.len() + all.len() - 1), ("Material", mats.len()), ("Texture", maps.len()), ("Video", pics.len())]
+    let total: u64 = 0
+    for q in counts { total = total + q.1 }
+    f.leaf("Count", props().int(total.to_i64()))
+    for q in counts { if q.1 > 0 { let t = f.open("ObjectType", props().text(q.0)); f.leaf("Count", props().int(q.1.to_i64())); f.close(t) } }
+    f.close(at)
+    at = f.open("Objects", props())
+    for k in 0..s.items.len() {
+        let it = s.items[k]
+        let m = it.mesh.scale(s.unit * 100.0)
+        let own = part_materials(m)
+        let pos: Vec<f64> = []
+        for p in m.positions { pos.push(p.x); pos.push(p.y); pos.push(p.z) }
+        let ids: Vec<i64> = []
+        let uvs: Vec<f64> = []
+        let slots: Vec<i64> = []
+        for t in m.tris {
+            // The last corner of a polygon is stored as its complement.
+            ids.push(t.a.to_i64())
+            ids.push(t.b.to_i64())
+            ids.push(-t.c.to_i64() - 1)
+            for q in [t.uv.a, t.uv.b, t.uv.c] { uvs.push(q.x); uvs.push(q.y) }
+            let slot: u64 = 0
+            while own[slot] != t.mat { slot = slot + 1 }
+            slots.push(slot.to_i64())
+        }
+        let nor: Vec<f64> = []
+        for p in corner_normals(m, it.smooth) { nor.push(p.x); nor.push(p.y); nor.push(p.z) }
+        let g = f.open("Geometry", props().id(geo + k).named(it.name, "Geometry").text("Mesh"))
+        f.leaf("GeometryVersion", props().int(124))
+        f.leaf("Vertices", props().reals(pos))
+        f.leaf("PolygonVertexIndex", props().ints(ids))
+        f.layer("LayerElementNormal", "ByPolygonVertex", "Direct", "Normals", props().reals(nor))
+        f.layer("LayerElementUV", "ByPolygonVertex", "Direct", "UV", props().reals(uvs))
+        f.layer("LayerElementMaterial", "ByPolygon", "IndexToDirect", "Materials", props().ints(slots))
+        let l = f.open("Layer", props().int(0))
+        f.leaf("Version", props().int(100))
+        for kind in ["LayerElementNormal", "LayerElementUV", "LayerElementMaterial"] { let e = f.open("LayerElement", props()); f.leaf("Type", props().text(kind)); f.leaf("TypedIndex", props().int(0)); f.close(e) }
+        f.close(l)
+        f.close(g)
+        let n = f.open("Model", props().id(model + k).named(it.name, "Model").text("Mesh"))
+        f.leaf("Version", props().int(232))
+        f.leaf("Shading", props().text("T"))
+        f.leaf("Culling", props().text("CullingOff"))
+        f.close(n)
+    }
+    for i in 1..all.len() { let n = f.open("Model", props().id(nulls + i).named(last_name(all[i].path), "Model").text("Null")); f.leaf("Version", props().int(232)); f.close(n) }
+    for i in mats {
+        let m = s.materials[i]
+        let n = f.open("Material", props().id(mat + i).named(m.name, "Material").text(""))
+        f.leaf("Version", props().int(102))
+        f.leaf("ShadingModel", props().text("phong"))
+        f.leaf("MultiLayer", props().int(0))
+        let p = f.open("Properties70", props())
+        let c = m.color.linear()
+        f.color("DiffuseColor", c)
+        f.color("SpecularColor", v3(1.0, 1.0, 1.0).lerp(c, m.metallic))
+        f.color("EmissiveColor", m.emissive.linear())
+        let see = m.alpha * (1.0 - 0.8 * m.transmission)
+        let shine = 10.0 * (1.0 - m.roughness)
+        for q in [("EmissiveFactor", m.emissive_strength), ("SpecularFactor", 0.25), ("TransparencyFactor", 1.0 - see), ("Opacity", see), ("ReflectionFactor", m.metallic), ("Shininess", shine * shine), ("ShininessExponent", shine * shine)] { f.setting(q.0, "Number", "", q.1) }
+        f.close(p)
+        f.close(n)
+    }
+    for k in 0..maps.len() {
+        let (_i, kind, id) = maps[k]
+        let n = f.open("Texture", props().id(tex + k).named(kind, "Texture").text(""))
+        f.leaf("Type", props().text("TextureVideoClip"))
+        f.leaf("Version", props().int(202))
+        f.leaf("TextureName", props().named(kind, "Texture"))
+        f.leaf("RelativeFilename", props().text(texture_file(s, "scene", id)))
+        f.leaf("FileName", props().text(texture_file(s, "scene", id)))
+        f.close(n)
+    }
+    for id in pics {
+        let n = f.open("Video", props().id(clip + id).named("pic${id}", "Video").text("Clip"))
+        f.leaf("Type", props().text("Clip"))
+        f.leaf("UseMipMap", props().int(0))
+        f.leaf("RelativeFilename", props().text(texture_file(s, "scene", id)))
+        f.leaf("Filename", props().text(texture_file(s, "scene", id)))
+        f.leaf("Content", props().raw(s.images[id].file))
+        f.close(n)
+    }
+    f.close(at)
+    at = f.open("Connections", props())
+    for k in 0..s.items.len() {
+        let g = group_of(all, s.items[k].group)
+        f.leaf("C", props().text("OO").id(model + k).id(if g == 0 { 0 } else { nulls + g }))
+        f.leaf("C", props().text("OO").id(geo + k).id(model + k))
+        for i in part_materials(s.items[k].mesh) { f.leaf("C", props().text("OO").id(mat + i).id(model + k)) }
+    }
+    for i in 1..all.len() { f.leaf("C", props().text("OO").id(nulls + i).id(if all[i].parent == 0 { 0 } else { nulls + all[i].parent })) }
+    for k in 0..maps.len() {
+        let (i, kind, id) = maps[k]
+        f.leaf("C", props().text("OP").id(tex + k).id(mat + i).text(kind))
+        f.leaf("C", props().text("OO").id(clip + id).id(tex + k))
+    }
+    f.close(at)
+    // End of the record list, then the fixed footer.
+    for _i in 0..13 { f.out.push(0u8) }
+    for b in [250u8, 188u8, 171u8, 9u8, 208u8, 200u8, 212u8, 102u8, 177u8, 118u8, 251u8, 131u8, 28u8, 247u8, 38u8, 126u8, 0u8, 0u8, 0u8, 0u8] { f.out.push(b) }
+    let pad = 16 - f.out.len() % 16
+    for _i in 0..pad { f.out.push(0u8) }
+    f.out.push_u32_le(7400u32)
+    for _i in 0..120 { f.out.push(0u8) }
+    for b in [248u8, 90u8, 140u8, 106u8, 222u8, 245u8, 217u8, 126u8, 236u8, 233u8, 12u8, 227u8, 117u8, 143u8, 41u8, 11u8] { f.out.push(b) }
+    if f.out.len() > 4000000000 { fail Bad { msg: "the scene is too large for an FBX file" } }
+    f.out.clone()
+}
+
+test "parts, groups and names survive a trip through files" {
+    let s = run_ok("units(\"mm\")\na = box(2) | mat(\"red\", color=(1, 0, 0)) | group(\"arm/hand\")\nb = cyl(1, 3, at=(5, 0, 0)) | group(\"arm\")\nc = box(1, at=(0, 9, 0))")?.scene()
+    for f in ["glb", "step"] {
+        let t = Session.new()
+        t.files.insert("x.${f}", export_scene(s, f)?)
+        t.run("units(\"mm\")\nload_scene(\"x.${f}\")")?
+        let r = t.scene()
+        assert r.items.len() == 3
+        for it in s.items {
+            let hit = false
+            for q in r.items { if q.name == it.name { hit = is_closed_oriented(q.mesh) && (q.mesh.volume() / it.mesh.volume() - 1.0).abs() < 0.02 && (f == "step" || q.group == it.group) } }
+            assert hit
+        }
+    }
+    assert part_name("L-Bracket (2)") == "L_Bracket_2" && part_name("8 nuts") == "p_8_nuts" && part_name("--") == "part"
+}
+
+// Records of a binary FBX node list; false when an offset does not add up.
+fn fbx_sound(b: Vec<u8>, from: u64, end: u64) -> bool {
+    let at = from
+    while at < end {
+        let next = u32_at(b, at).to_u64()
+        if next == 0 { return at + 13 == end || from == 27 }
+        let body = at + 13 + b[at + 12].to_u64() + u32_at(b, at + 8).to_u64()
+        if body > next || next > b.len() { return false }
+        if body < next && !fbx_sound(b, body, next) { return false }
+        at = next
+    }
+    at == end
+}
+
+test "fbx and collada describe every part" {
+    let s = run_ok("a = box(2) | mat(\"r\", color=(1, 0, 0), faces=top) | group(\"g\")\nb = sphere(1, at=(5, 0, 0))")?.scene()
+    let f = export_fbx(s)?
+    assert fbx_sound(f, 27, f.len())
+    let d = export_dae(s, "")
+    assert d.split("<geometry ").len() == 3 && d.split("<triangles ").len() == 4 && d.contains("name=\"g\"")
+}

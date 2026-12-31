@@ -1,6 +1,6 @@
 namespace sculta_core
 
-pub const EXPORT_FORMATS: str = "glb, usdz, obj, stl, 3mf, step, ply, off, svg"
+pub const EXPORT_FORMATS: str = "glb, usdz, fbx, dae, obj, stl, 3mf, step, ply, off, svg"
 
 // Fixed notation with nine decimals: accepted by every text format, STEP too.
 pub fn fmt_f64(x: f64) -> str {
@@ -52,6 +52,8 @@ pub fn export_scene(s: Scene, format: str) -> Vec<u8> fails { Bad } {
     for it in s.items { if !valid_coordinates(it.mesh) { fail Bad { msg: "part '${it.name}' has invalid coordinates" } } }
     if format == "glb" { return export_glb(s) }
     if format == "usdz" { return export_usdz(s) }
+    if format == "fbx" { return export_fbx(s)? }
+    if format == "dae" { return std.bytes.of_str(export_dae(s, "")) }
     if format == "obj" { return std.bytes.of_str(export_obj(s, "")) }
     if format == "stl" { return export_stl(s)? }
     if format == "3mf" { return export_3mf(s)? }
