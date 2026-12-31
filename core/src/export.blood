@@ -1,6 +1,6 @@
 namespace sculta_core
 
-pub const EXPORT_FORMATS: str = "glb, usdz, obj, stl, 3mf, step, ply, off, svg"
+pub const EXPORT_FORMATS: str = "glb, usdz, fbx, dae, obj, stl, 3mf, step, ply, off, svg"
 
 // Fixed notation with nine decimals: accepted by every text format, STEP too.
 pub fn fmt_f64(x: f64) -> str {
@@ -52,6 +52,11 @@ pub fn export_scene(s: Scene, format: str) -> Vec<u8> fails { Bad } {
     for it in s.items { if !valid_coordinates(it.mesh) { fail Bad { msg: "part '${it.name}' has invalid coordinates" } } }
     if format == "glb" { return export_glb(s) }
     if format == "usdz" { return export_usdz(s) }
+    if format == "fbx" { return export_fbx(s)? }
+    if format == "dae" {
+        for i in used_materials(s) { if s.materials[i].texture != NO_IMAGE { fail Bad { msg: "a DAE file keeps its pictures in separate files, which cannot be written here; use glb or fbx" } } }
+        return std.bytes.of_str(export_dae(s, ""))
+    }
     if format == "obj" { return std.bytes.of_str(export_obj(s, "")) }
     if format == "stl" { return export_stl(s)? }
     if format == "3mf" { return export_3mf(s)? }
@@ -444,4 +449,23 @@ test "textured glb round trip" {
     assert r.images[0].rgba == s.images[0].rgba && is_closed_oriented(r.mesh)
     for t in r.mesh.tris { assert t.has_uvs() }
     assert export_obj(s.scene(), "x.mtl").contains("vt ") && export_mtl(s.scene(), "x").contains("map_Kd x_tex0.png")
+}
+
+// The files of an export: the model at `path`, then the materials and pictures
+// that some formats keep beside it.
+pub fn model_files(s: Scene, path: str) -> Vec<ZipFile> fails { Bad } {
+    let format = extension(path)
+    if format != "obj" && format != "dae" { return [ZipFile { name: path.clone(), data: export_scene(s, format)? }] }
+    let parts = path.split("/")
+    let file = parts[parts.len() - 1].clone()
+    let folder = path[0..path.len() - file.len()].clone()
+    let stem = file[0..file.len() - 4].clone()
+    // Checks the scene, too.
+    let out: Vec<ZipFile> = [ZipFile { name: path.clone(), data: export_scene(s, "obj")? }]
+    if format == "obj" {
+        out[0].data = std.bytes.of_str(export_obj(s, "${stem}.mtl"))
+        out.push(ZipFile { name: "${folder}${stem}.mtl", data: std.bytes.of_str(export_mtl(s, stem)) })
+    } else { out[0].data = std.bytes.of_str(export_dae(s, stem)) }
+    for f in (if format == "obj" { mtl_files(s, stem) } else { dae_files(s, stem) }) { out.push(ZipFile { name: "${folder}${f.name}", data: f.data.clone() }) }
+    out
 }

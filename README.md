@@ -50,13 +50,14 @@ Un contour fermé devient un profil, un contour intérieur un trou. L'échelle v
 
 ## Fonctions
 
-- **Modélisation** : 20 primitives, profils 2D (congés, offset, booléens), lofts, balayages, lathe, filetages, engrenages, texte, enveloppe convexe, Bézier/NURBS.
+- **Modélisation** : 24 primitives (dont engrenages droits et coniques, vis sans fin, tôles, terrains), profils 2D (congés, offset, booléens), lofts, balayages, lathe, filetages, engrenages, texte, enveloppe convexe, Bézier/NURBS.
 - **Opérations** : booléens francs ou lissés, `bevel` (chanfrein et congé), `shell`, `extrude`, `inset`, `deform`, `subsurf`, `mirror`, `array`, `radial`, `bisect`, `repair`, `remesh`, `decimate`.
 - **Script** : variables, macros `def`, listes en compréhension, unités, `assert`, contrôles de jeu et de collision. Un script en échec laisse la session intacte et indique la ligne et la cause.
 - **Textures** : images PNG et JPEG avec relief (`normal_map`) et rugosité (`rough_map`), placées par `uv_map` ou dépliées par `unwrap`. Elles suivent la pièce à travers les booléens et les déplacements.
 - **Rendu CPU** : lancer de rayons multithread. Aperçu sans bruit, ou path tracing avec `--samples` : verre, métaux, émission, éclairage `.hdr` avec `--env`, fond transparent, vues normées et planche 4 vues.
 - **Rendu GPU** : wgpu avec MSAA et ombres, même caméra et mêmes matériaux que le CPU ; fenêtre interactive (`view`) ou image (`gpu`).
-- **Export** : GLB et USDZ (matériaux, textures, groupes, normales ; USDZ pour Quick Look sur iPhone et Mac), OBJ + MTL + textures, STL, 3MF (couleurs), STEP (surfaces exactes), PLY, OFF, plan coté SVG.
+- **Export** : FBX (Blender, Unity, Unreal ; textures incluses), DAE, GLB et USDZ (matériaux, textures, groupes, normales ; USDZ pour Quick Look sur iPhone et Mac), OBJ + MTL + textures, STL, 3MF (couleurs), STEP (surfaces exactes), PLY, OFF, plan coté SVG.
+- **Pièces d'un assemblage** : `load_scene("robot.step")` crée une pièce nommée par solide, avec ses groupes (STEP et GLB). `load` réunit tout en une pièce. En ligne de commande, `--scene` fait de même sur un fichier.
 - **Import** avec `load("…")` : GLB, OBJ, STL, 3MF, STEP, PLY, OFF, et les contours SVG ou DXF comme profils 2D.
 - **Contrôle** : `lint` signale parois fines, chevauchements et pièces flottantes.
 
@@ -124,8 +125,8 @@ L'export suit la surface exacte de chaque face à travers les booléens, `bevel`
 - Dessins SVG et DXF : contours fermés seulement, sans `<text>`, `<use>` ni hachures. Des contours qui se croisent sont refusés.
 - `decimate` rend des facettes planes : l'export STEP de la pièce n'a plus de surfaces exactes.
 - L'USDZ s'exporte mais ne s'importe pas ; le verre y devient une transparence.
-- Import STEP : les solides deviennent des maillages réunis en une seule pièce, souvent réécrits en facettes à l'export STEP. Quelques types rares (surfaces décalées, courbes composites) et des faces très tourmentées sont refusés, avec le numéro de la face.
-- Absents par rapport à Sculta : couleurs par sommet, texture d'émission, `sheet`, `heightfield`, engrenages coniques et à vis, `pivot`, dialecte compact, export DAE/FBX.
+- Import STEP : les solides deviennent des maillages, souvent réécrits en facettes à l'export STEP. Quelques types rares (surfaces décalées, courbes composites) et des faces très tourmentées sont refusés, avec le numéro de la face.
+- Absents par rapport à Sculta : couleurs par sommet, texture d'émission, `pivot`, dialecte compact, import DAE/FBX.
 
 ## Licence
 

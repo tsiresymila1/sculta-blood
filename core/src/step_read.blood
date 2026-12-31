@@ -1076,7 +1076,7 @@ fn inverse_frame(a: Affine) -> Affine {
 }
 
 // A solid, its place in meters, and the units it is written in.
-struct Placed { id: u64, at: Affine, units: (f64, f64) }
+struct Placed { id: u64, at: Affine, units: (f64, f64), name: str, group: str, alone: bool = true }
 
 struct Assembly {
     // Equivalent representations share a root.
@@ -1089,6 +1089,26 @@ struct Assembly {
     links: Vec<(u64, u64, Affine)>
     placed: Vec<Placed>
     visits: u64
+    // Product names by representation.
+    names: Map<u64, str>
+}
+
+// Representation -> name of the product it defines.
+fn StepFile.product_names(f: StepFile) -> Map<u64, str> fails { Bad } {
+    let out: Map<u64, str> = Map.new()
+    for id in f.order {
+        if !f.has(id, "SHAPE_DEFINITION_REPRESENTATION") { continue }
+        let a = f.args(id, "SHAPE_DEFINITION_REPRESENTATION")?
+        // Shape, definition, formation, product.
+        let at = arg_id(a, 0)?
+        for step in [("PRODUCT_DEFINITION_SHAPE", 2u64), ("PRODUCT_DEFINITION", 2), ("PRODUCT_DEFINITION_FORMATION", 2)] {
+            if f.kind(at).starts_with(step.0) { if arg(f.args(at, f.kind(at))?, step.1)? is .Ref { id: q } { at = q } }
+        }
+        if !f.has(at, "PRODUCT") { continue }
+        let p = f.args(at, "PRODUCT")?
+        for i in [1u64, 0] { if arg(p, i)? is .Text { s } { if !s.is_empty() && !out.contains(arg_id(a, 1)?) { out.insert(arg_id(a, 1)?, s.clone()) } } }
+    }
+    out
 }
 
 fn Assembly.node(mut a: Assembly, f: StepFile, rep: u64) -> u64 fails { Bad } {
@@ -1100,15 +1120,19 @@ fn Assembly.node(mut a: Assembly, f: StepFile, rep: u64) -> u64 fails { Bad } {
     a.reps.len() - 1
 }
 
-fn Assembly.walk(mut a: Assembly, f: StepFile, root: u64, at: Affine, depth: u64) fails { Bad } {
+fn Assembly.walk(mut a: Assembly, f: StepFile, root: u64, at: Affine, path: str, depth: u64) fails { Bad } {
     a.visits = a.visits + 1
     if depth > 32 || a.visits > 50000 || a.placed.len() > 20000 { fail Bad { msg: "the STEP assembly is nested too deeply or has too many parts" } }
+    let name = ""
+    for i in 0..a.reps.len() { if name.is_empty() && find_set(mut a.parent, i) == root { name = a.names.lookup(a.reps[i]).unwrap_or("") } }
+    let bodies: u64 = 0
+    for i in 0..a.reps.len() { if find_set(mut a.parent, i) == root { for v in arg_list(step_first(f, a.reps[i])?, 1)? { if v is .Ref { id } { if is_body(f, id) { bodies = bodies + 1 } } } } }
     for i in 0..a.reps.len() {
         if find_set(mut a.parent, i) != root { continue }
         let items = arg_list(step_first(f, a.reps[i])?, 1)?
-        for v in items { if v is .Ref { id } { if is_body(f, id) { a.placed.push(Placed { id, at, units: a.units[i] }) } } }
+        for v in items { if v is .Ref { id } { if is_body(f, id) { a.placed.push(Placed { id, at, units: a.units[i], name: name.clone(), group: path.clone(), alone: bodies == 1 }) } } }
     }
-    for l in a.links.clone() { if find_set(mut a.parent, l.0) == root { a.walk(f, find_set(mut a.parent, l.1), then(at, l.2), depth + 1)? } }
+    for l in a.links.clone() { if find_set(mut a.parent, l.0) == root { a.walk(f, find_set(mut a.parent, l.1), then(at, l.2), joined_path(path, name.replace("/", "_")), depth + 1)? } }
 }
 
 fn step_first(f: StepFile, id: u64) -> Vec<StepVal> fails { Bad } {
@@ -1125,7 +1149,7 @@ fn StepFile.bodies(f: StepFile) -> Vec<Placed> fails { Bad } {
     let same = Affine { cx: unit_axis(0), cy: unit_axis(1), cz: unit_axis(2), t: Vec3.zero() }
     let usual: Option<(f64, f64)> = .None
     for id in f.order { if usual.is_none() { usual = f.units(id)? } }
-    let a = Assembly { parent: [], index: Map.new(), reps: [], units: [], usual: usual.unwrap_or((0.001, 1.0)), links: [], placed: [], visits: 0 }
+    let a = Assembly { parent: [], index: Map.new(), reps: [], units: [], usual: usual.unwrap_or((0.001, 1.0)), links: [], placed: [], visits: 0, names: f.product_names()? }
     for id in f.order {
         let kind = f.kind(id)
         if kind.ends_with("SHAPE_REPRESENTATION") && kind != "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" {
@@ -1158,15 +1182,15 @@ fn StepFile.bodies(f: StepFile) -> Vec<Placed> fails { Bad } {
     for l in a.links { let _ = child.insert(find_set(mut a.parent, l.1)) }
     let heads: Set<u64> = Set.new()
     for l in a.links { let _ = heads.insert(find_set(mut a.parent, l.0)) }
-    for i in 0..a.reps.len() { if heads.contains(i) && !child.contains(i) { a.walk(f, i, same, 0)? } }
+    for i in 0..a.reps.len() { if heads.contains(i) && !child.contains(i) { a.walk(f, i, same, "", 0)? } }
     // Other lists of solids may only annotate parts of the assembly.
     let seen: Set<u64> = Set.new()
     for p in a.placed { let _ = seen.insert(p.id) }
     for i in 0..a.reps.len() {
-        for v in arg_list(step_first(f, a.reps[i])?, 1)? { if v is .Ref { id } { if is_body(f, id) && seen.insert(id) { a.placed.push(Placed { id, at: same, units: a.units[i] }) } } }
+        for v in arg_list(step_first(f, a.reps[i])?, 1)? { if v is .Ref { id } { if is_body(f, id) && seen.insert(id) { a.placed.push(Placed { id, at: same, units: a.units[i], name: a.names.lookup(a.reps[i]).unwrap_or(""), group: "", alone: false }) } } }
     }
     // Solids outside any representation.
-    for id in f.order { if is_body(f, id) && !seen.contains(id) { a.placed.push(Placed { id, at: same, units: a.usual }) } }
+    for id in f.order { if is_body(f, id) && !seen.contains(id) { a.placed.push(Placed { id, at: same, units: a.usual, name: "", group: "" }) } }
     a.placed.clone()
 }
 
@@ -1249,6 +1273,7 @@ pub fn import_step(bytes: Vec<u8>, unit: f64, segs: u64) -> Imported fails { Bad
     let mats: Vec<Material> = [default_material()]
     let done: Map<u64, Mesh> = Map.new()
     let out = Mesh.empty()
+    let parts: Vec<Piece> = []
     let b = Brep { f: f.clone(), segs, angle: 1.0, m: Mesh.empty(), vert: Map.new(), edges: Map.new(), pairs, taken: Set.new(), wrong: Set.new(), mat: 0 }
     for p in bodies {
         if !done.contains(p.id) {
@@ -1273,10 +1298,16 @@ pub fn import_step(bytes: Vec<u8>, unit: f64, segs: u64) -> Imported fails { Bad
             if m.volume() < 0.0 { m.flip() }
             done.insert(p.id, m.scale(p.units.0))
         }
-        if done.lookup(p.id) is .Some(m) { out.append(m.transform(p.at)) }
+        if done.lookup(p.id) is .Some(m) {
+            let q = m.transform(p.at).scale(1.0 / unit)
+            out.append(q)
+            // A product of one solid names it; several solids may have names.
+            let own = if (try step_first(f, p.id)) is .Ok(a) { if !a.is_empty() && a[0] is .Text { s } { s.clone() } else { "" } } else { "" }
+            parts.push(Piece { name: if !own.is_empty() && !p.alone { own } else if !p.name.is_empty() { p.name.clone() } else if !own.is_empty() { own } else { "part" }, group: p.group.clone(), mesh: q })
+        }
         if out.tris.len() > 2000000 { fail Bad { msg: "the STEP file needs more than 2000000 triangles; use a lower segs=" } }
     }
-    Imported { mesh: out.scale(1.0 / unit), materials: mats }
+    Imported { mesh: out, materials: mats, parts }
 }
 
 test "step solids read back" {

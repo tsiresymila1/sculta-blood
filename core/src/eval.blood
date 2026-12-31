@@ -117,7 +117,9 @@ pub fn script_files(src: str) -> Vec<str> fails { Bad } {
     for i in 2..lx.toks.len() {
         if lx.toks[i] is .Text { s } {
             if lx.toks[i - 1] is .Sym { s: p } {
-                if p == "(" && lx.toks[i - 2] is .Name { s: f } { if f == "load" || f == "import" { out.push(s.clone()) } }
+                if p == "(" && lx.toks[i - 2] is .Name { s: f } { if f == "load" || f == "import" || f == "load_scene" || f == "heightfield" { out.push(s.clone()) } }
+                // load_scene(path="..."), when this is its first argument.
+                if p == "=" && i >= 4 && lx.toks[i - 2] is .Name { s: key } { if " path file source ".contains(" ${key} ") && lx.toks[i - 3] is .Sym { s: open } { if open == "(" && lx.toks[i - 4] is .Name { s: f } { if f == "load" || f == "import" || f == "load_scene" || f == "heightfield" { out.push(s.clone()) } } } }
                 if p == "=" && lx.toks[i - 2] is .Name { s: f } { if TEXTURE_WORDS.contains(" ${f} ") && !s.is_empty() { out.push(s.clone()) } }
             }
         }
@@ -588,7 +590,7 @@ fn Session.call(mut s: Session, name: str, move a: Args, subject: Option<Value>)
     fail unknown_function(name)
 }
 
-const FUNCTIONS: str = "box cyl cone sphere ellipsoid capsule icosphere torus revolve arc_tube tube extrude2d pipe gear loft facets thread sweep text3d hull rect2d circle2d ellipse2d slot2d regpoly2d fillet2d chamfer2d offset2d union2d cut2d intersect2d text2d bezier nurbs add cut intersect union smooth_add smooth_cut smooth_intersect bevel shell solidify extrude inset subsurf move rot scale align align_z0 on mirror array radial mat color smooth flat deform bisect repair remesh decimate group inst uv_map box_uv unwrap load camera sun units assert volume surface_area size_x size_y size_z section section_loops section_area clearance grounded connected swing_clear slide_clear checkpoint rollback undo del sin cos tan asin acos atan atan2 sqrt abs floor ceil round min max clamp pow rand len sum range deg rad exp log"
+const FUNCTIONS: str = "box cyl cone sphere ellipsoid capsule icosphere torus revolve arc_tube tube extrude2d pipe gear loft facets thread sweep text3d hull sheet heightfield bevel_gear worm rect2d circle2d ellipse2d slot2d regpoly2d fillet2d chamfer2d offset2d union2d cut2d intersect2d text2d bezier nurbs add cut intersect union smooth_add smooth_cut smooth_intersect bevel shell solidify extrude inset subsurf move rot scale align align_z0 on mirror array radial mat color smooth flat deform bisect repair remesh decimate group inst uv_map box_uv unwrap load load_scene camera sun units assert volume surface_area size_x size_y size_z section section_loops section_area clearance grounded connected swing_clear slide_clear checkpoint rollback undo del sin cos tan asin acos atan atan2 sqrt abs floor ceil round min max clamp pow rand len sum range deg rad exp log"
 
 fn unknown_function(name: str) -> Bad {
     let near = ""
@@ -829,7 +831,7 @@ fn Session.solid(s: Session, m: Mesh) -> Value { Value.Solid { p: Part { mesh: m
 fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fails { Bad } {
     let a = input.clone()
     // Shared placement arguments.
-    let known = " box cyl cylinder prism cone frustum sphere ellipsoid capsule icosphere torus revolve arc_tube tube pipe gear loft facets thread sweep text3d text hull load import "
+    let known = " box cyl cylinder prism cone frustum sphere ellipsoid capsule icosphere torus revolve arc_tube tube pipe gear loft facets thread sweep text3d text hull load import sheet heightfield bevel_gear worm "
     if !known.contains(" ${name} ") { return .None }
     let rot = a.pull("rot")
     if rot.is_none() { rot = a.pull("rotate") }
@@ -936,6 +938,50 @@ fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fa
         if b.vals[2].is_some() { fail Bad { msg: "facets(t=) is not supported: build a closed solid, then use shell()" } }
         let why = manifold_error(m)
         if !why.is_empty() { fail Bad { msg: "facets(): the faces do not form a closed solid: ${why}" } }
+    } else if name == "bevel_gear" {
+        let b = bind(name, "teeth|z|n module|m cone|cone_angle face_width|fw|w pressure_angle|pa bore|bore_r", a)?
+        let z = b.count(0, 0, 6, 200)?
+        let md = if b.vals[1].is_some() { b.positive(1)? } else { 1.0 }
+        let cone = b.num_or(2, 45.0)?
+        if cone < 5.0 || cone > 85.0 { fail Bad { msg: "bevel_gear(): 'cone' must be from 5 to 85 degrees" } }
+        let long = md * z.to_f64() / 2.0 / deg_to_rad(cone).sin()
+        let w = if b.vals[3].is_some() { b.positive(3)? } else { 0.25 * long }
+        if w > 0.6 * long { fail Bad { msg: "bevel_gear(): 'face_width' must not exceed ${trim_num((600.0 * long).floor() / 1000.0)}, 0.6 times the cone length" } }
+        let pa = b.num_or(4, 20.0)?
+        if pa < 10.0 || pa > 35.0 { fail Bad { msg: "bevel_gear(): 'pressure_angle' must be from 10 to 35 degrees" } }
+        m = bevel_gear_mesh(z, md, deg_to_rad(cone), w, pa, b.at_least_zero(5, 0.0)?)?
+    } else if name == "worm" {
+        let b = bind(name, "module|m starts length|len|l|h pitch_radius|rp|r segs|segments", a)?
+        let md = if b.vals[0].is_some() { b.positive(0)? } else { 1.0 }
+        let rp = if b.vals[3].is_some() { b.positive(3)? } else { 5.0 * md }
+        if rp < 1.5 * md { fail Bad { msg: "worm(): 'pitch_radius' must be at least 1.5 times the module" } }
+        let l = if b.vals[2].is_some() { b.positive(2)? } else { 20.0 * md }
+        if l > 1000.0 * md { fail Bad { msg: "worm() is limited to a length of 1000 modules" } }
+        m = worm_mesh(md, b.count(1, 1, 1, 8)?, l, rp, b.count(4, 32, 12, 128)?)
+    } else if name == "sheet" {
+        let b = bind(name, "rows|grid|points|pts thickness|t|wall wrap_u|closed", a)?
+        let .List { items } = b.need(0)? else { fail Bad { msg: "sheet(): 'rows' must be a list of rows of points" } }
+        let rows: Vec<Vec<Vec3>> = []
+        for r in items { rows.push(to_points3(r, b.what(0))?) }
+        m = sheet_mesh(rows, if b.vals[1].is_some() { b.positive(1)? } else { 0.02 }, b.flag(2, false)?)?
+    } else if name == "heightfield" {
+        let b = bind(name, "source|path|file|grid|heights cell base|base_z z_scale|scale_z", a)?
+        let v = b.need(0)?
+        let grid = Heights { rows: [], cell: 1.0, missing: 0 }
+        if v is .Text { s: path } {
+            let .Some(bytes) = s.files.lookup(path) else { fail Bad { msg: "heightfield(): cannot read '${path}'" } }
+            grid = read_heights(path, bytes, s.st.unit)?
+        } else {
+            let .List { items } = v else { fail Bad { msg: "heightfield(): 'source' must be a list of rows of heights, or a file" } }
+            for r in items {
+                let .List { items: q } = r else { fail Bad { msg: "heightfield(): each row is a list of heights" } }
+                let row: Vec<f64> = []
+                for h in q { row.push(number(h, "heightfield(): each height")?) }
+                grid.rows.push(row)
+            }
+        }
+        if grid.missing > 0 { s.notes.push("heightfield(): ${grid.missing} missing heights were set to the lowest one") }
+        m = heightfield_mesh(grid, if b.vals[1].is_some() { b.positive(1)? } else { grid.cell }, b.vals[2].is_some(), b.num_or(2, 0.0)?, b.num_or(3, 1.0)?)?
     } else if name == "thread" {
         let b = bind(name, "r0|r_minor|r_min|minor r1|r_major|r_maj|major pitch|p turns|n", a)?
         if b.positive(1)? <= b.positive(0)? { fail Bad { msg: "thread(): 'r1' must be greater than 'r0'" } }
@@ -972,28 +1018,8 @@ fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fa
         let .Some(bytes) = s.files.lookup(path) else { fail Bad { msg: "load(): cannot read '${path}'" } }
         let got = import_file(path, bytes, s.st.unit, b.count(2, 32, 8, 256)?)?
         if b.vals[1].is_some() && !path.ends_with(".glb") && b.flag(1, false)? { got.mesh = got.mesh.rotate(0, 90.0) }
-        m = got.mesh
-        let ids: Vec<u64> = []
-        // Pictures already in the session are shared.
-        let slot: Vec<u64> = []
-        for q in got.images {
-            let at: u64 = 0
-            while at < s.images.len() && s.images[at].file != q.file { at = at + 1 }
-            if at == s.images.len() {
-                if at >= 64 { fail Bad { msg: "a session is limited to 64 textures" } }
-                let im = q.clone()
-                im.name = "${path}#${slot.len()}"
-                s.images.push(im)
-            }
-            slot.push(at)
-        }
-        for q in got.materials {
-            let k = q.clone()
-            if k.texture != NO_IMAGE { k.texture = slot[k.texture] }
-            if k.normal_map != NO_IMAGE { k.normal_map = slot[k.normal_map] }
-            if k.rough_map != NO_IMAGE { k.rough_map = slot[k.rough_map] }
-            ids.push(add_material(mut s.st.materials, k))
-        }
+        m = got.mesh.clone()
+        let ids = s.adopt(path, got)?
         for i in 0..m.tris.len() { m.tris[i].mat = ids[m.tris[i].mat] }
         fill_uvs(mut m, s.st.materials)
     }
@@ -1005,6 +1031,45 @@ fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fa
         for i in 0..where_.len() { where_[i].z = lift }
     }
     .Some(s.solid(copies(m, where_)?))
+}
+
+// Take over the materials and pictures of a file; returns their new indices.
+fn Session.adopt(mut s: Session, path: str, got: Imported) -> Vec<u64> fails { Bad } {
+    let ids: Vec<u64> = []
+    // Pictures already in the session are shared.
+    let slot: Vec<u64> = []
+    for q in got.images {
+        let at: u64 = 0
+        while at < s.images.len() && s.images[at].file != q.file { at = at + 1 }
+        if at == s.images.len() {
+            if at >= 64 { fail Bad { msg: "a session is limited to 64 textures" } }
+            let im = q.clone()
+            im.name = "${path}#${slot.len()}"
+            s.images.push(im)
+        }
+        slot.push(at)
+    }
+    for q in got.materials {
+        let k = q.clone()
+        if k.texture != NO_IMAGE { k.texture = slot[k.texture] }
+        if k.normal_map != NO_IMAGE { k.normal_map = slot[k.normal_map] }
+        if k.rough_map != NO_IMAGE { k.rough_map = slot[k.rough_map] }
+        ids.push(add_material(mut s.st.materials, k))
+    }
+    ids
+}
+
+// Variable name for a part of a file.
+fn part_name(t: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(t.trim()) {
+        let ok = is_digit(b) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+        // One underscore for any run of other characters.
+        if ok { out.push_byte(b & 127u8) } else if !out.is_empty() && !out.ends_with("_") { out.push("_") }
+    }
+    while out.ends_with("_") { out = out[0..out.len() - 1].clone() }
+    if out.is_empty() { return "part" }
+    if is_digit(out.byte(0)) || " if else for in and or not def assert pi true false True False ".contains(" ${out} ") { "p_${out}" } else { out }
 }
 
 fn extend_path(p: Vec<Vec3>) -> Vec<Vec3> {
@@ -1254,6 +1319,33 @@ fn Session.command(mut s: Session, name: str, a: Args) -> Option<Value> fails { 
         let k = length_unit(u)
         if k <= 0.0 { fail Bad { msg: "units() takes \"m\", \"cm\", \"mm\", \"um\", \"in\" or \"ft\", got \"${u}\"" } }
         s.st.unit = k
+        return .Some(Value.Nothing)
+    }
+    if name == "load_scene" {
+        let b = bind(name, "path|file segs|segments", a)?
+        let path = b.text(0, "")?
+        if !SCENE_FORMATS.split(", ").contains(extension(path)) { fail Bad { msg: "load_scene() reads parts from ${SCENE_FORMATS} files; use load() for '${path}'" } }
+        let .Some(bytes) = s.files.lookup(path) else { fail Bad { msg: "load_scene(): cannot read '${path}'" } }
+        let got = import_file(path, bytes, s.st.unit, b.count(1, 32, 8, 256)?)?
+        if got.parts.len() > 5000 { fail Bad { msg: "load_scene(): '${path}' has more than 5000 parts; use load()" } }
+        let ids = s.adopt(path, got)?
+        // Parts that are already there keep their names.
+        let taken: Set<str> = Set.new()
+        for n in s.st.vars.keys_view() { let _ = taken.insert(n.clone()) }
+        let names: Vec<str> = []
+        for p in got.parts {
+            let m = p.mesh.clone()
+            for i in 0..m.tris.len() { m.tris[i].mat = ids[m.tris[i].mat] }
+            fill_uvs(mut m, s.st.materials)
+            let base = part_name(p.name)
+            let n = base.clone()
+            let k: u64 = 2
+            while !taken.insert(n.clone()) { n = "${base}_${k}"; k = k + 1 }
+            s.assign(n, Value.Solid { p: Part { mesh: m, group: p.group.clone(), smooth: s.st.smooth } })
+            names.push(n)
+        }
+        let shown = std.text.join(names.slice(0, std.num.min(names.len(), 40)), ", ")
+        s.notes.push("load_scene(): ${names.len()} parts: ${shown}${if names.len() > 40 { ", ..." } else { "" }}")
         return .Some(Value.Nothing)
     }
     if name == "camera" {

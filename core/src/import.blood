@@ -1,6 +1,19 @@
 namespace sculta_core
 
-pub struct Imported { mesh: Mesh, materials: Vec<Material>, images: Vec<Image> = [] }
+pub struct Imported {
+    mesh: Mesh
+    materials: Vec<Material>
+    images: Vec<Image> = []
+    // The parts that make up the mesh, for formats that name them.
+    parts: Vec<Piece> = []
+}
+
+// One named part of a file. The group is a path such as "robot/arm".
+pub struct Piece { name: str, group: str, mesh: Mesh }
+
+pub const SCENE_FORMATS: str = "step, stp, glb"
+
+fn joined_path(a: str, b: str) -> str { if a.is_empty() { b.clone() } else if b.is_empty() { a.clone() } else { "${a}/${b}" } }
 
 pub const IMPORT_FORMATS: str = "glb, obj, stl, 3mf, step, stp, ply, off"
 
@@ -20,7 +33,7 @@ pub fn import_file(path: str, bytes: Vec<u8>, unit: f64, segs: u64 = 32) -> Impo
     if out.mesh.tris.len() > 2000000 { fail Bad { msg: "'${path}' has more than 2000000 triangles" } }
     if !valid_coordinates(out.mesh) { fail Bad { msg: "'${path}' has invalid coordinates or indices" } }
     // STEP solids are complete: parts that touch must stay apart.
-    if e != "step" && e != "stp" { out.mesh = weld_closed(out.mesh) }
+    if e != "step" && e != "stp" { out.mesh = weld_closed(out.mesh); for i in 0..out.parts.len() { out.parts[i].mesh = weld_closed(out.parts[i].mesh) } }
     out
 }
 
@@ -193,7 +206,7 @@ fn json_list(v: std.json.Value, key: str) -> Vec<f64> {
     out
 }
 
-struct Glb { json: std.json.Value, bin: Vec<u8>, mesh: Mesh }
+struct Glb { json: std.json.Value, bin: Vec<u8>, mesh: Mesh, parts: Vec<Piece> }
 
 fn Glb.item(g: Glb, list: str, i: u64) -> std.json.Value fails { Bad } {
     if g.json.get_view(list) is .Some(l) { if l.at_view(i) is .Some(v) { return v.to_owned() } }
@@ -240,9 +253,10 @@ fn then(a: Affine, b: Affine) -> Affine {
     Affine { cx: a.apply(b.cx).sub(z), cy: a.apply(b.cy).sub(z), cz: a.apply(b.cz).sub(z), t: a.apply(b.t) }
 }
 
-fn Glb.visit(mut g: Glb, id: u64, parent: Affine, depth: u64) fails { Bad } {
+fn Glb.visit(mut g: Glb, id: u64, parent: Affine, path: str, depth: u64) fails { Bad } {
     if depth > 64 { fail bad_file("GLB") }
     let n = g.item("nodes", id)?
+    let name = if n.get_view("name") is .Some(q) { q.as_str().unwrap_or("") } else { "" }
     let t = json_list(n, "translation")
     let r = json_list(n, "rotation")
     let s = json_list(n, "scale")
@@ -291,9 +305,11 @@ fn Glb.visit(mut g: Glb, id: u64, parent: Affine, depth: u64) fails { Bad } {
             }
         }
         if !valid_coordinates(out) { fail bad_file("GLB") }
-        g.mesh.append(out.transform(world))
+        let placed = out.transform(world)
+        g.mesh.append(placed)
+        if !placed.tris.is_empty() { g.parts.push(Piece { name: if name.is_empty() { "part" } else { name.clone() }, group: path.clone(), mesh: placed }) }
     }
-    for c in json_list(n, "children") { g.visit(c.to_u64(), world, depth + 1)? }
+    for c in json_list(n, "children") { g.visit(c.to_u64(), world, joined_path(path, name.replace("/", "_")), depth + 1)? }
 }
 
 fn import_glb(b: Vec<u8>, unit: f64) -> Imported fails { Bad } {
@@ -303,12 +319,12 @@ fn import_glb(b: Vec<u8>, unit: f64) -> Imported fails { Bad } {
     let json = std.json.Value.parse_bytes(b[20..20 + n]) catch { _ => fail bad_file("GLB") }
     let bin: Vec<u8> = []
     if 28 + n <= b.len() { bin = b[28 + n..std.num.min(28 + n + u32_at(b, 20 + n).to_u64(), b.len())].to_vec() }
-    let g = Glb { json, bin, mesh: Mesh.empty() }
+    let g = Glb { json, bin, mesh: Mesh.empty(), parts: [] }
     // Y-up meters to Z-up scene units.
     let k = 1.0 / unit
     let up = Affine { cx: v3(k, 0.0, 0.0), cy: v3(0.0, 0.0, k), cz: v3(0.0, -k, 0.0), t: Vec3.zero() }
     let roots = json_list(g.item("scenes", json_u64(g.json, "scene", 0))?, "nodes")
-    for r in roots { g.visit(r.to_u64(), up, 0)? }
+    for r in roots { g.visit(r.to_u64(), up, "", 0)? }
     let mats: Vec<Material> = [default_material()]
     let images: Vec<Image> = []
     let worn: Set<u64> = Set.new()
@@ -348,7 +364,9 @@ fn import_glb(b: Vec<u8>, unit: f64) -> Imported fails { Bad } {
         if !map.contains(id) { map.insert(id, used.len()); used.push(mats[id].clone()) }
         g.mesh.tris[i].mat = map.lookup(id).unwrap_or(0)
     }
-    Imported { mesh: g.mesh.clone(), materials: used, images }
+    let parts: Vec<Piece> = []
+    for p in g.parts { let q = p.clone(); for i in 0..q.mesh.tris.len() { q.mesh.tris[i].mat = map.lookup(p.mesh.tris[i].mat).unwrap_or(0) }; parts.push(q) }
+    Imported { mesh: g.mesh.clone(), materials: used, images, parts }
 }
 
 // Content of the first ZIP entry whose name ends with `suffix`.

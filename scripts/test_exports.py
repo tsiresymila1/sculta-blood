@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     assert "holes=1" in run("inspect", expr).stdout
     assert "holes=1" in run("inspect", "-", stdin=expr).stdout
-    for ext in ("obj", "stl", "step", "glb", "usdz", "3mf", "ply", "off", "svg"):
+    for ext in ("obj", "stl", "step", "glb", "usdz", "fbx", "dae", "3mf", "ply", "off", "svg"):
         run("export", expr, root / f"part.{ext}")
         assert (root / f"part.{ext}").stat().st_size > 0
 
@@ -99,6 +99,26 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "logo.svg").write_text('<svg width="10mm" height="10mm"><rect width="5mm" height="5mm"/><text>x</text></svg>')
     out = run("inspect", "-", stdin=f'units("mm")\na = load("{root}/logo.svg") | extrude2d(0, 2)').stdout
     assert "volume=50 " in out and "<text>, which was ignored" in out
+
+    # Collada: every reference resolves, and pictures are written alongside.
+    run("export", examples / "textured.sculta", root / "scene.dae", "--scene")
+    tree = ET.parse(root / "scene.dae")
+    known = {e.get("id") for e in tree.iter() if e.get("id")}
+    refs = [e.get(k) for e in tree.iter() for k in ("source", "url", "target") if (e.get(k) or "").startswith("#")]
+    assert refs and all(r[1:] in known for r in refs)
+    ns = "{http://www.collada.org/2005/11/COLLADASchema}"
+    pictures = [e.find(f"{ns}init_from").text for e in tree.iter(f"{ns}image")]
+    assert pictures and all((root / p).exists() for p in pictures)
+
+    # A STEP assembly opens as separate parts with --scene, as one without.
+    run("export", "a = box(1)\nb = box(1, at=(3,0,0))", root / "two.step", "--scene")
+    (root / "two.sculta").write_text('load_scene("two.step")')
+    assert len(re.findall(r"closed=ok", run("inspect", root / "two.sculta").stdout)) == 2
+    run("export", root / "two.step", root / "two.glb", "--scene")
+    assert len(re.findall(r"closed=ok", run("inspect", root / "two.glb").stdout)) == 1
+    assert len(re.findall(r"closed=ok", run("inspect", root / "two.glb", "--scene").stdout)) == 2
+    (root / "two.sculta").write_text('a = box(9)\nload_scene(path="two.step")')
+    assert len(re.findall(r"closed=ok", run("inspect", root / "two.sculta").stdout)) == 3
 
     # Every example evaluates, renders and exports.
     for script in sorted(examples.glob("*.sculta")):
