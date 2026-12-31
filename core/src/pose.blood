@@ -1,0 +1,188 @@
+namespace sculta_core
+
+// Moving glTF models held still: animations at one moment, skeletons and
+// morph targets.
+
+// Moment of an animation, chosen by name or number; the first one if empty.
+pub struct Pose { time: f64, clip: str }
+
+// What an animation sets on a node; empty lists leave it alone.
+struct NodePose { t: Vec<f64>, r: Vec<f64>, s: Vec<f64>, w: Vec<f64> }
+
+// Joints that move a vertex, with their weights.
+struct Pull { joint: u64, weight: f64 }
+
+fn json_text_at(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(q) { q.as_str().unwrap_or("").clone() } else { "" } }
+
+// Value of a sampler at one moment.
+fn Glb.sampled(g: Glb, q: std.json.Value, time: f64, width0: u64, turn: bool) -> Vec<f64> fails { Bad } {
+    let at = g.numbers(json_u64(q, "input", std.u64.MAX), 1, false)?
+    let kind = json_text_at(q, "interpolation")
+    let count = json_u64(g.item("accessors", json_u64(q, "output", std.u64.MAX))?, "count", 0)
+    let each: u64 = if kind == "CUBICSPLINE" { 3 } else { 1 }
+    if at.is_empty() { fail bad_file("glTF") }
+    // Weights of morph targets: as many as the file holds.
+    let width = if width0 > 0 { width0 } else { count / (at.len() * each) }
+    let v = g.numbers(json_u64(q, "output", 0), if width0 > 0 { width } else { 1 }, false)?
+    if width == 0 || v.len() < at.len() * each * width { fail bad_file("glTF") }
+    let i: u64 = 0
+    while i + 1 < at.len() && at[i + 1] <= time { i = i + 1 }
+    let mid = each * width * i + (if each == 3 { width } else { 0 })
+    let a = v[mid..mid + width].to_vec()
+    if i + 1 == at.len() || time <= at[0] || kind == "STEP" || at[i + 1] <= at[i] { return a }
+    let wide = at[i + 1] - at[i]
+    let x = (time - at[i]) / wide
+    let b = v[mid + each * width..mid + (each + 1) * width].to_vec()
+    let out: Vec<f64> = []
+    if each == 3 {
+        let (x2, x3) = (x * x, x * x * x)
+        for k in 0..width { out.push((2.0 * x3 - 3.0 * x2 + 1.0) * a[k] + wide * (x3 - 2.0 * x2 + x) * v[mid + width + k] + (3.0 * x2 - 2.0 * x3) * b[k] + wide * (x3 - x2) * v[mid + 2 * width + k]) }
+        return out
+    }
+    let (fa, fb) = (1.0 - x, x)
+    if turn {
+        // The short way around, at an even speed.
+        let dot: f64 = 0.0
+        for k in 0..width { dot = dot + a[k] * b[k] }
+        let c = std.f64.min(dot.abs(), 1.0).acos()
+        if c > 1e-4 { fa = ((1.0 - x) * c).sin() / c.sin(); fb = (x * c).sin() / c.sin() }
+        if dot < 0.0 { fb = -fb }
+    }
+    for k in 0..width { out.push(fa * a[k] + fb * b[k]) }
+    out
+}
+
+fn Glb.hold(mut g: Glb, p: Pose) fails { Bad } {
+    let names: Vec<str> = []
+    let hit: Option<std.json.Value> = .None
+    if g.json.get_view("animations") is .Some(l) {
+        for i in 0..l.len() {
+            let .Some(v) = l.at_view(i) else { continue }
+            let n = json_text_at(v, "name")
+            if hit.is_none() && (p.clip.is_empty() || p.clip == n || p.clip == "${i}") { hit = .Some(v.to_owned()) }
+            names.push(if n.is_empty() { "${i}" } else { n })
+        }
+    }
+    let .Some(a) = hit else { fail Bad { msg: if names.is_empty() { "the file has no animation; leave out time=" } else { "no animation is named '${p.clip}'; the file has ${std.text.join(names, ", ")}" } } }
+    let .Some(channels) = a.get_view("channels") else { fail bad_file("glTF") }
+    let .Some(samplers) = a.get_view("samplers") else { fail bad_file("glTF") }
+    for i in 0..channels.len() {
+        let .Some(c) = channels.at_view(i) else { continue }
+        let .Some(to) = c.get_view("target") else { continue }
+        let .Some(node) = json_id(to, "node") else { continue }
+        let .Some(q) = samplers.at_view(json_u64(c, "sampler", std.u64.MAX)) else { fail bad_file("glTF") }
+        let path = json_text_at(to, "path")
+        let old = g.poses.remove(node).unwrap_or(NodePose { t: [], r: [], s: [], w: [] })
+        if path == "translation" { old.t = g.sampled(q.to_owned(), p.time, 3, false)? } else if path == "rotation" { old.r = g.sampled(q.to_owned(), p.time, 4, true)? } else if path == "scale" { old.s = g.sampled(q.to_owned(), p.time, 3, false)? } else if path == "weights" { old.w = g.sampled(q.to_owned(), p.time, 0, false)? }
+        g.poses.insert(node, old)
+    }
+}
+
+fn matrix_of(m: Vec<f64>, at: u64) -> Affine { Affine { cx: v3(m[at], m[at + 1], m[at + 2]), cy: v3(m[at + 4], m[at + 5], m[at + 6]), cz: v3(m[at + 8], m[at + 9], m[at + 10]), t: v3(m[at + 12], m[at + 13], m[at + 14]) } }
+
+// Place of a node in its parent.
+fn Glb.local(g: Glb, id: u64, n: std.json.Value) -> Affine {
+    let (t, r, s, mx) = (json_list(n, "translation"), json_list(n, "rotation"), json_list(n, "scale"), json_list(n, "matrix"))
+    if g.poses.lookup(id) is .Some(p) { if !p.t.is_empty() { t = p.t.clone() }; if !p.r.is_empty() { r = p.r.clone() }; if !p.s.is_empty() { s = p.s.clone() } }
+    if mx.len() == 16 { return matrix_of(mx, 0) }
+    let out = Affine.scaling(if s.len() == 3 { v3(s[0], s[1], s[2]) } else { v3(1.0, 1.0, 1.0) })
+    if r.len() == 4 {
+        let axis = v3(r[0], r[1], r[2])
+        out = then(Affine.rotation(axis.norm(), 2.0 * std.f64.atan2(axis.len(), r[3])), out)
+    }
+    if t.len() == 3 { out.t = v3(t[0], t[1], t[2]) }
+    out
+}
+
+// Places of all nodes in the scene, for skeletons.
+fn Glb.place(mut g: Glb, id: u64, parent: Affine, depth: u64) fails { Bad } {
+    if depth > 256 || g.places.len() > 5000000 { fail bad_file("GLB") }
+    let n = g.item("nodes", id)?
+    let world = then(parent, g.local(id, n))
+    g.places.insert(id, world)
+    for c in json_list(n, "children") { g.place(c.to_u64(), world, depth + 1)? }
+}
+
+// Joints and weights of a primitive, four or more per vertex.
+fn Glb.pulls(g: Glb, attrs: std.json.Value, count: u64) -> Vec<Vec<Pull>> fails { Bad } {
+    let out: Vec<Vec<Pull>> = []
+    for _i in 0..count { out.push([]) }
+    for set in 0..8 {
+        let (.Some(j), .Some(w)) = (json_id(attrs, "JOINTS_${set}"), json_id(attrs, "WEIGHTS_${set}")) else { break }
+        let (a, b) = (g.numbers(j, 4, false)?, g.numbers(w, 4, true)?)
+        if a.len() < 4 * count || b.len() < 4 * count { fail bad_file("glTF") }
+        for i in 0..count { for k in 0..4 { if b[4 * i + k] > 0.0 && a[4 * i + k] >= 0.0 { out[i].push(Pull { joint: a[4 * i + k].to_u64(), weight: b[4 * i + k] }) } } }
+    }
+    out
+}
+
+// Move the points of a primitive, from `base` on, towards its morph targets.
+fn Glb.morph(g: Glb, id: u64, n: std.json.Value, mesh: std.json.Value, p: std.json.Value, base: u64, mut out: Mesh) fails { Bad } {
+    let .Some(l) = p.get_view("targets") else { return }
+    let w = json_list(n, "weights")
+    if w.is_empty() { w = json_list(mesh, "weights") }
+    if g.poses.lookup(id) is .Some(q) { if !q.w.is_empty() { w = q.w.clone() } }
+    for i in 0..std.num.min(l.len(), w.len()) {
+        if w[i] == 0.0 { continue }
+        let .Some(t) = l.at_view(i) else { continue }
+        let .Some(a) = json_id(t, "POSITION") else { continue }
+        let d = g.numbers(a, 3, false)?
+        if d.len() / 3 != out.positions.len() - base { fail bad_file("glTF") }
+        for k in 0..d.len() / 3 { out.positions[base + k] = out.positions[base + k].add(v3(d[3 * k], d[3 * k + 1], d[3 * k + 2]).scale(w[i])) }
+    }
+}
+
+// Bend a mesh with its skeleton; the result is in scene space.
+fn Glb.bend_skin(g: Glb, skin: u64, pulls: Vec<Vec<Pull>>, world: Affine, mut out: Mesh) fails { Bad } {
+    let q = g.item("skins", skin)?
+    let joints = json_list(q, "joints")
+    let bind = if json_id(q, "inverseBindMatrices") is .Some(a) { g.numbers(a, 16, false)? } else { Vec.new<f64>() }
+    if !bind.is_empty() && bind.len() < 16 * joints.len() { fail bad_file("glTF") }
+    let at: Vec<Affine> = []
+    for i in 0..joints.len() {
+        let place = g.places.lookup(joints[i].to_u64()).unwrap_or(world)
+        at.push(if bind.is_empty() { place } else { then(place, matrix_of(bind, 16 * i)) })
+    }
+    for i in 0..out.positions.len() {
+        let sum = Vec3.zero()
+        let all: f64 = 0.0
+        for p in pulls[i] {
+            if p.joint >= at.len() { fail bad_file("glTF") }
+            sum = sum.add(at[p.joint].apply(out.positions[i]).scale(p.weight))
+            all = all + p.weight
+        }
+        out.positions[i] = if all > 0.0 { sum.scale(1.0 / all) } else { world.apply(out.positions[i]) }
+    }
+}
+
+test "animated models hold still at one moment" {
+    // A tetrahedron pulled half by a joint that slides along x, and a morph
+    // target that lifts its last corner.
+    let data: Vec<u8> = []
+    let numbers: Vec<f64> = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 1.0]
+    for x in numbers { data.push_u32_le(x.to_f32().to_bits()) }
+    for i in [0u8, 2u8, 1u8, 0u8, 1u8, 3u8, 1u8, 2u8, 3u8, 0u8, 3u8, 2u8] { data.push(i) }
+    for _i in 0..16 { data.push(0u8) }
+    let json = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"uri\":\"m.bin\",\"byteLength\":${data.len()}}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":200},{\"buffer\":0,\"byteOffset\":200,\"byteLength\":28}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":4,\"type\":\"VEC3\"},{\"bufferView\":0,\"byteOffset\":48,\"componentType\":5126,\"count\":4,\"type\":\"VEC3\"},{\"bufferView\":0,\"byteOffset\":96,\"componentType\":5126,\"count\":4,\"type\":\"VEC4\"},{\"bufferView\":0,\"byteOffset\":160,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"},{\"bufferView\":0,\"byteOffset\":168,\"componentType\":5126,\"count\":2,\"type\":\"VEC3\"},{\"bufferView\":0,\"byteOffset\":192,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"},{\"bufferView\":1,\"componentType\":5121,\"count\":12,\"type\":\"SCALAR\"},{\"bufferView\":1,\"byteOffset\":12,\"componentType\":5121,\"count\":4,\"type\":\"VEC4\"}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"JOINTS_0\":7,\"WEIGHTS_0\":2},\"indices\":6,\"targets\":[{\"POSITION\":1}]}]}],\"skins\":[{\"joints\":[1]}],\"nodes\":[{\"mesh\":0,\"skin\":0},{\"name\":\"bone\"}],\"scenes\":[{\"nodes\":[0,1]}],\"animations\":[{\"name\":\"go\",\"channels\":[{\"sampler\":0,\"target\":{\"node\":1,\"path\":\"translation\"}},{\"sampler\":1,\"target\":{\"node\":0,\"path\":\"weights\"}}],\"samplers\":[{\"input\":3,\"output\":4},{\"input\":3,\"output\":5}]}]}"
+    let files: Map<str, Vec<u8>> = Map.new()
+    files.insert("m.bin", data)
+    for q in [(0.0f64, 0.0f64, 1.0f64), (1.0, 2.0, 2.0), (5.0, 4.0, 3.0)] {
+        let m = import_file("m.gltf", std.bytes.of_str(json), 1.0, 8, Side { files: files.clone(), pose: .Some(Pose { time: q.0, clip: "go" }) })?.mesh
+        // Y up becomes Z up: the target moves along -y.
+        assert (m.bounds().min.x - q.1).abs() < 1e-6 && (m.bounds().size().y - q.2).abs() < 1e-6
+    }
+    assert (try import_file("m.gltf", std.bytes.of_str(json), 1.0, 8, Side { files, pose: .Some(Pose { time: 0.0, clip: "stop" }) })).is_err()
+}
+
+test "groups of a file keep their axes" {
+    let s = Scene.of_mesh(box_mesh(1.0, 2.0, 3.0))
+    s.items[0].group = "arm/hand"
+    let turn = Affine.rotation(v3(1.0, 2.0, 3.0).norm(), 0.8)
+    turn.t = v3(4.0, 5.0, 6.0)
+    let lean = Affine.rotation(v3(-1.0, 0.5, 0.0).norm(), 2.9)
+    lean.t = v3(1.0, 0.0, 2.0)
+    s.group_frames = [("arm", turn), ("arm/hand", lean)]
+    let r = import_file("a.glb", export_scene(s, "glb")?, 1.0, 8, Side { frames: true })?
+    assert (r.mesh.volume() - 6.0).abs() < 1e-5 && r.mesh.bounds().center().len() < 1e-5 && r.frames.len() == 2
+    for f in r.frames { let e = if f.0 == "arm" { turn } else { lean }; assert f.1.t.dist(e.t) + f.1.cx.dist(e.cx) + f.1.cy.dist(e.cy) + f.1.cz.dist(e.cz) < 1e-5 }
+}

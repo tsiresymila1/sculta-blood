@@ -9,40 +9,12 @@ pub fn sheet_mesh(rows: Vec<Vec<Vec3>>, thickness: f64, wrap: bool) -> Mesh fail
     let nu = if nv > 0 { rows[0].len() } else { 0 }
     if nv < 2 || nu < (if wrap { 3 } else { 2 }) { fail Bad { msg: "sheet() needs at least two rows of ${if wrap { "three" } else { "two" }} points" } }
     for r in rows { if r.len() != nu { fail Bad { msg: "sheet(): every row needs the same number of points (${nu})" } } }
-    if nu * nv > 200000 { fail Bad { msg: "sheet() is limited to 200000 points" } }
+    if nu * nv > 20000000 { fail Bad { msg: "sheet() is limited to 20 million points" } }
     let m = Mesh.empty()
     for r in rows { for p in r { let _ = m.vertex(p) } }
     let cols = if wrap { nu } else { nu - 1 }
     for j in 0..nv - 1 { for i in 0..cols { let e = (i + 1) % nu; m.quad(j * nu + i, j * nu + e, (j + 1) * nu + e, (j + 1) * nu + i) } }
-    // Offset against the area-weighted normals, keeping the wall thickness on
-    // slanted neighbours.
-    let n = nu * nv
-    let around = Vec.filled<Vec<Vec3>>(n, [])
-    for t in m.tris { let k = m.normal(t).norm(); for v in [t.a, t.b, t.c] { around[v].push(k) } }
-    let sum = Vec.filled<Vec3>(n, Vec3.zero())
-    for t in m.tris { for v in [t.a, t.b, t.c] { sum[v] = sum[v].add(m.normal(t)) } }
-    for v in 0..n {
-        let d = sum[v].norm()
-        let least: f64 = 1.0
-        for k in around[v] { least = std.f64.min(least, k.dot(d)) }
-        if d.len() < 0.5 || least < 0.1 { fail Bad { msg: "sheet() folds back on itself at row ${v / nu}, point ${v % nu}" } }
-        let _ = m.vertex(m.positions[v].sub(d.scale(thickness / least)))
-    }
-    let faces = m.tris.len()
-    for i in 0..faces { let t = m.tris[i]; m.face(t.a + n, t.c + n, t.b + n) }
-    // Walls along the open borders.
-    for i in 0..cols {
-        let e = (i + 1) % nu
-        m.quad(i, i + n, e + n, e)
-        let top = (nv - 1) * nu
-        m.quad(top + e, top + e + n, top + i + n, top + i)
-    }
-    if !wrap { for j in 0..nv - 1 { m.quad((j + 1) * nu, (j + 1) * nu + n, j * nu + n, j * nu); let k = nu - 1; m.quad(j * nu + k, j * nu + k + n, (j + 1) * nu + k + n, (j + 1) * nu + k) } }
-    let why = manifold_error(m)
-    if !why.is_empty() { fail Bad { msg: "sheet(): points repeat (${why})" } }
-    if has_self_intersections(m) { fail Bad { msg: "sheet(): a thickness of ${trim_num(thickness)} makes the two sides cross; use a thinner sheet or a smoother grid" } }
-    if m.volume() < 0.0 { m.flip() }
-    m
+    thicken(m, thickness, 0.0, "sheet()")?
 }
 
 // Rows of heights from north to south.
@@ -53,7 +25,7 @@ pub fn heightfield_mesh(g: Heights, cell: f64, fixed: bool, base: f64, scale: f6
     let nv = g.rows.len()
     let nu = if nv > 0 { g.rows[0].len() } else { 0 }
     if nu < 2 || nv < 2 { fail Bad { msg: "heightfield() needs at least two rows of two heights" } }
-    if nu * nv > 400000 { fail Bad { msg: "heightfield() is limited to 400000 heights, got ${nu * nv}" } }
+    if nu * nv > 20000000 { fail Bad { msg: "heightfield() is limited to 20 million heights, got ${nu * nv}" } }
     let low: f64 = 1e300
     let high: f64 = -1e300
     for r in g.rows {
@@ -113,7 +85,7 @@ pub fn read_heights(path: str, b: Vec<u8>, unit: f64) -> Heights fails { Bad } {
             row.push(x)
         }
         if esri { for x in row { all.push(x) } } else { g.rows.push(row) }
-        if all.len() > 400000 { fail Bad { msg: "'${path}' has more than 400000 heights" } }
+        if all.len() > 20000000 { fail Bad { msg: "'${path}' has more than 20 million heights" } }
     }
     if esri {
         if side > 0.0 && (side / g.cell - 1.0).abs() > 1e-9 { fail Bad { msg: "'${path}' has cells that are not square; resample the grid first" } }
@@ -239,8 +211,8 @@ test "sheets and terrain" {
     let pipe: Vec<Vec<Vec3>> = []
     for j in 0..5 { let r: Vec<Vec3> = []; for p in circle_points(2.0, 48) { r.push(v3(p.x, p.y, j.to_f64())) }; pipe.push(r) }
     let w = sheet_mesh(pipe, 0.5, true)?
-    assert is_closed_oriented(w) && (w.volume() - std.f64.PI * 4.0 * (4.0 - 2.25)).abs() < 0.2
-    assert (try sheet_mesh(rows, 5.0, false)).is_err() && (try sheet_mesh([rows[0].clone()], 0.1, false)).is_err()
+    assert is_closed_oriented(w) && (w.volume() - std.f64.PI * 4.0 * (2.25 * 2.25 - 1.75 * 1.75)).abs() < 0.2
+    assert (try sheet_mesh(rows, 12.0, false)).is_err() && (try sheet_mesh([rows[0].clone()], 0.1, false)).is_err()
     let h = Heights { rows: [[1.0, 1.0, 1.0], [1.0, 4.0, 1.0], [1.0, 1.0, 1.0]], cell: 1.0, missing: 0 }
     let t = heightfield_mesh(h, 2.0, false, 0.0, 1.0)?
     assert is_closed_oriented(t) && t.volume() > 16.0 && t.bounds().max.z == 4.0 && t.bounds().size().x == 4.0

@@ -1,0 +1,662 @@
+namespace sculta_core
+
+// Meshes packed with Draco 2.2 (KHR_draco_mesh_compression), written after the
+// published bitstream.
+
+fn draco_bad() -> Bad { Bad { msg: "the Draco mesh data is damaged" } }
+
+const NOWHERE: u64 = 18446744073709551615
+
+struct DracoIn { b: Vec<u8>, i: u64 }
+
+fn DracoIn.byte(mut d: DracoIn) -> u64 fails { Bad } { if d.i >= d.b.len() { fail draco_bad() }; d.i = d.i + 1; d.b[d.i - 1].to_u64() }
+fn DracoIn.int(mut d: DracoIn) -> i64 fails { Bad } { if d.i + 4 > d.b.len() { fail draco_bad() }; d.i = d.i + 4; i32_at(d.b, d.i - 4) }
+fn DracoIn.float(mut d: DracoIn) -> f64 fails { Bad } { if d.i + 4 > d.b.len() { fail draco_bad() }; d.i = d.i + 4; f32_at(d.b, d.i - 4) }
+fn DracoIn.varint(mut d: DracoIn) -> u64 fails { Bad } {
+    let out: u64 = 0
+    for k in 0..9 { let c = d.byte()?; out = out | ((c & 127) << (7 * k)); if c < 128 { return out } }
+    fail draco_bad()
+}
+fn DracoIn.take(mut d: DracoIn, n: u64) -> u64 fails { Bad } { if n > d.b.len() - d.i { fail draco_bad() }; d.i = d.i + n; d.i - n }
+
+// Asymmetric numeral coder, read from its end.
+struct Rans { state: u64, from: u64, at: u64, base: u64 }
+
+fn DracoIn.rans(mut d: DracoIn, n: u64, base: u64, wide: bool) -> Rans fails { Bad } {
+    let from = d.take(n)?
+    if n == 0 { fail draco_bad() }
+    let k = d.b[d.i - 1].to_u64() >> 6
+    if k + 1 > n || (k == 3 && !wide) { fail draco_bad() }
+    let at = d.i - 1 - k
+    let x: u64 = 0
+    for j in 0..=k { x = x | (d.b[at + j].to_u64() << (8 * j)) }
+    Rans { state: (x & ((1u64 << (8 * k + 6)) - 1)) + base, from, at, base }
+}
+
+struct RansBits { r: Rans, zero: u64 }
+
+fn DracoIn.bits(mut d: DracoIn) -> RansBits fails { Bad } { let zero = d.byte()?; let n = d.varint()?; RansBits { r: d.rans(n, 4096, false)?, zero } }
+
+fn RansBits.next(mut q: RansBits, b: [u8]) -> bool {
+    if q.r.state < 4096 && q.r.at > q.r.from { q.r.at = q.r.at - 1; q.r.state = q.r.state * 256 + b[q.r.at].to_u64() }
+    let p = 256 - q.zero
+    let (quo, rem) = (q.r.state / 256, q.r.state % 256)
+    let hit = rem < p
+    q.r.state = if hit { quo * p + rem } else { q.r.state.wrapping_sub(quo * p).wrapping_sub(p) }
+    hit
+}
+
+struct Symbols { r: Rans, size: u64, table: Vec<u32>, prob: Vec<u64>, sum: Vec<u64> }
+
+fn DracoIn.symbols(mut d: DracoIn, bits: u64) -> Symbols fails { Bad } {
+    let size: u64 = 1u64 << std.num.clamp(3 * bits / 2, 12, 20)
+    let n = d.varint()?
+    if n == 0 || n / 64 > d.b.len() - d.i { fail draco_bad() }
+    let s = Symbols { r: Rans { state: 0, from: 0, at: 0, base: 0 }, size, table: [], prob: [], sum: [] }
+    while s.prob.len() < n {
+        let c = d.byte()?
+        if c & 3 == 3 { for _k in 0..=c >> 2 { s.prob.push(0) }; continue }
+        let p = c >> 2
+        for k in 0..c & 3 { p = p | (d.byte()? << (8 * k + 6)) }
+        s.prob.push(p)
+    }
+    let total: u64 = 0
+    for i in 0..s.prob.len() { s.sum.push(total); total = total + s.prob[i]; if total > size || i >= n && s.prob[i] > 0 { fail draco_bad() }; while s.table.len() < total { s.table.push(i.to_u32()) } }
+    if total != size { fail draco_bad() }
+    let len = d.varint()?
+    s.r = d.rans(len, 4 * size, true)?
+    s
+}
+
+fn Symbols.next(mut s: Symbols, b: [u8]) -> u64 {
+    while s.r.state < s.r.base && s.r.at > s.r.from { s.r.at = s.r.at - 1; s.r.state = s.r.state * 256 + b[s.r.at].to_u64() }
+    let (quo, rem) = (s.r.state / s.size, s.r.state % s.size)
+    let k = s.table[rem].to_u64()
+    s.r.state = quo * s.prob[k] + rem - s.sum[k]
+    k
+}
+
+fn DracoIn.values(mut d: DracoIn, n: u64, parts: u64) -> Vec<u64> fails { Bad } {
+    let out: Vec<u64> = []
+    if n == 0 { return out }
+    // A coder can hold many values in no bytes, but not without end.
+    if n > 1000000000 { fail draco_bad() }
+    let how = d.byte()?
+    if how == 1 {
+        let bits = d.byte()?
+        if bits < 1 || bits > 18 { fail draco_bad() }
+        let s = d.symbols(bits)?
+        for _i in 0..n { out.push(s.next(d.b)) }
+        return out
+    }
+    if how != 0 { fail draco_bad() }
+    let s = d.symbols(5)?
+    let at = 8 * d.i
+    let end = 8 * d.b.len()
+    while out.len() < n {
+        let bits = s.next(d.b)
+        if bits > 32 { fail draco_bad() }
+        for _k in 0..parts {
+            if at + bits > end { fail draco_bad() }
+            let v: u64 = 0
+            for j in 0..bits { v = v | (((d.b[(at + j) / 8].to_u64() >> ((at + j) % 8)) & 1) << j) }
+            at = at + bits
+            out.push(v)
+        }
+    }
+    d.i = (at + 7) / 8
+    out
+}
+
+// ---- Connectivity ----
+
+fn corner_next(c: u64) -> u64 { if c == NOWHERE { c } else if c % 3 == 2 { c - 2 } else { c + 1 } }
+fn corner_prev(c: u64) -> u64 { if c == NOWHERE { c } else if c % 3 == 0 { c + 2 } else { c - 1 } }
+
+// Vertices of the corners, the corners across each edge, and a corner at the
+// left end of each vertex.
+struct Corners { vert: Vec<u64>, opp: Vec<u64>, left: Vec<u64> }
+
+fn Corners.across(t: Corners, c: u64) -> u64 { if c == NOWHERE { c } else { t.opp[c] } }
+fn Corners.swing_right(t: Corners, c: u64) -> u64 { corner_prev(t.across(corner_prev(c))) }
+fn Corners.swing_left(t: Corners, c: u64) -> u64 { corner_next(t.across(corner_next(c))) }
+fn Corners.at(t: Corners, c: u64) -> u64 fails { Bad } { if c == NOWHERE || t.vert[c] == NOWHERE { fail draco_bad() }; t.vert[c] }
+fn Corners.join(mut t: Corners, a: u64, b: u64) { t.opp[a] = b; t.opp[b] = a }
+fn Corners.add(mut t: Corners) -> u64 { t.left.push(NOWHERE); t.left.len() - 1 }
+fn Corners.start(t: Corners, v: u64) -> u64 fails { Bad } { if v >= t.left.len() || t.left[v] == NOWHERE { fail draco_bad() }; t.left[v] }
+
+// The same mesh cut along the seams of one attribute.
+struct Seams { t: Corners, edge: Vec<bool>, vert: Vec<bool>, used: bool }
+
+struct DracoMesh { t: Corners, hole: Vec<bool>, seams: Vec<Seams>, faces: Vec<u64>, points: u64 }
+
+// What is read along with the shape: attribute seams and start faces.
+struct Splits { source: u64, split: u64, right: bool }
+
+fn DracoIn.connectivity(mut d: DracoIn) -> DracoMesh fails { Bad } {
+    let kind = d.byte()?
+    if kind != 0 && kind != 2 { fail draco_bad() }
+    let nv = d.varint()?
+    let nf = d.varint()?
+    let extra = d.byte()?
+    let ns = d.varint()?
+    let nsplit = d.varint()?
+    if nf > 500000000 || nv > 3 * nf || ns > nf || nsplit > ns || nf > ns + ns / 3 { fail draco_bad() }
+    let most = nv + nsplit
+    let events: Vec<Splits> = []
+    let last: u64 = 0
+    let count = d.varint()?
+    if count > nf { fail draco_bad() }
+    for _i in 0..count { last = last + d.varint()?; let back = d.varint()?; if back > last { fail draco_bad() }; events.push(Splits { source: last, split: last - back, right: false }) }
+    if count > 0 { let at = d.take((count + 7) / 8)?; for i in 0..count { events[i].right = (d.b[at + i / 8].to_u64() >> (i % 8)) & 1 == 1 } }
+    // Plain symbols are bits; the other kind sorts them by valence.
+    let bit: u64 = 0
+    let bit_end: u64 = 0
+    if kind == 0 { let n = d.varint()?; bit = 8 * d.take(n)?; bit_end = bit + 8 * n }
+    let starts = d.bits()?
+    let seams: Vec<RansBits> = []
+    for _i in 0..extra { seams.push(d.bits()?) }
+    let sorted: Vec<Vec<u64>> = []
+    if kind == 2 { for _i in 0..6 { let n = d.varint()?; if n > nf { fail draco_bad() }; sorted.push(d.values(n, 1)?) } }
+    let valence = Vec.filled<u64>(most, 0)
+    let context: u64 = NOWHERE
+    let t = Corners { vert: Vec.filled<u64>(3 * nf, NOWHERE), opp: Vec.filled<u64>(3 * nf, NOWHERE), left: [] }
+    let hole = Vec.filled<bool>(most, true)
+    let active: Vec<u64> = []
+    let waiting: Map<u64, u64> = Map.new()
+    let gone: Vec<u64> = []
+    let face: u64 = 0
+    for id in 0..ns {
+        let sym: u64 = 7
+        if kind == 0 {
+            sym = 0
+            if bit + 3 > bit_end + 2 { fail draco_bad() }
+            if (d.b[bit / 8].to_u64() >> (bit % 8)) & 1 == 1 { if bit + 3 > bit_end { fail draco_bad() }; sym = 1; for k in 1..3 { sym = sym | (((d.b[(bit + k) / 8].to_u64() >> ((bit + k) % 8)) & 1) << k) }; bit = bit + 2 }
+            bit = bit + 1
+        } else if context != NOWHERE {
+            let l = sorted[context].len()
+            if l == 0 || sorted[context][l - 1] > 4 { fail draco_bad() }
+            sym = [0u64, 1, 3, 5, 7][sorted[context][l - 1]]
+            sorted[context].truncate(l - 1)
+        }
+        let c = 3 * face
+        face = face + 1
+        let check = false
+        if sym != 7 && active.is_empty() { fail draco_bad() }
+        if sym == 0 {
+            let a = active[active.len() - 1]
+            let x = t.at(corner_next(a))?
+            let b = corner_next(t.start(x)?)
+            if a == b || t.opp[a] != NOWHERE || t.opp[b] != NOWHERE { fail draco_bad() }
+            t.join(a, c + 1)
+            t.join(b, c + 2)
+            let (p, n) = (t.at(corner_prev(a))?, t.at(corner_next(b))?)
+            if x == p || x == n { fail draco_bad() }
+            t.vert[c] = x
+            t.vert[c + 1] = n
+            t.vert[c + 2] = p
+            t.left[p] = c + 2
+            hole[x] = false
+            active[active.len() - 1] = c
+        } else if sym == 5 || sym == 3 {
+            let a = active[active.len() - 1]
+            if t.opp[a] != NOWHERE { fail draco_bad() }
+            let (o, l, r) = if sym == 5 { (c + 2, c + 1, c) } else { (c + 1, c, c + 2) }
+            t.join(o, a)
+            let v = t.add()
+            if t.left.len() > most { fail draco_bad() }
+            t.vert[o] = v
+            t.left[v] = o
+            let p = t.at(corner_prev(a))?
+            t.vert[r] = p
+            t.left[p] = r
+            t.vert[l] = t.at(corner_next(a))?
+            active[active.len() - 1] = c
+            check = true
+        } else if sym == 1 {
+            let b = active[active.len() - 1]
+            active.truncate(active.len() - 1)
+            if waiting.lookup(id) is .Some(w) { active.push(w) }
+            if active.is_empty() { fail draco_bad() }
+            let a = active[active.len() - 1]
+            if a == b || t.opp[a] != NOWHERE || t.opp[b] != NOWHERE { fail draco_bad() }
+            t.join(a, c + 2)
+            t.join(b, c + 1)
+            let p = t.at(corner_prev(a))?
+            t.vert[c] = p
+            t.vert[c + 1] = t.at(corner_next(a))?
+            let q = t.at(corner_prev(b))?
+            t.vert[c + 2] = q
+            t.left[q] = c + 2
+            // Two vertices turn out to be one.
+            let n = corner_next(b)
+            let v = t.at(n)?
+            valence[p] = valence[p] + valence[v]
+            t.left[p] = t.left[v]
+            let first = n
+            while n != NOWHERE { t.vert[n] = p; n = t.swing_left(n); if n == first { fail draco_bad() } }
+            t.left[v] = NOWHERE
+            if extra == 0 { gone.push(v) }
+            active[active.len() - 1] = c
+        } else {
+            for k in 0..3 { let v = t.add(); t.vert[c + k] = v; t.left[v] = c + k }
+            if t.left.len() > most { fail draco_bad() }
+            active.push(c)
+            check = true
+        }
+        if kind == 2 {
+            let c = active[active.len() - 1]
+            let (v, n, p) = (t.at(c)?, t.at(corner_next(c))?, t.at(corner_prev(c))?)
+            let add: (u64, u64, u64) = if sym == 0 || sym == 1 { (0, 1, 1) } else if sym == 5 { (1, 1, 2) } else if sym == 3 { (1, 2, 1) } else { (2, 2, 2) }
+            valence[v] = valence[v] + add.0
+            valence[n] = valence[n] + add.1
+            valence[p] = valence[p] + add.2
+            context = std.num.clamp(valence[n], 2, 7) - 2
+        }
+        if check {
+            let own = ns - id - 1
+            while !events.is_empty() {
+                let e = Splits { source: events[events.len() - 1].source, split: events[events.len() - 1].split, right: events[events.len() - 1].right }
+                if e.source > own { fail draco_bad() }
+                if e.source != own { break }
+                events.truncate(events.len() - 1)
+                let top = active[active.len() - 1]
+                if e.split >= ns { fail draco_bad() }
+                waiting.insert(ns - e.split - 1, if e.right { corner_next(top) } else { corner_prev(top) })
+            }
+        }
+    }
+    while !active.is_empty() {
+        let a = active[active.len() - 1]
+        active.truncate(active.len() - 1)
+        if !starts.next(d.b) { continue }
+        if face >= nf { fail draco_bad() }
+        let n = t.at(corner_next(a))?
+        let b = corner_next(t.start(n)?)
+        let x = t.at(corner_next(b))?
+        let c = corner_next(t.start(x)?)
+        if a == b || a == c || b == c || t.opp[a] != NOWHERE || t.opp[b] != NOWHERE || t.opp[c] != NOWHERE { fail draco_bad() }
+        let p = t.at(corner_next(c))?
+        let f = 3 * face
+        face = face + 1
+        t.join(f, a)
+        t.join(f + 1, b)
+        t.join(f + 2, c)
+        t.vert[f] = x
+        t.vert[f + 1] = p
+        t.vert[f + 2] = n
+        for v in [x, p, n] { hole[v] = false }
+    }
+    if face != nf { fail draco_bad() }
+    // Fill the numbers of merged vertices with the last ones.
+    let total = t.left.len()
+    for v in gone {
+        while total > 0 && t.left[total - 1] == NOWHERE { total = total - 1 }
+        if total == 0 || total - 1 < v { continue }
+        let s = total - 1
+        let c = t.left[s]
+        let first = c
+        while c != NOWHERE { if t.vert[c] != s { fail draco_bad() }; t.vert[c] = v; c = t.swing_right(c); if c == first { break } }
+        t.left[v] = t.left[s]
+        t.left[s] = NOWHERE
+        hole[v] = hole[s]
+        hole[s] = false
+        total = total - 1
+    }
+    let m = DracoMesh { t, hole, seams: [], faces: [], points: total }
+    if extra > 0 { m.cut(d.b, mut seams)? } else { m.faces = m.t.vert.clone() }
+    m
+}
+
+fn DracoMesh.cut(mut m: DracoMesh, b: [u8], mut bits: Vec<RansBits>) fails { Bad } {
+    let nc = m.t.vert.len()
+    for _q in bits { m.seams.push(Seams { t: Corners { vert: Vec.filled<u64>(nc, NOWHERE), opp: m.t.opp.clone(), left: [] }, edge: Vec.filled<bool>(nc, false), vert: Vec.filled<bool>(m.t.left.len(), false), used: true }) }
+    for f in 0..nc / 3 { for c in [3 * f, 3 * f + 1, 3 * f + 2] {
+        let o = m.t.opp[c]
+        if o != NOWHERE && o / 3 < f { continue }
+        for k in 0..bits.len() {
+            if o != NOWHERE { if !bits[k].next(b) { continue } }
+            for q in [c, o] { if q == NOWHERE { continue }; m.seams[k].edge[q] = true; m.seams[k].t.opp[q] = NOWHERE; for v in [m.t.at(corner_next(q))?, m.t.at(corner_prev(q))?] { m.seams[k].vert[v] = true } }
+        }
+    } }
+    for k in 0..m.seams.len() {
+        let s = m.seams[k].t.left.len()
+        for v in 0..m.t.left.len() {
+            let c = m.t.left[v]
+            if c == NOWHERE { continue }
+            let first = c
+            if m.seams[k].vert[v] { let q = m.seams[k].t.swing_left(first); while q != NOWHERE { first = q; q = m.seams[k].t.swing_left(q); if q == c { fail draco_bad() } } }
+            let id = s
+            s = s + 1
+            m.seams[k].t.vert[first] = id
+            m.seams[k].t.left.push(first)
+            let q = m.t.swing_right(first)
+            while q != NOWHERE && q != first {
+                if m.seams[k].edge[corner_next(q)] { id = s; s = s + 1; m.seams[k].t.left.push(q) }
+                m.seams[k].t.vert[q] = id
+                q = m.t.swing_right(q)
+            }
+        }
+    }
+    // A point for every different combination around a vertex.
+    m.faces = Vec.filled<u64>(nc, 0)
+    m.points = 0
+    for v in 0..m.t.left.len() {
+        let c = m.t.left[v]
+        if c == NOWHERE { continue }
+        let first = c
+        if !m.hole[v] {
+            for s in m.seams {
+                if !s.vert[v] { continue }
+                let q = m.t.swing_right(c)
+                let found = false
+                while q != c { if q == NOWHERE { fail draco_bad() }; if s.t.vert[q] != s.t.vert[c] { first = q; found = true; break }; q = m.t.swing_right(q) }
+                if found { break }
+            }
+        }
+        m.faces[first] = m.points
+        m.points = m.points + 1
+        let before = first
+        let q = m.t.swing_right(first)
+        while q != NOWHERE && q != first {
+            let split = false
+            for s in m.seams { if s.t.vert[q] != s.t.vert[before] { split = true; break } }
+            if split { m.faces[q] = m.points; m.points = m.points + 1 } else { m.faces[q] = m.faces[before] }
+            before = q
+            q = m.t.swing_right(q)
+        }
+    }
+}
+
+// ---- Attributes ----
+
+// Order in which values are stored: the corner of each one, and the value of
+// each vertex.
+struct Order3 { corner: Vec<u64>, value: Vec<u64> }
+
+fn Order3.visit(mut o: Order3, v: u64, c: u64) { if o.value[v] == NOWHERE { o.value[v] = o.corner.len(); o.corner.push(c) } }
+
+fn corner_done(c: u64, seen: Vec<bool>) -> bool { c == NOWHERE || seen[c / 3] }
+
+fn depth_first(t: Corners) -> Order3 fails { Bad } {
+    let o = Order3 { corner: [], value: Vec.filled<u64>(t.left.len(), NOWHERE) }
+    let nf = t.vert.len() / 3
+    let seen = Vec.filled<bool>(nf, false)
+    for f in 0..nf {
+        if seen[f] { continue }
+        let todo: Vec<u64> = [3 * f]
+        o.visit(t.at(3 * f + 1)?, 3 * f + 1)
+        o.visit(t.at(3 * f + 2)?, 3 * f + 2)
+        while !todo.is_empty() {
+            let c = todo[todo.len() - 1]
+            if corner_done(c, seen) { todo.truncate(todo.len() - 1); continue }
+            loop {
+                seen[c / 3] = true
+                let v = t.at(c)?
+                if o.value[v] == NOWHERE {
+                    o.visit(v, c)
+                    let l = t.left[v]
+                    if l != NOWHERE && t.swing_left(l) != NOWHERE { c = t.across(corner_next(c)); if c == NOWHERE { fail draco_bad() }; continue }
+                }
+                let (r, l) = (t.across(corner_next(c)), t.across(corner_prev(c)))
+                if corner_done(r, seen) { if corner_done(l, seen) { todo.truncate(todo.len() - 1); break }; c = l } else if corner_done(l, seen) { c = r } else { todo[todo.len() - 1] = l; todo.push(r); break }
+            }
+        }
+    }
+    o
+}
+
+// Vertices with more finished neighbours come first.
+fn by_degree(t: Corners) -> Order3 fails { Bad } {
+    let o = Order3 { corner: [], value: Vec.filled<u64>(t.left.len(), NOWHERE) }
+    let nf = t.vert.len() / 3
+    let seen = Vec.filled<bool>(nf, false)
+    let degree = Vec.filled<u64>(t.left.len(), 0)
+    let stacks: Vec<Vec<u64>> = [[], [], []]
+    for f in 0..nf {
+        stacks[0].push(3 * f)
+        let best: u64 = 0
+        for c in [3 * f + 1, 3 * f + 2, 3 * f] { o.visit(t.at(c)?, c) }
+        loop {
+            while best < 3 && stacks[best].is_empty() { best = best + 1 }
+            if best == 3 { break }
+            let c = stacks[best][stacks[best].len() - 1]
+            stacks[best].truncate(stacks[best].len() - 1)
+            if seen[c / 3] { continue }
+            loop {
+                seen[c / 3] = true
+                o.visit(t.at(c)?, c)
+                let (r, l) = (t.across(corner_next(c)), t.across(corner_prev(c)))
+                let (r_done, l_done) = (r == NOWHERE || seen[r / 3], l == NOWHERE || seen[l / 3])
+                let go = NOWHERE
+                for q in [(l, l_done, r_done), (r, r_done, true)] {
+                    if q.1 || go != NOWHERE { continue }
+                    let v = t.at(q.0)?
+                    let rank: u64 = 0
+                    if o.value[v] == NOWHERE { degree[v] = degree[v] + 1; rank = if degree[v] > 1 { 1 } else { 2 } }
+                    if q.2 && rank <= best { go = q.0 } else { stacks[rank].push(q.0); best = std.num.min(best, rank) }
+                }
+                if go == NOWHERE { break }
+                c = go
+            }
+        }
+    }
+    o
+}
+
+struct DracoData { kind: u64, id: u64, parts: u64, value: Vec<f64>, of_point: Vec<u64>, whole: Vec<i64> }
+
+struct DracoHead { kind: u64, type_: u64, parts: u64, id: u64, coder: u64 }
+
+fn wrap32(x: i64) -> i64 { ((x.wrapping_add(2147483648)) & 4294967295) - 2147483648 }
+
+fn int_root(x: u64) -> u64 {
+    let r = x.to_f64().sqrt().to_u64()
+    r = std.num.min(r, 4294967295)
+    while r * r > x { r = r - 1 }
+    while r < 4294967295 && (r + 1) * (r + 1) <= x { r = r + 1 }
+    r
+}
+
+fn unpack_draco(b: Vec<u8>) -> (Vec<u64>, u64, Vec<DracoData>) fails { Bad } {
+    let d = DracoIn { b: b.clone(), i: 11 }
+    if b.len() < 11 || std.bytes.find(b, 0, 5, "DRACO") != 0 { fail draco_bad() }
+    if b[5] != 2u8 || b[6] != 2u8 || b[7] != 1u8 { fail Bad { msg: "this file uses Draco ${b[5]}.${b[6]}; save it with Draco 1.3 or newer (format 2.2)" } }
+    if b[10] & 128u8 != 0u8 { fail Bad { msg: "Draco data with metadata cannot be read" } }
+    let edge = b[8] == 1u8
+    let m = DracoMesh { t: Corners { vert: [], opp: [], left: [] }, hole: [], seams: [], faces: [], points: 0 }
+    if edge { m = d.connectivity()? } else {
+        let nf = d.varint()?
+        m.points = d.varint()?
+        let how = d.byte()?
+        if nf > 500000000 || m.points > 3 * std.num.max(nf, 1) + 4294967296 { fail draco_bad() }
+        if how == 0 {
+            let last: i64 = 0
+            for v in d.values(3 * nf, 1)? { let k = (v >> 1).to_i64(); last = last + (if v & 1 == 1 { -k } else { k }); if last < 0 || last >= m.points.to_i64() { fail draco_bad() }; m.faces.push(last.to_u64()) }
+        } else {
+            let wide: u64 = if m.points < 256 { 1 } else if m.points < 65536 { 2 } else { 4 }
+            for _i in 0..3 * nf {
+                let v = if m.points >= 65536 && m.points < 2097152 { d.varint()? } else { let at = d.take(wide)?; let x: u64 = 0; for k in 0..wide { x = x | (d.b[at + k].to_u64() << (8 * k)) }; x }
+                if v >= m.points { fail draco_bad() }
+                m.faces.push(v)
+            }
+        }
+    }
+    let nd = d.byte()?
+    // Which cut of the mesh, by corner or not, and the order of values.
+    let plans: Vec<(u64, bool, u64)> = []
+    if edge { for _i in 0..nd { let k = d.byte()?; let by_corner = d.byte()? == 1; let way = d.byte()?; if (k < 128 && k >= m.seams.len()) || (by_corner && k >= 128) || way > 1 || (by_corner && way == 1) { fail draco_bad() }; plans.push((k, by_corner, way)) } }
+    let heads: Vec<Vec<DracoHead>> = []
+    for _i in 0..nd {
+        let n = d.varint()?
+        if n == 0 || n > d.b.len() { fail draco_bad() }
+        let l: Vec<DracoHead> = []
+        for _k in 0..n { let kind = d.byte()?; let type_ = d.byte()?; let parts = d.byte()?; let _ = d.byte()?; if parts == 0 || parts > 16 { fail draco_bad() }; l.push(DracoHead { kind, type_, parts, id: d.varint()?, coder: 0 }) }
+        for k in 0..n { l[k].coder = d.byte()? }
+        heads.push(l)
+    }
+    let out: Vec<DracoData> = []
+    for i in 0..nd {
+        let t = Corners { vert: [], opp: [], left: [] }
+        let o = Order3 { corner: [], value: [] }
+        let of_point: Vec<u64> = []
+        let n = m.points
+        if edge {
+            t = if plans[i].1 { let s = m.seams[plans[i].0].t.view_corners(); s } else { m.t.view_corners() }
+            o = if plans[i].2 == 1 { by_degree(t)? } else { depth_first(t)? }
+            n = o.corner.len()
+            of_point = Vec.filled<u64>(m.points, 0)
+            for c in 0..t.vert.len() { let k = o.value[t.at(c)?]; if k == NOWHERE || m.faces[c] >= m.points { fail draco_bad() }; of_point[m.faces[c]] = k }
+        } else { for k in 0..n { of_point.push(k) } }
+        let first = out.len()
+        for h in heads[i] { out.push(d.attribute(h, n, edge, t, o, of_point, m.faces, out)?) }
+        // Scales come after all the values of the group.
+        for k in 0..heads[i].len() {
+            let h = heads[i][k].coder
+            let q = first + k
+            if h == 2 {
+                let low: Vec<f64> = []
+                for _j in 0..out[q].parts { low.push(d.float()?) }
+                let span = d.float()?
+                let bits = d.byte()?
+                if bits < 1 || bits > 30 { fail draco_bad() }
+                let step = span / ((1u64 << bits) - 1).to_f64()
+                for j in 0..out[q].whole.len() { out[q].value.push(out[q].whole[j].to_f64() * step + low[j % low.len()]) }
+            } else if h == 3 { let _ = d.byte()? } else if h == 1 {
+                // Integers keep the size of their type.
+                let ty = heads[i][k].type_
+                for x in out[q].whole.clone() { out[q].value.push(if ty == 2 { (x & 255).to_f64() } else if ty == 4 { (x & 65535).to_f64() } else if ty == 6 { (x & 4294967295).to_f64() } else { x.to_f64() }) }
+            }
+        }
+    }
+    (m.faces.clone(), m.points, out)
+}
+
+fn Corners.view_corners(t: Corners) -> Corners { Corners { vert: t.vert.clone(), opp: t.opp.clone(), left: t.left.clone() } }
+
+fn DracoIn.attribute(mut d: DracoIn, h: DracoHead, n: u64, edge: bool, t: Corners, o: Order3, of_point: Vec<u64>, faces: Vec<u64>, known: Vec<DracoData>) -> DracoData fails { Bad } {
+    let out = DracoData { kind: h.kind, id: h.id, parts: h.parts, value: [], of_point: of_point.clone(), whole: [] }
+    if h.coder == 0 {
+        let size: u64 = if h.type_ == 1 || h.type_ == 2 || h.type_ == 11 { 1 } else if h.type_ == 3 || h.type_ == 4 { 2 } else if h.type_ == 7 || h.type_ == 8 || h.type_ == 10 { 8 } else { 4 }
+        for _i in 0..n * h.parts {
+            let at = d.take(size)?
+            out.value.push(if h.type_ == 9 { f32_at(d.b, at) } else if h.type_ == 10 { std.f64.from_bits(u64_at(d.b, at)?) } else if size == 1 { d.b[at].to_f64() } else if size == 2 { u16_at(d.b, at).to_f64() } else if size == 4 { u32_at(d.b, at).to_f64() } else { u64_at(d.b, at)?.to_f64() })
+        }
+        return out
+    }
+    if h.coder > 3 { fail draco_bad() }
+    // Normals are stored as two numbers.
+    let parts: u64 = if h.coder == 3 { 2 } else { h.parts }
+    let scheme = d.byte()?
+    let change: u64 = 255
+    if scheme != 254 { change = d.byte()? }
+    let raw: Vec<u64> = []
+    if d.byte()? > 0 { raw = d.values(n * parts, parts)? } else {
+        let size = d.byte()?
+        if size == 0 || size > 4 { fail draco_bad() }
+        for _i in 0..n * parts { let at = d.take(size)?; let x: u64 = 0; for k in 0..size { x = x | (d.b[at + k].to_u64() << (8 * k)) }; raw.push(x) }
+    }
+    let c: Vec<i64> = []
+    for x in raw { c.push(if change == 2 || change == 3 { x.to_i64() } else if x & 1 == 1 { -1 - (x >> 1).to_i64() } else { (x >> 1).to_i64() }) }
+    if scheme == 254 { out.whole = c; return out }
+    if h.coder == 3 || change == 2 || change == 3 {
+        // Not needed: normals are computed again. Step over their settings.
+        let _ = d.int()?
+        let _ = d.int()?
+        if scheme == 6 { let _ = d.bits()? }
+        out.whole = c
+        return out
+    }
+    if change != 1 { fail draco_bad() }
+    let crease: Vec<Vec<bool>> = []
+    let facing: Vec<bool> = []
+    if edge && scheme == 4 {
+        for _i in 0..4 { let k = d.varint()?; if k > t.vert.len() { fail draco_bad() }; let l: Vec<bool> = []; if k > 0 { let q = d.bits()?; for _j in 0..k { l.push(q.next(d.b)) } }; crease.push(l) }
+    } else if edge && scheme == 5 {
+        let k = d.int()?
+        if k < 0 || k.to_u64() > n * parts { fail draco_bad() }
+        let q = d.bits()?
+        let up = true
+        for _j in 0..k { if !q.next(d.b) { up = !up }; facing.push(up) }
+    } else if edge && scheme != 0 && scheme != 1 { fail Bad { msg: "this Draco file uses a prediction (${scheme}) that is out of use" } }
+    let (low, high) = (d.int()?, d.int()?)
+    if low > high { fail draco_bad() }
+    let span = high - low + 1
+    let v: Vec<i64> = []
+    let spent: [u64; 4] = [0; 4]
+    // Texture coordinates follow the shape of the positions.
+    let place: Option<u64> = .None
+    if scheme == 5 && edge { for k in 0..known.len() { if known[k].kind == 0 { place = .Some(k) } }; if place.is_none() || parts != 2 { fail draco_bad() } }
+    for i in 0..n {
+        let guess = Vec.filled<i64>(parts, 0)
+        if i > 0 { for k in 0..parts { guess[k] = v[(i - 1) * parts + k] } }
+        if edge && scheme == 1 && i > 0 {
+            if parallelogram(t, o, v, parts, i, o.corner[i]) is .Some(g) { guess = g }
+        } else if edge && scheme == 4 && i > 0 {
+            let start = o.corner[i]
+            let q = start
+            let left = true
+            let found: Vec<Vec<i64>> = []
+            while q != NOWHERE {
+                if parallelogram(t, o, v, parts, i, q) is .Some(g) { found.push(g); if found.len() == 4 { break } }
+                q = if left { t.swing_left(q) } else { t.swing_right(q) }
+                if q == start { break }
+                if q == NOWHERE && left { left = false; q = t.swing_right(start) }
+            }
+            let sum = Vec.filled<i64>(parts, 0)
+            let used: i64 = 0
+            for g in found { let k = found.len() - 1; if spent[k] >= crease[k].len() { fail draco_bad() }; let skip = crease[k][spent[k]]; spent[k] = spent[k] + 1; if !skip { used = used + 1; for j in 0..parts { sum[j] = wrap32(sum[j] + g[j]) } } }
+            if used > 0 { for j in 0..parts { guess[j] = sum[j] / used } }
+        } else if edge && scheme == 5 {
+            guess = d.uv_guess(t, o, v, i, faces, known[place.unwrap_or(0)], mut facing)?
+        }
+        for k in 0..parts {
+            let x = std.num.clamp(guess[k], low, high) + c[i * parts + k]
+            if x > high { x = x - span } else if x < low { x = x + span }
+            v.push(wrap32(x))
+        }
+    }
+    out.whole = v
+    out
+}
+
+// The fourth corner of the parallelogram over the face across the edge.
+fn parallelogram(t: Corners, o: Order3, v: Vec<i64>, parts: u64, i: u64, c: u64) -> Option<Vec<i64>> {
+    let q = t.across(c)
+    if q == NOWHERE { return .None }
+    let (a, b, e) = (o.value[t.vert[q]], o.value[t.vert[corner_next(q)]], o.value[t.vert[corner_prev(q)]])
+    if a >= i || b >= i || e >= i { return .None }
+    let out: Vec<i64> = []
+    for k in 0..parts { out.push(wrap32(v[b * parts + k] + v[e * parts + k] - v[a * parts + k])) }
+    .Some(out)
+}
+
+fn DracoData.point(p: DracoData, o: Order3, faces: Vec<u64>, k: u64) -> [i64; 3] fails { Bad } { let e = 3 * p.of_point[faces[o.corner[k]]]; if e + 3 > p.whole.len() { fail draco_bad() }; [p.whole[e], p.whole[e + 1], p.whole[e + 2]] }
+
+fn DracoIn.uv_guess(d: DracoIn, t: Corners, o: Order3, v: Vec<i64>, i: u64, faces: Vec<u64>, pos: DracoData, mut facing: Vec<bool>) -> Vec<i64> fails { Bad } {
+    let c = o.corner[i]
+    let (n, p) = (o.value[t.at(corner_next(c))?], o.value[t.at(corner_prev(c))?])
+    if p < i && n < i {
+        let (nu, nv, pu, pv) = (v[2 * n], v[2 * n + 1], v[2 * p], v[2 * p + 1])
+        if nu == pu && nv == pv { return [pu, pv] }
+        if pos.parts != 3 || pos.whole.len() < 3 { fail draco_bad() }
+        let (tip, a, b) = (pos.point(o, faces, i)?, pos.point(o, faces, n)?, pos.point(o, faces, p)?)
+        let e: [i64; 3] = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
+        let len = (e[0].wrapping_mul(e[0])).wrapping_add(e[1].wrapping_mul(e[1])).wrapping_add(e[2].wrapping_mul(e[2]))
+        if len > 0 {
+            let along = e[0].wrapping_mul(tip[0] - a[0]).wrapping_add(e[1].wrapping_mul(tip[1] - a[1])).wrapping_add(e[2].wrapping_mul(tip[2] - a[2]))
+            let (du, dv) = (pu - nu, pv - nv)
+            let (xu, xv) = (nu.wrapping_mul(len).wrapping_add(du.wrapping_mul(along)), nv.wrapping_mul(len).wrapping_add(dv.wrapping_mul(along)))
+            let far: i64 = 0
+            for k in 0..3 { let q = tip[k] - (a[k] + along.wrapping_mul(e[k]) / len); far = far.wrapping_add(q.wrapping_mul(q)) }
+            let k = int_root(far.wrapping_mul(len).to_u64()).to_i64()
+            let (cu, cv) = (dv.wrapping_mul(k), (0 - du).wrapping_mul(k))
+            if facing.is_empty() { fail draco_bad() }
+            let up = facing[facing.len() - 1]
+            facing.truncate(facing.len() - 1)
+            return [wrap32((if up { xu.wrapping_add(cu) } else { xu.wrapping_sub(cu) }) / len), wrap32((if up { xv.wrapping_add(cv) } else { xv.wrapping_sub(cv) }) / len)]
+        }
+    }
+    let k = if n < i { n } else if i > 0 { i - 1 } else { return [0, 0] }
+    [v[2 * k], v[2 * k + 1]]
+}

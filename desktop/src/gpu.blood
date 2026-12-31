@@ -8,7 +8,9 @@ extern service Sdl {
     fn poll_view(mut out: [f32]) = "sculta_poll_view"
     fn delay(ms: u32) = "sculta_delay"
     fn wgpu_init(win: u64, width: u32, height: u32, vertices: [f32]) -> u64 = "sculta_wgpu_init"
-    fn wgpu_set_images(ctx: u64, size: u32, colors: u64, pixels: [u8]) -> i32 = "sculta_wgpu_set_images"
+    fn wgpu_set_images(ctx: u64, size: u32, colors: [u8], pixels: [u8]) -> i32 = "sculta_wgpu_set_images"
+    fn wgpu_set_env(ctx: u64, width: u32, height: u32, pixels: [f32]) -> i32 = "sculta_wgpu_set_env"
+    fn wgpu_set_glass(ctx: u64, counts: [u32], centers: [f32]) -> i32 = "sculta_wgpu_set_glass"
     fn wgpu_render_frame(ctx: u64, params: [f32]) -> i32 = "sculta_wgpu_render_frame"
     fn wgpu_capture(ctx: u64, params: [f32], mut out: [u8]) -> i32 = "sculta_wgpu_capture"
     fn wgpu_shutdown(ctx: u64) = "sculta_wgpu_shutdown"
@@ -20,10 +22,14 @@ fn push3(mut out: Vec<f32>, v: sculta_core.Vec3) {
     out.push(v.z.to_f32())
 }
 
-// Twenty-two floats per vertex, in the layout documented in wgpu_shim.c. See-through
-// faces come last so they blend over the rest.
-fn vertices(s: sculta_core.Scene, floor: bool) -> Vec<f32> {
-    let out: Vec<f32> = []
+// Triangles for the GPU: the solid ones, then those of each see-through part.
+struct Load { data: Vec<f32>, counts: Vec<u32>, centers: Vec<f32> }
+
+fn passing(m: sculta_core.Material) -> f64 { std.f64.max(m.transmission, 1.0 - m.alpha) }
+
+// Twenty-five floats per vertex, in the layout documented in wgpu_shim.c.
+fn load_scene(s: sculta_core.Scene, floor: bool) -> Load {
+    let l = Load { data: [], counts: [], centers: [] }
     let b = s.bounds()
     if floor && !b.is_empty() {
         let size = b.size().len()
@@ -31,43 +37,51 @@ fn vertices(s: sculta_core.Scene, floor: bool) -> Vec<f32> {
         let r = size * 24.0
         let z = b.min.z - size * 1e-4
         for q in [0u64, 1, 2, 0, 2, 3] {
-            push3(mut out, sculta_core.v3(c.x + (if q == 1 || q == 2 { r } else { -r }), c.y + (if q >= 2 { r } else { -r }), z))
-            push3(mut out, sculta_core.v3(0.0, 0.0, 1.0))
-            push3(mut out, sculta_core.v3(0.42, 0.42, 0.43))
-            push3(mut out, sculta_core.v3(0.6, 0.0, 0.0))
-            push3(mut out, sculta_core.v3(-1.0, 0.0, 0.0))
-            out.push(1.0f32)
-            for v in [0.0f32, 0.0f32, -1.0f32, -1.0f32, -1.0f32, -1.0f32] { out.push(v) }
+            push3(mut l.data, sculta_core.v3(c.x + (if q == 1 || q == 2 { r } else { -r }), c.y + (if q >= 2 { r } else { -r }), z))
+            push3(mut l.data, sculta_core.v3(0.0, 0.0, 1.0))
+            push3(mut l.data, sculta_core.v3(0.42, 0.42, 0.43))
+            push3(mut l.data, sculta_core.v3(0.6, 0.0, 0.0))
+            push3(mut l.data, sculta_core.v3(-1.0, 0.0, 0.0))
+            for v in [1.0f32, 0.0f32, 0.0f32, -1.0f32, -1.0f32, -1.0f32, -1.0f32, 0.0f32, 1.5f32, 0.0f32] { l.data.push(v) }
         }
     }
     let pics = sculta_core.used_images(s)
     for pass in 0..2 {
         for it in s.items {
+            let any = false
+            for t in it.mesh.tris { if (passing(s.materials[t.mat]) > 0.0) == (pass == 1) { any = true; break } }
+            if !any { continue }
             let n = sculta_core.corner_normals(it.mesh, it.smooth)
+            let from = l.data.len()
+            let size = it.mesh.diag().to_f32()
             for i in 0..it.mesh.tris.len() {
                 let t = it.mesh.tris[i]
                 let m = s.materials[t.mat]
-                let alpha = std.f64.min(m.alpha, 1.0 - 0.85 * m.transmission)
-                if (alpha < 1.0) != (pass == 1) { continue }
+                let clear = passing(m)
+                if (clear > 0.0) != (pass == 1) { continue }
                 for k in 0..3 {
-                    push3(mut out, it.mesh.positions[[t.a, t.b, t.c][k]])
-                    push3(mut out, n[i * 3 + k])
-                    push3(mut out, m.color.linear().mul(sculta_core.unpack_color([t.tint.a, t.tint.b, t.tint.c][k]).linear()))
-                    push3(mut out, sculta_core.v3(m.roughness, m.metallic, if m.pattern == "wood" { -m.pattern_scale } else if m.pattern == "checker" { m.pattern_scale } else { 0.0 }))
-                    push3(mut out, m.emissive.linear().scale(m.emissive_strength))
-                    out.push(alpha.to_f32())
+                    push3(mut l.data, it.mesh.positions[[t.a, t.b, t.c][k]])
+                    push3(mut l.data, n[i * 3 + k])
+                    push3(mut l.data, m.color.linear().mul(sculta_core.unpack_color([t.tint.a, t.tint.b, t.tint.c][k]).linear()))
+                    push3(mut l.data, sculta_core.v3(m.roughness, m.metallic, if m.pattern == "wood" { -m.pattern_scale } else if m.pattern == "checker" { m.pattern_scale } else { 0.0 }))
+                    push3(mut l.data, m.emissive.linear().scale(m.emissive_strength))
+                    l.data.push(1.0f32)
                     let uv = [t.uv.a, t.uv.b, t.uv.c][k]
-                    out.push(uv.x.to_f32())
-                    out.push((1.0 - uv.y).to_f32())
-                    for id in [m.texture, m.normal_map, m.rough_map, m.emissive_map] { out.push(if id == sculta_core.NO_IMAGE { -1.0f32 } else { layer_of(pics, id) }) }
+                    l.data.push(uv.x.to_f32())
+                    l.data.push((1.0 - uv.y).to_f32())
+                    for id in [m.texture, m.normal_map, m.rough_map, m.emissive_map] { l.data.push(if id == sculta_core.NO_IMAGE { -1.0f32 } else { layer_of(pics, id) }) }
+                    l.data.push(clear.to_f32())
+                    l.data.push(m.ior.to_f32())
+                    l.data.push(size)
                 }
             }
+            if pass == 1 { l.counts.push(((l.data.len() - from) / 25).to_u32()); push3(mut l.centers, it.mesh.bounds().center()) }
         }
     }
-    out
+    l
 }
 
-fn params(s: sculta_core.Scene, cam: sculta_core.Camera, floor: bool) -> Vec<f32> {
+fn params(s: sculta_core.Scene, cam: sculta_core.Camera, floor: bool, o: sculta_core.RenderOptions) -> Vec<f32> {
     let out: Vec<f32> = []
     let b = s.bounds()
     let sun = s.sun.unwrap_or(sculta_core.default_sun())
@@ -79,6 +93,9 @@ fn params(s: sculta_core.Scene, cam: sculta_core.Camera, floor: bool) -> Vec<f32
     push3(mut out, b.center())
     out.push((b.size().len() * 0.5).to_f32())
     out.push(if floor { 1.0f32 } else { 0.0f32 })
+    out.push(o.exposure.to_f32())
+    out.push(if o.mode == "wire" { 1.0f32 } else { 0.0f32 })
+    out.push(if o.transparent { 1.0f32 } else { 0.0f32 })
     out
 }
 
@@ -94,71 +111,106 @@ fn send_images(ctx: u64, s: sculta_core.Scene) -> bool needs { Sdl } {
     if pics.is_empty() { return true }
     let side: u64 = 1
     for id in pics { side = std.num.max(side, std.num.max(s.images[id].width, s.images[id].height)) }
-    // A power of two, within 2048 pixels and about 256 MB in all.
+    // A power of two, within 4096 pixels and about 1 GB in all.
     let size: u64 = 1
-    while size < side && size < 2048 && size * size * 16 * pics.len() <= 268435456 { size = size * 2 }
+    while size < side && size < 4096 && size * size * 16 * pics.len() <= 1073741824 { size = size * 2 }
     let px: Vec<u8> = []
-    // One bit per layer that holds colors.
-    let colors: u64 = 0
+    // One byte per layer: 1 for colors, 0 for plain numbers.
+    let colors: Vec<u8> = []
     for k in 0..pics.len() {
         let color = false
         for m in s.materials { if m.texture == pics[k] || m.emissive_map == pics[k] { color = true } }
-        if color { colors = colors | (1u64 << k) }
+        colors.push(if color { 1u8 } else { 0u8 })
         px.push_bytes(s.images[pics[k]].square(size, color))
     }
     Sdl.wgpu_set_images(ctx, size.to_u32(), colors, px) == 0
 }
 
-// One frame rendered off screen, as RGBA bytes.
-pub fn capture(s: sculta_core.Scene, o: sculta_core.RenderOptions) -> Vec<u8> needs { Sdl } fails { sculta_core.Bad } {
-    let cam = sculta_core.camera_for(s, o.view, o.width.to_f64() / o.height.to_f64())?
-    let floor = o.ground && cam.eye.z > s.bounds().min.z
-    let v = vertices(s, floor)
-    let ctx = Sdl.wgpu_init(0, o.width.to_u32(), o.height.to_u32(), v)
-    if ctx == 0 { fail sculta_core.Bad { msg: "no GPU available through wgpu" } }
-    if !send_images(ctx, s) { Sdl.wgpu_shutdown(ctx); fail sculta_core.Bad { msg: "the GPU rejected the textures" } }
-    let out = Vec.filled<u8>(o.width * o.height * 4, 0u8)
-    let p = params(s, cam, floor)
+// Send the scene to the card, for a window or for a picture (window 0).
+fn open_scene(win: u64, w: u64, h: u64, s: sculta_core.Scene, l: Load, o: sculta_core.RenderOptions, floor: bool) -> u64 needs { Sdl } fails { sculta_core.Bad } {
+    let ctx = Sdl.wgpu_init(win, w.to_u32(), h.to_u32(), l.data)
+    if ctx == 0 { fail sculta_core.Bad { msg: "no GPU can draw this scene at this size through wgpu; the render command needs none" } }
+    let bad = ""
+    if !send_images(ctx, s) { bad = "the textures" }
+    if bad.is_empty() && !l.counts.is_empty() && Sdl.wgpu_set_glass(ctx, l.counts, l.centers) != 0 { bad = "the glass" }
+    if bad.is_empty() && o.env.width > 1 {
+        // Large surroundings are thinned to 8000 pixels.
+        let step = (std.num.max(o.env.width, o.env.height) + 7999) / 8000
+        let (ew, eh) = (std.num.max(o.env.width / step, 32), std.num.max(o.env.height / step, 1))
+        let px: Vec<f32> = []
+        for y in 0..eh { for x in 0..ew { push3(mut px, o.env.data[y * step * o.env.width + x * o.env.width / ew]); px.push(1.0f32) } }
+        // Then 17 rows of light by direction, in the first 32 columns.
+        let light = o.env.light(floor)
+        for y in 0..17 { for x in 0..ew { push3(mut px, light[y * 32 + x % 32]); px.push(1.0f32) } }
+        if Sdl.wgpu_set_env(ctx, ew.to_u32(), (eh + 17).to_u32(), px) != 0 { bad = "the surroundings" }
+    }
+    if !bad.is_empty() { Sdl.wgpu_shutdown(ctx); fail sculta_core.Bad { msg: "the GPU rejected ${bad}; the render command needs none" } }
+    ctx
+}
+
+fn shoot(ctx: u64, p: Vec<f32>, w: u64, h: u64) -> Vec<u8> needs { Sdl } fails { sculta_core.Bad } {
+    let out = Vec.filled<u8>(w * h * 4, 0u8)
     let rc = Sdl.wgpu_capture(ctx, p, mut out)
-    Sdl.wgpu_shutdown(ctx)
     if rc != 0 { fail sculta_core.Bad { msg: "GPU capture failed (code ${rc})" } }
+    out
+}
+
+// One frame rendered off screen, as RGBA bytes.
+pub fn capture(whole: sculta_core.Scene, o: sculta_core.RenderOptions) -> Vec<u8> needs { Sdl } fails { sculta_core.Bad } {
+    if o.samples > 0 { fail sculta_core.Bad { msg: "--samples is for the render command; gpu draws one frame" } }
+    let s = sculta_core.scene_for(whole, o)?
+    let quad = o.view == "quad"
+    let (w, h) = if quad { (o.width / 2, o.height / 2) } else { (o.width, o.height) }
+    let views: Vec<str> = if quad { ["front", "right", "top", "iso"] } else { [o.view.clone()] }
+    let cams: Vec<sculta_core.Camera> = []
+    for v in views { cams.push(sculta_core.camera_for(s, v, w.to_f64() / h.to_f64())?) }
+    let floor = o.ground && !o.transparent && !quad && cams[0].eye.z > s.bounds().min.z
+    let l = load_scene(s, floor)
+    let ctx = open_scene(0, w, h, s, l, o, floor)?
+    let shots: Vec<Vec<u8>> = []
+    for c in cams {
+        shots.push(shoot(ctx, params(s, c, floor, o), w, h) catch { sculta_core.Bad { msg } => { Sdl.wgpu_shutdown(ctx); fail sculta_core.Bad { msg } } })
+    }
+    Sdl.wgpu_shutdown(ctx)
+    if !quad { return shots[0].clone() }
+    let out = Vec.filled<u8>(o.width * o.height * 4, 255u8)
+    for i in 0..4 { sculta_core.place_panel(mut out, o.width, shots[i], w, h, i) }
     out
 }
 
 // Interactive window: drag or arrows orbit, wheel or +/- zooms, space spins.
 // `frames` above 0 closes the window after that many frames.
-pub fn view(s: sculta_core.Scene, view_name: str, floor: bool, frames: u64) needs { Sdl } fails { sculta_core.Bad } {
-    let start = sculta_core.camera_for(s, view_name, 4.0 / 3.0)?
+pub fn view(whole: sculta_core.Scene, o: sculta_core.RenderOptions, frames: u64) needs { Sdl } fails { sculta_core.Bad } {
+    if o.view == "quad" { fail sculta_core.Bad { msg: "the window shows one view; quad is for render and gpu" } }
+    let s = sculta_core.scene_for(whole, o)?
+    let start = sculta_core.camera_for(s, o.view, 4.0 / 3.0)?
+    let l = load_scene(s, o.ground)
     if Sdl.init_video() != 0 { fail sculta_core.Bad { msg: "cannot open the display" } }
     let win = Sdl.create_window(c"sculta-blood", 1080, 810)
     if win == 0 { Sdl.quit(); fail sculta_core.Bad { msg: "cannot open a window" } }
-    let v = vertices(s, floor)
-    let ctx = Sdl.wgpu_init(win, 1080, 810, v)
-    if ctx == 0 { Sdl.destroy_window(win); Sdl.quit(); fail sculta_core.Bad { msg: "no GPU surface for this window" } }
-    let ok = send_images(ctx, s)
-    if ok {
-        let arm = start.eye.sub(start.target)
-        let dist = arm.len()
-        let turn = std.f64.atan2(arm.y, arm.x)
-        let tilt = std.f64.asin(std.f64.clamp(arm.z / dist, -1.0, 1.0))
-        let spin = false
-        let shown: u64 = 0
-        while frames == 0 || shown < frames {
-            let input = Vec.filled<f32>(5, 0.0f32)
-            Sdl.poll_view(mut input)
-            if input[0] != 0.0f32 { break }
-            if input[4] != 0.0f32 { spin = !spin }
-            turn = turn + input[1].to_f64() + (if spin { 0.01 } else { 0.0 })
-            tilt = std.f64.clamp(tilt + input[2].to_f64(), -1.5, 1.5)
-            dist = dist * (0.0 - input[3].to_f64()).exp()
-            let d = sculta_core.v3(tilt.cos() * turn.cos(), tilt.cos() * turn.sin(), tilt.sin())
-            let _ = Sdl.wgpu_render_frame(ctx, params(s, sculta_core.Camera { eye: start.target.add(d.scale(dist)), target: start.target, fov: start.fov }, floor))
-            Sdl.delay(8)
-            shown = shown + 1
-        }
+    let ctx = open_scene(win, 1080, 810, s, l, o, o.ground) catch { sculta_core.Bad { msg } => { Sdl.destroy_window(win); Sdl.quit(); fail sculta_core.Bad { msg } } }
+    let look = o.clone()
+    look.transparent = false
+    let arm = start.eye.sub(start.target)
+    let dist = arm.len()
+    let turn = std.f64.atan2(arm.y, arm.x)
+    let tilt = std.f64.asin(std.f64.clamp(arm.z / dist, -1.0, 1.0))
+    let spin = false
+    let shown: u64 = 0
+    while frames == 0 || shown < frames {
+        let input = Vec.filled<f32>(5, 0.0f32)
+        Sdl.poll_view(mut input)
+        if input[0] != 0.0f32 { break }
+        if input[4] != 0.0f32 { spin = !spin }
+        turn = turn + input[1].to_f64() + (if spin { 0.01 } else { 0.0 })
+        tilt = std.f64.clamp(tilt + input[2].to_f64(), -1.5, 1.5)
+        dist = dist * (0.0 - input[3].to_f64()).exp()
+        let d = sculta_core.v3(tilt.cos() * turn.cos(), tilt.cos() * turn.sin(), tilt.sin())
+        let _ = Sdl.wgpu_render_frame(ctx, params(s, sculta_core.Camera { eye: start.target.add(d.scale(dist)), target: start.target, fov: start.fov }, o.ground, look))
+        Sdl.delay(8)
+        shown = shown + 1
     }
     Sdl.wgpu_shutdown(ctx)
     Sdl.destroy_window(win)
     Sdl.quit()
-    if !ok { fail sculta_core.Bad { msg: "the GPU rejected the textures" } }
 }

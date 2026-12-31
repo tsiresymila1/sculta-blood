@@ -7,19 +7,22 @@ pub struct Imported {
     // The parts that make up the mesh, for formats that name them.
     parts: Vec<Piece> = []
     notes: Vec<str> = []
+    // Places of the groups, when asked for.
+    frames: Vec<(str, Affine)> = []
 }
 
 // One named part of a file. The group is a path such as "robot/arm".
 pub struct Piece { name: str, group: str, mesh: Mesh }
 
-pub const SCENE_FORMATS: str = "step, stp, glb, fbx, dae"
+pub const SCENE_FORMATS: str = "step, stp, glb, gltf, fbx, dae, obj, 3mf, amf, x3d, wrl, usda, usdc, usd, usdz, dxf"
 
 fn joined_path(a: str, b: str) -> str { if a.is_empty() { b.clone() } else if b.is_empty() { a.clone() } else { "${a}/${b}" } }
 
-pub const IMPORT_FORMATS: str = "glb, fbx, dae, obj, stl, 3mf, step, stp, ply, off"
+pub const IMPORT_FORMATS: str = "glb, gltf, fbx, dae, obj, stl, 3mf, amf, step, stp, usda, usdc, usd, usdz, x3d, wrl, vox, ply, off"
 
 pub fn extension(path: str) -> str {
     let parts = path.split(".")
+    if parts.len() < 2 { return "" }
     let e = parts[parts.len() - 1].clone()
     let out = ""
     for b in std.bytes.of_str(e) { if b < 128u8 { out.push_byte(if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }) } }
@@ -27,16 +30,21 @@ pub fn extension(path: str) -> str {
 }
 
 // Read a mesh file. Coordinates end up in scene units, Z up.
-pub fn import_file(path: str, bytes: Vec<u8>, unit: f64, segs: u64 = 32) -> Imported fails { Bad } {
+pub fn import_file(path: str, bytes: Vec<u8>, unit: f64, segs: u64 = 32, side: Side = Side {}) -> Imported fails { Bad } {
     let e = extension(path)
-    let out = if e == "stl" { import_stl(bytes)? } else if e == "obj" { import_obj(bytes)? } else if e == "ply" { import_ply(bytes)? } else if e == "off" { import_off(bytes)? } else if e == "glb" { import_glb(bytes, unit)? } else if e == "3mf" { import_3mf(bytes, unit)? } else if e == "fbx" { import_fbx(bytes, unit)? } else if e == "dae" { import_dae(bytes, unit)? } else if e == "step" || e == "stp" { import_step(bytes, unit, segs)? } else { fail Bad { msg: "cannot import '${path}': supported formats are ${IMPORT_FORMATS}, and ${OUTLINE_FORMATS} as profiles" } }
-    if out.mesh.tris.is_empty() { fail Bad { msg: "'${path}' contains no triangles" } }
-    if out.mesh.tris.len() > 2000000 { fail Bad { msg: "'${path}' has more than 2000000 triangles" } }
+    if side.pose.is_some() && e != "glb" && e != "gltf" { fail Bad { msg: "time= holds the animation of a glb or gltf file; '${path}' is neither" } }
+    if side.frames && e != "glb" && e != "gltf" { fail Bad { msg: "frames=true reads the groups of a glb or gltf file; '${path}' is neither" } }
+    let out = if e == "stl" { import_stl(bytes)? } else if e == "obj" { import_obj(bytes, side)? } else if e == "ply" { import_ply(bytes)? } else if e == "off" { import_off(bytes)? } else if e == "glb" { import_glb(bytes, unit, side)? } else if e == "gltf" { import_glb(bytes, unit, side)? } else if e == "3mf" { import_3mf(bytes, unit)? } else if e == "amf" { import_amf(bytes, unit)? } else if e == "fbx" { import_fbx(bytes, unit, side)? } else if e == "dae" { import_dae(bytes, unit, side)? } else if e == "x3d" { import_x3d(bytes, unit, segs, side)? } else if e == "wrl" { import_x3d(bytes, unit, segs, side)? } else if e == "vox" { import_vox(bytes)? } else if e == "usda" || e == "usdc" || e == "usd" { import_usd(bytes, unit, segs, side)? } else if e == "usdz" { import_usdz(bytes, unit, segs)? } else if e == "dxf" { import_dxf(bytes, unit)? } else if e == "step" { import_step(bytes, unit, segs)? } else if e == "stp" { import_step(bytes, unit, segs)? } else { fail Bad { msg: "cannot import '${path}': supported formats are ${IMPORT_FORMATS}, and ${OUTLINE_FORMATS} as profiles" } }
+    if out.mesh.tris.is_empty() { fail Bad { msg: "'${path}' contains no triangles${if out.notes.is_empty() { "" } else { ": ${std.text.join(out.notes, ", ")}" }}" } }
+    if out.mesh.tris.len() > 50000000 { fail Bad { msg: "'${path}' has more than 50 million triangles" } }
     if !valid_coordinates(out.mesh) { fail Bad { msg: "'${path}' has invalid coordinates or indices" } }
     // STEP solids are complete: parts that touch must stay apart.
     if e != "step" && e != "stp" { out.mesh = weld_closed(out.mesh); for i in 0..out.parts.len() { out.parts[i].mesh = weld_closed(out.parts[i].mesh) } }
     out
 }
+
+// Copies of a shape can make a small file very large.
+fn import_room(faces: u64) fails { Bad } { if faces > MOST_FACES { fail Bad { msg: "the file holds more than 50 million triangles" } } }
 
 fn plain(m: Mesh) -> Imported { Imported { mesh: m.clone(), materials: [default_material()] } }
 
@@ -81,31 +89,124 @@ fn import_stl(b: Vec<u8>) -> Imported fails { Bad } {
     plain(m)
 }
 
-fn import_obj(b: Vec<u8>) -> Imported fails { Bad } {
-    let m = Mesh.empty()
+// One "o" or "g" section at a time; parts share the vertex list of the file.
+fn import_obj(b: Vec<u8>, side: Side) -> Imported fails { Bad } {
+    let all = Mesh.empty()
+    let hues: Vec<u32> = []
+    let uvs: Vec<Vec2> = []
     let y_up = false
-    for line in text_of(b, "OBJ")?.lines() {
+    let mats: Vec<Material> = [default_material()]
+    let named: Map<str, u64> = Map.new()
+    let images: Vec<Image> = []
+    let notes: Vec<str> = []
+    // Name and faces of each section.
+    let parts: Vec<(str, Vec<Tri>)> = [("part", [])]
+    let mat: u64 = 0
+    // A backslash continues a line.
+    for line in text_of(b, "OBJ")?.replace("\\\r\n", " ").replace("\\\n", " ").lines() {
         if line.starts_with("# up: Y") { y_up = true }
         let w = words(line)
-        if w.len() >= 4 && w[0] == "v" { let _ = m.vertex(v3(read_num(w[1], "OBJ")?, read_num(w[2], "OBJ")?, read_num(w[3], "OBJ")?)) }
-        if w.len() >= 4 && w[0] == "f" {
-            let ids: Vec<u64> = []
+        if w.is_empty() { continue }
+        if w[0] == "v" && w.len() >= 4 {
+            let _ = all.vertex(v3(read_num(w[1], "OBJ")?, read_num(w[2], "OBJ")?, read_num(w[3], "OBJ")?))
+            if w.len() >= 7 { while hues.len() < all.positions.len() - 1 { hues.push(16777215u32) }; hues.push(pack_color(v3(read_num(w[4], "OBJ")?, read_num(w[5], "OBJ")?, read_num(w[6], "OBJ")?))) }
+        } else if w[0] == "vt" && w.len() >= 2 { uvs.push(v2(read_num(w[1], "OBJ")?, if w.len() > 2 { read_num(w[2], "OBJ")? } else { 0.0 })) } else if (w[0] == "o" || w[0] == "g") && w.len() > 1 {
+            let name = std.text.join(w.slice(1, w.len()), " ")
+            // "g" right after "o" repeats or details it.
+            if parts[parts.len() - 1].1.is_empty() { if w[0] == "o" || parts[parts.len() - 1].0 == "part" { parts[parts.len() - 1].0 = name } } else { parts.push((name, [])) }
+        } else if w[0] == "mtllib" {
+            let link = line.trim()[6..line.trim().len()].trim()
+            if side.find(link) is .Some(data) { read_mtl(text_of(data, "MTL")?, side.beside(link), mut mats, mut named, mut images, mut notes)? } else { notes.push("its materials '${link}' were not found beside it") }
+        } else if w[0] == "usemtl" && w.len() > 1 {
+            let name = std.text.join(w.slice(1, w.len()), " ")
+            mat = named.lookup(name).unwrap_or(mats.len())
+            if mat == mats.len() { let k = default_material(); k.name = name.clone(); mats.push(k); named.insert(name, mat) }
+        } else if w[0] == "f" && w.len() >= 4 {
+            let q = Polygon { ids: [], uvs: [], hues: [], mat }
             for i in 1..w.len() {
-                let x = std.num.parse_i64(w[i].split("/")[0]) catch { _ => fail bad_file("OBJ") }
-                let k = if x < 0 { m.positions.len().to_i64() + x } else { x - 1 }
-                if k < 0 || k >= m.positions.len().to_i64() { fail bad_file("OBJ") }
-                ids.push(k.to_u64())
+                let p = w[i].split("/")
+                let k = obj_index(p[0], all.positions.len())?
+                q.ids.push(k)
+                if p.len() > 1 && !p[1].is_empty() { q.uvs.push(uvs[obj_index(p[1], uvs.len())?]) }
+                if k < hues.len() { q.hues.push(hues[k]) }
             }
-            for i in 1..ids.len() - 1 { m.face(ids[0], ids[i], ids[i + 1]) }
+            all.tris = []
+            all.polygon(q)
+            for t in all.tris { parts[parts.len() - 1].1.push(t) }
         }
     }
-    plain(if y_up { m.rotate(0, 90.0) } else { m })
+    let list: Vec<Piece> = []
+    for p in parts {
+        if p.1.is_empty() { continue }
+        // Only the vertices in use, without a table of all of them per part.
+        let ids: Map<u64, u64> = Map.new()
+        let m = Mesh.empty()
+        for t in p.1 {
+            let q = t
+            for v in [t.a, t.b, t.c] { if !ids.contains(v) { ids.insert(v, m.vertex(all.positions[v])) } }
+            q.a = ids.lookup(t.a).unwrap_or(0)
+            q.b = ids.lookup(t.b).unwrap_or(0)
+            q.c = ids.lookup(t.c).unwrap_or(0)
+            m.tris.push(q)
+        }
+        if any_painted(m.tris) { for i in 0..m.tris.len() { let k = mats[m.tris[i].mat].clone(); if k.name == "default" { let id = named.lookup(" painted").unwrap_or(mats.len()); if id == mats.len() { mats.push(Material { name: "painted", color: v3(1.0, 1.0, 1.0) }); named.insert(" painted", id) }; m.tris[i].mat = id } } }
+        list.push(Piece { name: p.0.clone(), group: "", mesh: if y_up { m.rotate(0, 90.0) } else { m } })
+    }
+    let out = assembled(list, mats, images)
+    out.notes = notes
+    out
 }
+
+fn obj_index(t: str, n: u64) -> u64 fails { Bad } {
+    let x = std.num.parse_i64(t) catch { _ => fail bad_file("OBJ") }
+    let k = if x < 0 { n.to_i64() + x } else { x - 1 }
+    if k < 0 || k >= n.to_i64() { fail bad_file("OBJ") }
+    k.to_u64()
+}
+
+fn read_mtl(t: str, side: Side, mut mats: Vec<Material>, mut named: Map<str, u64>, mut images: Vec<Image>, mut notes: Vec<str>) fails { Bad } {
+    let at: u64 = 0
+    // Roughness given in physical terms wins over the old shininess.
+    let exact = false
+    for line in t.lines() {
+        let w = words(line)
+        if w.len() < 2 { continue }
+        if w[0] == "newmtl" {
+            let name = std.text.join(w.slice(1, w.len()), " ")
+            at = mats.len()
+            exact = false
+            mats.push(Material { name: name.clone(), color: v3(0.8, 0.8, 0.8) })
+            named.insert(name, at)
+            continue
+        }
+        if at == 0 { continue }
+        let three = w.len() >= 4 && w[1] != "spectral" && w[1] != "xyz"
+        if w[0].starts_with("map_") || w[0] == "norm" || w[0] == "bump" {
+            let key = w[0].lower()
+            if key == "map_kd" { mats[at].texture = side.picture(mtl_picture(w), mut images, mut notes) } else if key == "norm" { mats[at].normal_map = side.picture(mtl_picture(w), mut images, mut notes) } else if key == "map_ke" { mats[at].emissive_map = side.picture(mtl_picture(w), mut images, mut notes); if mats[at].emissive_map != NO_IMAGE && mats[at].emissive.len() == 0.0 { mats[at].emissive = v3(1.0, 1.0, 1.0) } } else if key == "map_pr" {
+                let k = side.picture(mtl_picture(w), mut images, mut notes)
+                if k != NO_IMAGE { images.push(images[k].as_roughness()); mats[at].rough_map = images.len() - 1; images[images.len() - 1].name = " rough ${k}" }
+            } else if key != "map_ka" && key != "map_ks" && key != "map_d" { let n = "${w[0]} pictures were left out"; if !notes.contains(n) { notes.push(n) } }
+            continue
+        }
+        let x = std.num.parse_f64(w[1]) catch { std.Malformed { .. } => continue }
+        if w[0] == "Kd" && three { mats[at].color = v3(std.f64.clamp(x, 0.0, 1.0), std.f64.clamp(read_num(w[2], "MTL")?, 0.0, 1.0), std.f64.clamp(read_num(w[3], "MTL")?, 0.0, 1.0)) } else if w[0] == "Ke" && three { mats[at].emissive = v3(std.f64.clamp(x, 0.0, 1.0), std.f64.clamp(read_num(w[2], "MTL")?, 0.0, 1.0), std.f64.clamp(read_num(w[3], "MTL")?, 0.0, 1.0)) } else if w[0] == "d" { mats[at].alpha = std.f64.clamp(x, 0.0, 1.0) } else if w[0] == "Tr" { mats[at].alpha = std.f64.clamp(1.0 - x, 0.0, 1.0) } else if w[0] == "Pr" { mats[at].roughness = std.f64.clamp(x, 0.0, 1.0); exact = true } else if w[0] == "Pm" { mats[at].metallic = std.f64.clamp(x, 0.0, 1.0) } else if w[0] == "Ni" && x >= 1.0 && x < 10.0 { mats[at].ior = x } else if w[0] == "Ns" && !exact { mats[at].roughness = std.f64.clamp((2.0 / (std.f64.max(x, 0.0) + 2.0)).sqrt(), 0.0, 1.0) }
+    }
+}
+
+fn any_painted(l: Vec<Tri>) -> bool { for t in l { if t.painted() { return true } }; false }
 
 fn import_off(b: Vec<u8>) -> Imported fails { Bad } {
     let rows: Vec<Vec<str>> = []
     for line in text_of(b, "OFF")?.lines() { let w = words(line.split("#")[0]); if !w.is_empty() { rows.push(w) } }
-    if rows.len() < 2 || !rows[0][0].ends_with("OFF") { fail bad_file("OFF") }
+    if rows.is_empty() || !rows[0][0].ends_with("OFF") { fail bad_file("OFF") }
+    // The counts may follow the keyword on its line.
+    let head = rows[0][0].clone()
+    if rows[0].len() >= 3 { let all: Vec<Vec<str>> = [[head.clone()], rows[0].slice(1, rows[0].len())]; for i in 1..rows.len() { all.push(rows[i].clone()) }; rows = all }
+    if rows.len() < 2 { fail bad_file("OFF") }
+    // Letters before OFF add columns: S texture, C color, N normal, 4 a weight.
+    let skip: u64 = (if head.contains("4") { 1 } else { 0 }) + (if head.contains("N") { 3 } else { 0 })
+    let hues: Vec<u32> = []
     let nv = read_num(rows[1][0], "OFF")?.to_u64()
     if rows[1].len() < 2 { fail bad_file("OFF") }
     let nf = read_num(rows[1][1], "OFF")?.to_u64()
@@ -115,26 +216,48 @@ fn import_off(b: Vec<u8>) -> Imported fails { Bad } {
         let w = rows[2 + i].view_of()
         if w.len() < 3 { fail bad_file("OFF") }
         let _ = m.vertex(v3(read_num(w[0], "OFF")?, read_num(w[1], "OFF")?, read_num(w[2], "OFF")?))
+        if head.contains("C") { if off_color(w, 3 + skip)? is .Some(c) { hues.push(c) } }
     }
+    let painted = false
     for i in 0..nf {
         let w = rows[2 + nv + i].view_of()
         let n = read_num(w[0], "OFF")?.to_u64()
         if n < 3 || w.len() < n + 1 { fail bad_file("OFF") }
         let ids: Vec<u64> = []
         for k in 1..=n { ids.push(read_num(w[k], "OFF")?.to_u64()) }
-        for k in 1..n - 1 { m.face(ids[0], ids[k], ids[k + 1]) }
+        for v in ids { if v >= nv { fail bad_file("OFF") } }
+        let q = Polygon { ids, uvs: [], hues: [], mat: 0 }
+        if off_color(w, n + 1)? is .Some(c) { painted = true; for _k in 0..n { q.hues.push(c) } } else if hues.len() == nv { painted = true; for v in q.ids { q.hues.push(hues[v]) } }
+        m.polygon(q)
     }
+    if painted { return Imported { mesh: m, materials: [Material { name: "painted", color: v3(1.0, 1.0, 1.0) }] } }
     plain(m)
+}
+
+// Channels from 0 to 255, or from 0 to 1 when they have a decimal point.
+fn off_color(w: [str], at: u64) -> Option<u32> fails { Bad } {
+    if at + 3 > w.len() { return .None }
+    let k = if w[at].contains(".") || w[at + 1].contains(".") || w[at + 2].contains(".") { 1.0 } else { 1.0 / 255.0 }
+    .Some(pack_color(v3(read_num(w[at], "OFF")?, read_num(w[at + 1], "OFF")?, read_num(w[at + 2], "OFF")?).scale(k)))
 }
 
 fn type_size(t: str) -> u64 {
     if t == "char" || t == "uchar" || t == "int8" || t == "uint8" { 1 } else if t == "short" || t == "ushort" || t == "int16" || t == "uint16" { 2 } else if t == "int" || t == "uint" || t == "float" || t == "int32" || t == "uint32" || t == "float32" { 4 } else if t == "double" || t == "float64" { 8 } else { 0 }
 }
 
-// One scalar of a binary little-endian PLY file.
-fn ply_value(b: [u8], at: u64, t: str) -> f64 fails { Bad } {
+// One scalar of a binary PLY file. Some programs store the high byte first.
+fn ply_value(all: [u8], from: u64, t: str, big: bool) -> f64 fails { Bad } {
     let n = type_size(t)
-    if n == 0 || at + n > b.len() { fail bad_file("PLY") }
+    if n == 0 || from + n > all.len() { fail bad_file("PLY") }
+    let b: [u8; 8] = [0u8; 8]
+    for i in 0..n { b[if big { n - 1 - i } else { i }] = all[from + i] }
+    let at: u64 = 0
+    // Signed whole numbers: two's complement.
+    if t == "char" || t == "int8" || t == "short" || t == "int16" || t == "int" || t == "int32" {
+        let x = if n == 1 { b[0].to_f64() } else if n == 2 { u16_at(b, 0).to_f64() } else { u32_at(b, 0).to_f64() }
+        let half = if n == 1 { 128.0 } else if n == 2 { 32768.0 } else { 2147483648.0 }
+        return if x >= half { x - 2.0 * half } else { x }
+    }
     if n == 1 { b[at].to_f64() } else if n == 2 { u16_at(b, at).to_f64() } else if n == 8 {
         std.f64.from_bits(u32_at(b, at).to_u64() | (u32_at(b, at + 4).to_u64() << 32))
     } else if t.starts_with("float") { f32_at(b, at) } else { u32_at(b, at).to_f64() }
@@ -147,6 +270,7 @@ fn import_ply(b: Vec<u8>) -> Imported fails { Bad } {
     if b.len() < 3 || end >= b.len() || std.bytes.find(b, 0, 3, "ply") != 0 { fail bad_file("PLY") }
     let at = std.bytes.find_byte(b, end, b.len(), 10u8) + 1
     let ascii = false
+    let big = false
     let nv: u64 = 0
     let nf: u64 = 0
     let props: Vec<Vec<PlyProp>> = [[], []]
@@ -154,7 +278,7 @@ fn import_ply(b: Vec<u8>) -> Imported fails { Bad } {
     for line in text_of(b[0..end], "PLY")?.lines() {
         let w = words(line)
         if w.len() >= 2 && w[0] == "format" {
-            if w[1] == "ascii" { ascii = true } else if w[1] != "binary_little_endian" { fail Bad { msg: "PLY format '${w[1]}' is not supported" } }
+            if w[1] == "ascii" { ascii = true } else if w[1] == "binary_big_endian" { big = true } else if w[1] != "binary_little_endian" { fail Bad { msg: "PLY format '${w[1]}' is not supported" } }
         }
         if w.len() == 3 && w[0] == "element" {
             let n = read_num(w[2], "PLY")?.to_u64()
@@ -178,11 +302,11 @@ fn import_ply(b: Vec<u8>) -> Imported fails { Bad } {
             for q in props[e] {
                 let n: u64 = 1
                 if !q.count.is_empty() {
-                    if ascii { if pos >= tokens.len() { fail bad_file("PLY") }; n = read_num(tokens[pos], "PLY")?.to_u64(); pos = pos + 1 } else { n = ply_value(b, pos, q.count)?.to_u64(); pos = pos + type_size(q.count) }
+                    if ascii { if pos >= tokens.len() { fail bad_file("PLY") }; n = read_num(tokens[pos], "PLY")?.to_u64(); pos = pos + 1 } else { n = ply_value(b, pos, q.count, big)?.to_u64(); pos = pos + type_size(q.count) }
                 }
                 let ids: Vec<u64> = []
                 for _k in 0..n {
-                    let x = if ascii { if pos >= tokens.len() { fail bad_file("PLY") }; read_num(tokens[pos], "PLY")? } else { ply_value(b, pos, q.kind)? }
+                    let x = if ascii { if pos >= tokens.len() { fail bad_file("PLY") }; read_num(tokens[pos], "PLY")? } else { ply_value(b, pos, q.kind, big)? }
                     pos = pos + (if ascii { 1 } else { type_size(q.kind) })
                     if q.name == "x" { p.x = x } else if q.name == "y" { p.y = x } else if q.name == "z" { p.z = x }
                     let level = if q.kind.starts_with("float") || q.kind == "double" { x } else if type_size(q.kind) == 2 { x / 65535.0 } else { x / 255.0 }
@@ -214,52 +338,125 @@ fn json_f64(v: std.json.Value, key: str, fallback: f64) -> f64 {
     fallback
 }
 
+fn json_word(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(s) { s.as_str().unwrap_or("") } else { "" } }
+
 fn json_list(v: std.json.Value, key: str) -> Vec<f64> {
     let out: Vec<f64> = []
     if v.get_view(key) is .Some(l) { for i in 0..l.len() { if l.at_view(i) is .Some(x) { out.push(x.as_f64().unwrap_or(0.0)) } } }
     out
 }
 
-struct Glb { json: std.json.Value, bin: Vec<u8>, mesh: Mesh, parts: Vec<Piece> }
+// All buffers in one run of bytes; `bases` tells where each one starts.
+struct Glb { json: std.json.Value, bin: Vec<u8>, bases: Vec<u64>, unpacked: Map<u64, (u64, u64)>, mesh: Mesh, parts: Vec<Piece>, side: Side, notes: Vec<str>, poses: Map<u64, NodePose>, places: Map<u64, Affine>, frames: Vec<(str, Affine)>, size: f64 }
 
 fn Glb.item(g: Glb, list: str, i: u64) -> std.json.Value fails { Bad } {
     if g.json.get_view(list) is .Some(l) { if l.at_view(i) is .Some(v) { return v.to_owned() } }
     fail bad_file("GLB")
 }
 
-// Accessor data: byte offset, stride, count, component type.
-// Coordinate stored as a float or as a normalized integer.
-fn unit_at(b: [u8], at: u64, kind: u64) -> f64 { if kind == 5126 { f32_at(b, at) } else if kind == 5123 { u16_at(b, at).to_f64() / 65535.0 } else { b[at].to_f64() / 255.0 } }
-
-fn Glb.accessor(g: Glb, id: u64, width: u64) -> (u64, u64, u64, u64) fails { Bad } {
-    let a = g.item("accessors", id)?
-    let kind = json_u64(a, "componentType", 0)
-    let size: u64 = if kind == 5126 || kind == 5125 { 4 } else if kind == 5123 { 2 } else if kind == 5121 { 1 } else { fail bad_file("GLB") }
-    if a.get_view("bufferView").is_none() || a.get_view("sparse").is_some() { fail Bad { msg: "sparse or compressed GLB meshes are not supported" } }
-    let v = g.item("bufferViews", json_u64(a, "bufferView", 0))?
-    let stride = std.num.max(json_u64(v, "byteStride", size * width), 1)
-    let at = json_u64(v, "byteOffset", 0) + json_u64(a, "byteOffset", 0)
-    let n = json_u64(a, "count", 0)
-    if n > g.bin.len() || stride > 4096 || at > g.bin.len() || (n > 0 && at + (n - 1) * stride + size * width > g.bin.len()) { fail bad_file("GLB") }
-    (at, stride, n, kind)
+// Range of a buffer view inside the joined buffers, and its stride.
+fn Glb.view(g: Glb, id: u64, tight: u64) -> (u64, u64, u64) fails { Bad } {
+    let v = g.item("bufferViews", id)?
+    if g.unpacked.lookup(id) is .Some(u) { return (u.0, u.1, std.num.max(json_u64(v, "byteStride", tight), 1)) }
+    let k = json_u64(v, "buffer", 0)
+    if k >= g.bases.len() { fail bad_file("glTF") }
+    let at = g.bases[k] + json_u64(v, "byteOffset", 0)
+    let n = json_u64(v, "byteLength", 0)
+    if at > g.bin.len() || n > g.bin.len() - at { fail bad_file("glTF") }
+    (at, n, std.num.max(json_u64(v, "byteStride", tight), 1))
 }
 
-// Embedded picture behind a texture reference; other storage is ignored.
-fn Glb.picture(g: Glb, owner: std.json.Value, key: str, mut images: Vec<Image>) -> u64 fails { Bad } {
+// Values of an accessor, `width` numbers per element. Integers become shares
+// of one when `unit` is set or the file says so.
+fn Glb.numbers(g: Glb, id: u64, width: u64, unit: bool) -> Vec<f64> fails { Bad } {
+    let a = g.item("accessors", id)?
+    let n = json_u64(a, "count", 0)
+    if n > 500000000 { fail bad_file("glTF") }
+    let normal = unit || (if a.get_view("normalized") is .Some(q) { q.as_bool().unwrap_or(false) } else { false })
+    let kind = json_u64(a, "componentType", 0)
+    let out: Vec<f64> = []
+    if a.get_view("bufferView").is_some() { out = g.block(json_u64(a, "bufferView", 0), json_u64(a, "byteOffset", 0), n, kind, width, normal)? } else {
+        if a.get_view("sparse").is_none() && n > 0 && g.bin.is_empty() { fail bad_file("glTF") }
+        if n * width > 100000000 { fail bad_file("glTF") }
+        out = Vec.filled<f64>(n * width, 0.0)
+    }
+    if a.get_view("sparse") is .Some(s) {
+        let k = json_u64(s, "count", 0)
+        let .Some(i) = s.get_view("indices") else { fail bad_file("glTF") }
+        let .Some(v) = s.get_view("values") else { fail bad_file("glTF") }
+        let at = g.block(json_u64(i, "bufferView", 0), json_u64(i, "byteOffset", 0), k, json_u64(i, "componentType", 0), 1, false)?
+        let to = g.block(json_u64(v, "bufferView", 0), json_u64(v, "byteOffset", 0), k, kind, width, normal)?
+        for j in 0..k { let q = at[j].to_u64(); if q >= n { fail bad_file("glTF") }; for c in 0..width { out[q * width + c] = to[j * width + c] } }
+    }
+    out
+}
+
+fn Glb.block(g: Glb, view_: u64, offset: u64, n: u64, kind: u64, width: u64, unit: bool) -> Vec<f64> fails { Bad } {
+    let size: u64 = if kind == 5126 || kind == 5125 { 4 } else if kind == 5123 || kind == 5122 { 2 } else if kind == 5121 || kind == 5120 { 1 } else { fail bad_file("glTF") }
+    let (from, len, stride) = g.view(view_, size * width)?
+    if stride > 4096 || n > len || offset > len || (n > 0 && offset + (n - 1) * stride + size * width > len) { fail bad_file("glTF") }
+    let out = Vec.with_capacity<f64>(n * width)
+    let b = g.bin.view_of()
+    for i in 0..n { for c in 0..width {
+        let at = from + offset + i * stride + c * size
+        out.push(if kind == 5126 { f32_at(b, at) } else if kind == 5125 { u32_at(b, at).to_f64() } else if kind == 5123 { u16_at(b, at).to_f64() / (if unit { 65535.0 } else { 1.0 }) } else if kind == 5121 { b[at].to_f64() / (if unit { 255.0 } else { 1.0 }) } else {
+            // Signed: two's complement.
+            let raw = if kind == 5122 { u16_at(b, at).to_f64() } else { b[at].to_f64() }
+            let half = if kind == 5122 { 32768.0 } else { 128.0 }
+            let x = if raw >= half { raw - 2.0 * half } else { raw }
+            if unit { std.f64.max(x / (half - 1.0), -1.0) } else { x }
+        })
+    } }
+    out
+}
+
+fn Glb.note(mut g: Glb, t: str) { if !g.notes.contains(t) { g.notes.push(t.clone()) } }
+
+// Picture behind a texture reference, embedded or beside the file.
+fn Glb.picture(mut g: Glb, owner: std.json.Value, key: str, mut images: Vec<Image>) -> u64 fails { Bad } {
     let .Some(r) = owner.get_view(key) else { return NO_IMAGE }
     let t = g.item("textures", json_u64(r, "index", 0))?
-    if t.get_view("source").is_none() || json_u64(r, "texCoord", 0) != 0 { return NO_IMAGE }
-    let id = json_u64(t, "source", 0)
+    if json_u64(r, "texCoord", 0) != 0 { g.note("pictures placed by a second set of coordinates were left out"); return NO_IMAGE }
+    // WebP pictures come in an extension, sometimes next to a plain copy.
+    let from = json_id(t, "source")
+    if t.get_view("extensions") is .Some(x) { if x.get_view("EXT_texture_webp") is .Some(q) { from = json_id(q, "source") } }
+    let .Some(id) = from else { g.note("pictures in KTX form were left out"); return NO_IMAGE }
     let name = "${id}"
     for k in 0..images.len() { if images[k].name == name { return k } }
     let im = g.item("images", id)?
-    if im.get_view("bufferView").is_none() { return NO_IMAGE }
-    let v = g.item("bufferViews", json_u64(im, "bufferView", 0))?
-    let at = json_u64(v, "byteOffset", 0)
-    let n = json_u64(v, "byteLength", 0)
-    if at > g.bin.len() || n > g.bin.len() - at { fail bad_file("GLB") }
-    images.push(decode_image(name, g.bin[at..at + n].to_vec())?)
+    let data: Vec<u8> = []
+    if im.get_view("bufferView").is_some() {
+        let (at, n, _s) = g.view(json_u64(im, "bufferView", 0), 1)?
+        data = g.bin[at..at + n].to_vec()
+    } else {
+        let link = if im.get_view("uri") is .Some(u) { u.as_str().unwrap_or("") } else { "" }
+        let .Some(b) = g.side.find(link) else { g.note("the picture '${if link.starts_with("data:") { "data" } else { link }}' was not found beside it"); return NO_IMAGE }
+        data = b
+    }
+    images.push(decode_image(name, data)?)
     images.len() - 1
+}
+
+// Texture transform of a material: scale, turn, then shift, v pointing down.
+struct UvMove { on: bool, s: Vec2, r: f64, o: Vec2 }
+
+fn glb_uv_move(r: Option<std.json.Value>) -> UvMove {
+    let out = UvMove { on: false, s: v2(1.0, 1.0), r: 0.0, o: v2(0.0, 0.0) }
+    if r is .Some(v) { if v.get_view("extensions") is .Some(x) { if x.get_view("KHR_texture_transform") is .Some(t) {
+        out.on = true
+        let s = json_list(t, "scale")
+        if s.len() == 2 { out.s = v2(s[0], s[1]) }
+        let o = json_list(t, "offset")
+        if o.len() == 2 { out.o = v2(o[0], o[1]) }
+        out.r = json_f64(t, "rotation", 0.0)
+    } } }
+    out
+}
+
+fn UvMove.apply(m: UvMove, p: Vec2) -> Vec2 {
+    if !m.on { return p }
+    let q = v2(p.x * m.s.x, p.y * m.s.y)
+    v2(q.x * m.r.cos() + q.y * m.r.sin(), q.y * m.r.cos() - q.x * m.r.sin()).add(m.o)
 }
 
 fn then(a: Affine, b: Affine) -> Affine {
@@ -267,88 +464,227 @@ fn then(a: Affine, b: Affine) -> Affine {
     Affine { cx: a.apply(b.cx).sub(z), cy: a.apply(b.cy).sub(z), cz: a.apply(b.cz).sub(z), t: a.apply(b.t) }
 }
 
+// Placements of EXT_mesh_gpu_instancing; one in place without it.
+fn Glb.copies(g: Glb, n: std.json.Value) -> Vec<Affine> fails { Bad } {
+    let .Some(x) = n.get_view("extensions") else { return [SAME_PLACE] }
+    let .Some(q) = x.get_view("EXT_mesh_gpu_instancing") else { return [SAME_PLACE] }
+    let .Some(a) = q.get_view("attributes") else { return [SAME_PLACE] }
+    let t = if a.get_view("TRANSLATION").is_some() { g.numbers(json_u64(a, "TRANSLATION", 0), 3, false)? } else { Vec.new<f64>() }
+    let r = if a.get_view("ROTATION").is_some() { g.numbers(json_u64(a, "ROTATION", 0), 4, true)? } else { Vec.new<f64>() }
+    let s = if a.get_view("SCALE").is_some() { g.numbers(json_u64(a, "SCALE", 0), 3, false)? } else { Vec.new<f64>() }
+    let out: Vec<Affine> = []
+    for i in 0..std.num.max(t.len() / 3, std.num.max(r.len() / 4, s.len() / 3)) {
+        let m = if 3 * i + 2 < s.len() { Affine.scaling(v3(s[3 * i], s[3 * i + 1], s[3 * i + 2])) } else { SAME_PLACE }
+        if 4 * i + 3 < r.len() { let k = v3(r[4 * i], r[4 * i + 1], r[4 * i + 2]); m = then(Affine.rotation(k.norm(), 2.0 * std.f64.atan2(k.len(), r[4 * i + 3])), m) }
+        if 3 * i + 2 < t.len() { m.t = v3(t[3 * i], t[3 * i + 1], t[3 * i + 2]) }
+        out.push(m)
+    }
+    out
+}
+
+// A primitive packed with Draco.
+fn Glb.draco(mut g: Glb, p: std.json.Value, q: std.json.Value, mut out: Mesh) -> Vec<Vec<Pull>> fails { Bad } {
+    let (at, n, _s) = g.view(json_u64(q, "bufferView", 0), 1)?
+    let (faces, points, data) = unpack_draco(g.bin[at..at + n].to_vec())?
+    let mat = if p.get_view("material").is_some() { json_u64(p, "material", 0) + 1 } else { 0 }
+    let .Some(names) = q.get_view("attributes") else { fail bad_file("glTF") }
+    let base = out.positions.len()
+    let uvs: Vec<Vec2> = []
+    let hues: Vec<u32> = []
+    for a in data {
+        for i in a.of_point { if a.parts * (i + 1) > a.value.len() && a.kind != 1 { fail draco_bad() } }
+        if json_id(names, "POSITION") == .Some(a.id) {
+            if a.parts != 3 { fail draco_bad() }
+            // Coordinates may be stored as shares of one.
+            let k = g.share(p, "POSITION")?
+            for i in 0..points { let e = 3 * a.of_point[i]; let _ = out.vertex(v3(a.value[e], a.value[e + 1], a.value[e + 2]).scale(k)) }
+        } else if json_id(names, "TEXCOORD_0") == .Some(a.id) && a.parts == 2 {
+            let k = g.share(p, "TEXCOORD_0")?
+            let moved = g.uv_move(mat)?
+            for i in 0..points { let e = 2 * a.of_point[i]; let q = moved.apply(v2(a.value[e] * k, a.value[e + 1] * k)); uvs.push(v2(q.x, 1.0 - q.y)) }
+        } else if json_id(names, "COLOR_0") == .Some(a.id) && a.parts >= 3 {
+            let k = g.share(p, "COLOR_0")?
+            for i in 0..points { let e = a.parts * a.of_point[i]; hues.push(pack_color(v3(to_srgb(a.value[e] * k), to_srgb(a.value[e + 1] * k), to_srgb(a.value[e + 2] * k)))) }
+        }
+    }
+    if out.positions.len() != base + points { fail draco_bad() }
+    let pulls: Vec<Vec<Pull>> = []
+    for _i in 0..points { pulls.push([]) }
+    for set in 0..8 {
+        let (.Some(j), .Some(w)) = (json_id(names, "JOINTS_${set}"), json_id(names, "WEIGHTS_${set}")) else { break }
+        let k = g.share(p, "WEIGHTS_${set}")?
+        for a in data { if a.id != j || a.parts != 4 { continue }; for b in data { if b.id != w || b.parts != 4 { continue }
+            for i in 0..points { for c in 0..4 { let x = b.value[4 * b.of_point[i] + c] * k; let y = a.value[4 * a.of_point[i] + c]; if x > 0.0 && y >= 0.0 { pulls[i].push(Pull { joint: y.to_u64(), weight: x }) } } }
+        } }
+    }
+    for f in 0..faces.len() / 3 {
+        let (a, b, c) = (faces[3 * f], faces[3 * f + 1], faces[3 * f + 2])
+        if a >= points || b >= points || c >= points { fail draco_bad() }
+        let t = Tri { a: base + a, b: base + b, c: base + c, mat }
+        if !hues.is_empty() { t.tint = Tint { a: hues[a], b: hues[b], c: hues[c] } }
+        if !uvs.is_empty() { t.uv = Uvs { a: uvs[a], b: uvs[b], c: uvs[c] }; if !t.has_uvs() { t.uv = Uvs { a: v2(1.0, 0.0), b: v2(1.0, 0.0), c: v2(1.0, 0.0) } } }
+        out.tris.push(t)
+    }
+    pulls
+}
+
+fn json_id(v: std.json.Value, key: str) -> Option<u64> { if v.get_view(key) is .Some(x) { return x.as_u64() }; .None }
+
+// Factor that turns stored integers into shares of one.
+fn Glb.share(g: Glb, p: std.json.Value, name: str) -> f64 fails { Bad } {
+    let .Some(l) = p.get_view("attributes") else { return 1.0 }
+    if l.get_view(name).is_none() { return 1.0 }
+    let a = g.item("accessors", json_u64(l, name, 0))?
+    let kind = json_u64(a, "componentType", 5126)
+    let on = if a.get_view("normalized") is .Some(q) { q.as_bool().unwrap_or(false) } else { false }
+    if !on && name == "POSITION" { return 1.0 }
+    if kind == 5120 { 1.0 / 127.0 } else if kind == 5121 { 1.0 / 255.0 } else if kind == 5122 { 1.0 / 32767.0 } else if kind == 5123 { 1.0 / 65535.0 } else { 1.0 }
+}
+
+fn Glb.uv_move(g: Glb, mat: u64) -> UvMove fails { Bad } {
+    if mat > 0 { if g.item("materials", mat - 1)?.get_view("pbrMetallicRoughness") is .Some(q) { if q.get_view("baseColorTexture") is .Some(t) { return glb_uv_move(.Some(t.to_owned())) } } }
+    glb_uv_move(.None)
+}
+
 fn Glb.visit(mut g: Glb, id: u64, parent: Affine, path: str, depth: u64) fails { Bad } {
     if depth > 64 { fail bad_file("GLB") }
     let n = g.item("nodes", id)?
     let name = if n.get_view("name") is .Some(q) { q.as_str().unwrap_or("") } else { "" }
-    let t = json_list(n, "translation")
-    let r = json_list(n, "rotation")
-    let s = json_list(n, "scale")
-    let mx = json_list(n, "matrix")
-    let local = Affine.scaling(if s.len() == 3 { v3(s[0], s[1], s[2]) } else { v3(1.0, 1.0, 1.0) })
-    if r.len() == 4 {
-        let axis = v3(r[0], r[1], r[2])
-        local = then(Affine.rotation(axis.norm(), 2.0 * std.f64.atan2(axis.len(), r[3])), local)
-    }
-    if t.len() == 3 { local.t = v3(t[0], t[1], t[2]) }
-    if mx.len() == 16 { local = Affine { cx: v3(mx[0], mx[1], mx[2]), cy: v3(mx[4], mx[5], mx[6]), cz: v3(mx[8], mx[9], mx[10]), t: v3(mx[12], mx[13], mx[14]) } }
-    let world = then(parent, local)
+    let world = then(parent, g.local(id, n))
     if n.get_view("mesh").is_some() {
         let mesh = g.item("meshes", json_u64(n, "mesh", 0))?
         let out = Mesh.empty()
+        let skin = json_id(n, "skin")
+        let pulls: Vec<Vec<Pull>> = []
         if mesh.get_view("primitives") is .Some(prims) {
             for i in 0..prims.len() {
                 let .Some(p) = prims.at_view(i) else { continue }
-                if json_u64(p, "mode", 4) != 4 { continue }
-                let .Some(attrs) = p.get_view("attributes") else { fail bad_file("GLB") }
-                let (at, stride, count, kind) = g.accessor(json_u64(attrs, "POSITION", std.u64.MAX), 3)?
-                if kind != 5126 { fail bad_file("GLB") }
+                let mode = json_u64(p, "mode", 4)
+                if mode < 4 { g.note("points and lines were left out"); continue }
+                if p.get_view("extensions") is .Some(x) { if x.get_view("KHR_draco_mesh_compression") is .Some(q) {
+                    let from = out.positions.len()
+                    let held = g.draco(p.to_owned(), q.to_owned(), mut out)?
+                    if skin.is_some() { for h in held { pulls.push(h.clone()) } }
+                    g.morph(id, n, mesh, p.to_owned(), from, mut out)?
+                    continue
+                } }
+                let .Some(attrs) = p.get_view("attributes") else { fail bad_file("glTF") }
                 let base = out.positions.len()
+                let pos = g.numbers(json_u64(attrs, "POSITION", std.u64.MAX), 3, false)?
+                let count = pos.len() / 3
+                for k in 0..count { let _ = out.vertex(v3(pos[3 * k], pos[3 * k + 1], pos[3 * k + 2])) }
+                g.morph(id, n, mesh, p.to_owned(), base, mut out)?
+                if skin.is_some() { for h in g.pulls(attrs.to_owned(), count)? { pulls.push(h.clone()) } }
+                // Material 0 of the result is the default material.
+                let mat = if p.get_view("material").is_some() { json_u64(p, "material", 0) + 1 } else { 0 }
                 let uvs: Vec<Vec2> = []
                 if attrs.get_view("TEXCOORD_0").is_some() {
-                    let (ta, ts, tn, tk) = g.accessor(json_u64(attrs, "TEXCOORD_0", 0), 2)?
-                    let wide: u64 = if tk == 5126 { 4 } else if tk == 5123 { 2 } else { 1 }
-                    if tk != 5125 && tn == count { for k in 0..tn { uvs.push(v2(unit_at(g.bin, ta + k * ts, tk), 1.0 - unit_at(g.bin, ta + k * ts + wide, tk))) } }
+                    let moved = g.uv_move(mat)?
+                    let v = g.numbers(json_u64(attrs, "TEXCOORD_0", 0), 2, true)?
+                    if v.len() == 2 * count { for k in 0..count { let q = moved.apply(v2(v[2 * k], v[2 * k + 1])); uvs.push(v2(q.x, 1.0 - q.y)) } }
                 }
                 let hues: Vec<u32> = []
                 if attrs.get_view("COLOR_0").is_some() {
                     let id = json_u64(attrs, "COLOR_0", 0)
                     let wide: u64 = if g.item("accessors", id)?.get_view("type") is .Some(q) { if q.as_str().unwrap_or("") == "VEC4" { 4 } else { 3 } } else { 3 }
-                    let (ca, cs, cn, ck) = g.accessor(id, wide)?
-                    let one: u64 = if ck == 5126 { 4 } else if ck == 5123 { 2 } else { 1 }
-                    if ck != 5125 && cn == count { for k in 0..cn { let q = ca + k * cs; hues.push(pack_color(v3(to_srgb(unit_at(g.bin, q, ck)), to_srgb(unit_at(g.bin, q + one, ck)), to_srgb(unit_at(g.bin, q + 2 * one, ck))))) } }
+                    let v = g.numbers(id, wide, true)?
+                    if v.len() == wide * count { for k in 0..count { hues.push(pack_color(v3(to_srgb(v[wide * k]), to_srgb(v[wide * k + 1]), to_srgb(v[wide * k + 2])))) } }
                 }
-                for k in 0..count { let _ = out.vertex(vec_at(g.bin, at + k * stride)) }
-                // Material 0 of the result is the default material.
-                let mat = if p.get_view("material").is_some() { json_u64(p, "material", 0) + 1 } else { 0 }
                 let ids: Vec<u64> = []
-                if p.get_view("indices").is_some() {
-                    let (ia, is_, ic, ik) = g.accessor(json_u64(p, "indices", 0), 1)?
-                    for k in 0..ic { let q = ia + k * is_; ids.push(base + (if ik == 5125 { u32_at(g.bin, q) } else if ik == 5123 { u16_at(g.bin, q) } else { g.bin[q].to_u32() }).to_u64()) }
-                } else { for k in 0..count { ids.push(base + k) } }
-                for k in 0..ids.len() / 3 { out.tris.push(Tri { a: ids[k * 3], b: ids[k * 3 + 1], c: ids[k * 3 + 2], mat, tint: if hues.is_empty() { NO_TINT } else {
-                    if ids[k * 3] - base >= count || ids[k * 3 + 1] - base >= count || ids[k * 3 + 2] - base >= count { fail bad_file("GLB") }
-                    Tint { a: hues[ids[k * 3] - base], b: hues[ids[k * 3 + 1] - base], c: hues[ids[k * 3 + 2] - base] }
-                }, uv: if uvs.is_empty() { NO_UVS } else {
-                    let far = ids[k * 3] - base >= uvs.len() || ids[k * 3 + 1] - base >= uvs.len() || ids[k * 3 + 2] - base >= uvs.len()
-                    if far { fail bad_file("GLB") }
-                    let q = Uvs { a: uvs[ids[k * 3] - base], b: uvs[ids[k * 3 + 1] - base], c: uvs[ids[k * 3 + 2] - base] }
-                    // All zero means "none": move one whole repeat away.
-                    if q.a.len() + q.b.len() + q.c.len() == 0.0 { q.a.x = 1.0; q.b.x = 1.0; q.c.x = 1.0 }
-                    q
-                } }) }
+                if p.get_view("indices").is_some() { for x in g.numbers(json_u64(p, "indices", 0), 1, false)? { if x < 0.0 || x >= count.to_f64() { fail bad_file("glTF") }; ids.push(x.to_u64()) } } else { for k in 0..count { ids.push(k) } }
+                // Strips and fans become separate triangles.
+                if mode > 4 {
+                    let l: Vec<u64> = []
+                    for k in 2..ids.len() { for v in (if mode == 6 { [ids[0], ids[k - 1], ids[k]] } else if k % 2 == 0 { [ids[k - 2], ids[k - 1], ids[k]] } else { [ids[k - 1], ids[k - 2], ids[k]] }) { l.push(v) } }
+                    ids = l
+                }
+                for k in 0..ids.len() / 3 {
+                    let (a, b, c) = (ids[3 * k], ids[3 * k + 1], ids[3 * k + 2])
+                    let t = Tri { a: base + a, b: base + b, c: base + c, mat }
+                    if !hues.is_empty() { t.tint = Tint { a: hues[a], b: hues[b], c: hues[c] } }
+                    if !uvs.is_empty() {
+                        t.uv = Uvs { a: uvs[a], b: uvs[b], c: uvs[c] }
+                        // All zero means "none": move one whole repeat away.
+                        if !t.has_uvs() { t.uv = Uvs { a: v2(1.0, 0.0), b: v2(1.0, 0.0), c: v2(1.0, 0.0) } }
+                    }
+                    out.tris.push(t)
+                }
             }
         }
         if !valid_coordinates(out) { fail bad_file("GLB") }
-        let placed = out.transform(world)
-        g.mesh.append(placed)
-        if !placed.tris.is_empty() { g.parts.push(Piece { name: if name.is_empty() { "part" } else { name.clone() }, group: path.clone(), mesh: placed }) }
+        if skin is .Some(k) { g.bend_skin(k, pulls, world, mut out)? }
+        let spots: Vec<Affine> = [SAME_PLACE]
+        if skin.is_none() { spots = g.copies(n)? }
+        for at in spots {
+            import_room(g.mesh.tris.len() + out.tris.len())?
+            let placed = if skin.is_some() { out.clone() } else { out.transform(then(world, at)) }
+            g.mesh.append(placed)
+            if !placed.tris.is_empty() { g.parts.push(Piece { name: if name.is_empty() { "part" } else { name.clone() }, group: path.clone(), mesh: placed }) }
+        }
     }
+    if g.side.frames && !json_list(n, "children").is_empty() { g.frame(n, name, world, path)? }
     for c in json_list(n, "children") { g.visit(c.to_u64(), world, joined_path(path, name.replace("/", "_")), depth + 1)? }
 }
 
-fn import_glb(b: Vec<u8>, unit: f64) -> Imported fails { Bad } {
-    if b.len() < 20 || std.bytes.find(b, 0, 4, "glTF") != 0 { fail bad_file("GLB") }
-    let n = u32_at(b, 12).to_u64()
-    if 20 + n > b.len() { fail bad_file("GLB") }
-    let json = std.json.Value.parse_bytes(b[20..20 + n]) catch { _ => fail bad_file("GLB") }
+// Remember where a group stands, without the units and axes of the file.
+fn Glb.frame(mut g: Glb, n: std.json.Value, name: str, world: Affine, path: str) fails { Bad } {
+    let full = joined_path(path, name)
+    if name.is_empty() || name.contains("/") { fail Bad { msg: "frames=true needs a name without slashes for every group; one below '${path}' has none" } }
+    if n.get_view("mesh").is_some() { fail Bad { msg: "frames=true needs groups without a shape of their own; '${full}' has one" } }
+    let k = world.cx.len()
+    let straight = k > 0.0 && (world.cy.len() - k).abs() < 1e-5 * k && (world.cz.len() - k).abs() < 1e-5 * k && world.cx.dot(world.cy).abs() < 1e-5 * k * k && world.cy.dot(world.cz).abs() < 1e-5 * k * k && world.cz.dot(world.cx).abs() < 1e-5 * k * k && world.cx.cross(world.cy).dot(world.cz) > 0.0
+    if !straight || (k - g.size).abs() > 1e-5 * k { fail Bad { msg: "frames=true cannot keep '${full}': it is scaled, mirrored or sheared" } }
+    for f in g.frames { if f.0 == full { fail Bad { msg: "frames=true needs different names; '${full}' is there twice" } } }
+    // The file has Y up: its axes seen from ours.
+    g.frames.push((full, Affine { cx: world.cx.scale(1.0 / k), cy: world.cz.scale(-1.0 / k), cz: world.cy.scale(1.0 / k), t: world.t }))
+}
+
+fn import_glb(b: Vec<u8>, unit: f64, side: Side) -> Imported fails { Bad } {
     let bin: Vec<u8> = []
-    if 28 + n <= b.len() { bin = b[28 + n..std.num.min(28 + n + u32_at(b, 20 + n).to_u64(), b.len())].to_vec() }
-    let g = Glb { json, bin, mesh: Mesh.empty(), parts: [] }
+    let bases: Vec<u64> = []
+    let binary = b.len() >= 20 && std.bytes.find(b, 0, 4, "glTF") == 0
+    let n = if binary { u32_at(b, 12).to_u64() } else { b.len() }
+    if binary && 20 + n > b.len() { fail bad_file("glTF") }
+    let json = std.json.Value.parse_bytes(if binary { b[20..20 + n] } else { b[0..n] }) catch { _ => fail bad_file("glTF") }
+    if binary && 28 + n <= b.len() { bin = b[28 + n..std.num.min(28 + n + u32_at(b, 20 + n).to_u64(), b.len())].to_vec() }
+    if json.get_view("buffers") is .Some(l) {
+        for i in 0..l.len() {
+            let .Some(q) = l.at_view(i) else { continue }
+            // A buffer without data only stands in for packed ones.
+            if q.get_view("uri").is_none() && !(binary && i == 0) { bases.push(bin.len()); continue }
+            if q.get_view("uri") is .Some(u) {
+                let link = u.as_str().unwrap_or("")
+                let .Some(data) = side.find(link) else { fail Bad { msg: "the glTF file needs '${if link.starts_with("data:") { "data" } else { link }}' beside it" } }
+                while bin.len() % 4 != 0 { bin.push(0u8) }
+                bases.push(bin.len())
+                bin.push_bytes(data)
+            } else { bases.push(0) }
+        }
+    }
+    // Packed views are opened once, behind the other data.
+    let unpacked: Map<u64, (u64, u64)> = Map.new()
+    if json.get_view("bufferViews") is .Some(l) {
+        for i in 0..l.len() {
+            let .Some(v) = l.at_view(i) else { continue }
+            let .Some(x) = v.get_view("extensions") else { continue }
+            let q = if x.get_view("EXT_meshopt_compression") is .Some(e) { e.to_owned() } else if x.get_view("KHR_meshopt_compression") is .Some(e) { e.to_owned() } else { continue }
+            let k = json_u64(q, "buffer", 0)
+            if k >= bases.len() { fail bad_file("glTF") }
+            let (at, n) = (bases[k] + json_u64(q, "byteOffset", 0), json_u64(q, "byteLength", 0))
+            if at > bin.len() || n > bin.len() - at { fail bad_file("glTF") }
+            let data = meshopt_unpack(bin[at..at + n].to_vec(), json_word(q, "mode"), json_u64(q, "count", 0), json_u64(q, "byteStride", 0), json_word(q, "filter"))?
+            while bin.len() % 4 != 0 { bin.push(0u8) }
+            unpacked.insert(i, (bin.len(), data.len()))
+            bin.push_bytes(data)
+        }
+    }
+    let g = Glb { json, bin, bases, unpacked, mesh: Mesh.empty(), parts: [], side: Side { dir: side.dir.clone(), files: side.files.clone(), frames: side.frames }, notes: [], poses: Map.new(), places: Map.new(), frames: [], size: 1.0 / unit }
+    if side.pose is .Some(p) { g.hold(p)? }
     // Y-up meters to Z-up scene units.
     let k = 1.0 / unit
     let up = Affine { cx: v3(k, 0.0, 0.0), cy: v3(0.0, 0.0, k), cz: v3(0.0, -k, 0.0), t: Vec3.zero() }
     let roots = json_list(g.item("scenes", json_u64(g.json, "scene", 0))?, "nodes")
+    if g.json.get_view("skins").is_some() { for r in roots { g.place(r.to_u64(), up, 0)? } }
     for r in roots { g.visit(r.to_u64(), up, "", 0)? }
     let mats: Vec<Material> = [default_material()]
     let images: Vec<Image> = []
@@ -392,34 +728,7 @@ fn import_glb(b: Vec<u8>, unit: f64) -> Imported fails { Bad } {
     }
     let parts: Vec<Piece> = []
     for p in g.parts { let q = p.clone(); for i in 0..q.mesh.tris.len() { q.mesh.tris[i].mat = map.lookup(p.mesh.tris[i].mat).unwrap_or(0) }; parts.push(q) }
-    Imported { mesh: g.mesh.clone(), materials: used, images, parts }
-}
-
-// Content of the first ZIP entry whose name ends with `suffix`.
-fn unzip(b: Vec<u8>, suffix: str) -> Vec<u8> fails { Bad } {
-    let e = bad_file("ZIP")
-    if b.len() < 22 { fail e }
-    let end = b.len() - 22
-    while u32_at(b, end) != 101010256u32 { if end == 0 { fail e }; end = end - 1 }
-    let at = u32_at(b, end + 16).to_u64()
-    for _i in 0..u16_at(b, end + 10) {
-        if at + 46 > b.len() || u32_at(b, at) != 33639248u32 { fail e }
-        let size = u32_at(b, at + 20).to_u64()
-        let nlen = u16_at(b, at + 28).to_u64()
-        let from = u32_at(b, at + 42).to_u64()
-        if at + 46 + nlen > b.len() { fail e }
-        let name = std.text.from_utf8_lossy(b[at + 46..at + 46 + nlen])
-        if name.ends_with(suffix) {
-            if from + 30 > b.len() { fail e }
-            let start = from + 30 + u16_at(b, from + 26).to_u64() + u16_at(b, from + 28).to_u64()
-            if start + size > b.len() { fail e }
-            let data = b[start..start + size]
-            if u16_at(b, at + 10) == 0u32 { return data.to_vec() }
-            return std.compress.deflate.inflate(data, std.compress.deflate.Options { max_out: 268435456 }) catch { _ => fail e }
-        }
-        at = at + 46 + nlen + u16_at(b, at + 30).to_u64() + u16_at(b, at + 32).to_u64()
-    }
-    fail Bad { msg: "the archive has no ${suffix} file" }
+    Imported { mesh: g.mesh.clone(), materials: used, images, parts, notes: g.notes.clone(), frames: g.frames.clone() }
 }
 
 fn xml_attr(tag: str, name: str) -> str {
@@ -433,38 +742,8 @@ fn xml_attr(tag: str, name: str) -> str {
     ""
 }
 
-fn import_3mf(b: Vec<u8>, unit: f64) -> Imported fails { Bad } {
-    let x = text_of(unzip(b, ".model")?, "3MF")?.replace("\n", " ").replace("\t", " ").replace("\r", " ")
-    let k: f64 = 0.001
-    let objects: Map<str, Mesh> = Map.new()
-    let id = ""
-    let cur = Mesh.empty()
-    let out = Mesh.empty()
-    for piece in x.split("<") {
-        let tag = " ${piece}"
-        if piece.starts_with("model ") {
-            let u = xml_attr(tag, "unit")
-            for q in [1.0f64, 0.001, 0.01, 0.000001, 0.0254, 0.3048] { if unit_name(q) == u { k = q } }
-        } else if piece.starts_with("object ") { id = xml_attr(tag, "id"); cur = Mesh.empty() }
-        else if piece.starts_with("vertex ") { let _ = cur.vertex(v3(read_num(xml_attr(tag, "x"), "3MF")?, read_num(xml_attr(tag, "y"), "3MF")?, read_num(xml_attr(tag, "z"), "3MF")?)) }
-        else if piece.starts_with("triangle ") { cur.face(read_num(xml_attr(tag, "v1"), "3MF")?.to_u64(), read_num(xml_attr(tag, "v2"), "3MF")?.to_u64(), read_num(xml_attr(tag, "v3"), "3MF")?.to_u64()) }
-        else if piece.starts_with("component ") { fail Bad { msg: "3MF components are not supported" } }
-        else if piece.starts_with("/object") { if !valid_coordinates(cur) { fail bad_file("3MF") }; objects.insert(id.clone(), cur.clone()) }
-        else if piece.starts_with("item ") {
-            let .Some(m) = objects.lookup(xml_attr(tag, "objectid")) else { fail bad_file("3MF") }
-            let t = words(xml_attr(tag, "transform"))
-            if t.len() == 12 {
-                let n: Vec<f64> = []
-                for w in t { n.push(read_num(w, "3MF")?) }
-                out.append(m.transform(Affine { cx: v3(n[0], n[1], n[2]), cy: v3(n[3], n[4], n[5]), cz: v3(n[6], n[7], n[8]), t: v3(n[9], n[10], n[11]) }))
-            } else { out.append(m) }
-        }
-    }
-    plain(out.scale(k / unit))
-}
-
 test "broken files are rejected, never trusted" {
-    for f in ["glb", "fbx", "dae", "obj", "stl", "3mf", "ply", "off"] {
+    for f in ["glb", "gltf", "fbx", "dae", "obj", "stl", "3mf", "amf", "x3d", "wrl", "usda", "usdz", "vox", "ply", "off"] {
         let s = Scene.of_mesh(box_mesh(1.0, 1.0, 1.0))
         let good = export_scene(s, f)?
         // Truncate and corrupt at many offsets: any result but a trap is fine.

@@ -1,0 +1,218 @@
+namespace sculta_core
+
+// Buffers packed with meshoptimizer (EXT_meshopt_compression).
+
+fn packed_bad() -> Bad { Bad { msg: "the compressed mesh data is damaged" } }
+
+const LOW32: u64 = 4294967295
+
+struct Packed { b: Vec<u8>, i: u64, end: u64 }
+
+fn Packed.byte(mut p: Packed) -> u64 fails { Bad } { if p.i >= p.end { fail packed_bad() }; p.i = p.i + 1; p.b[p.i - 1].to_u64() }
+
+fn Packed.varint(mut p: Packed) -> u64 fails { Bad } {
+    let out: u64 = 0
+    for k in 0..5 { let c = p.byte()?; out = out | ((c & 127) << (7 * k)); if c < 128 { break } }
+    out & LOW32
+}
+
+fn zigzag(v: u64) -> u64 { if v & 1 == 1 { LOW32 - (v >> 1) } else { v >> 1 } }
+
+// Index of the difference to the last one.
+fn Packed.index(mut p: Packed, last: u64) -> u64 fails { Bad } { (last + zigzag(p.varint()?)) & LOW32 }
+
+fn meshopt_vertices(b: Vec<u8>, n: u64, size: u64) -> Vec<u8> fails { Bad } {
+    if size == 0 || size > 256 || size % 4 != 0 || b.is_empty() || n > 4294967296 / size { fail packed_bad() }
+    let version = b[0].to_u64() & 15
+    if b[0].to_u64() >> 4 != 10 || version > 1 { fail packed_bad() }
+    let tail = size + (if version == 0 { 0 } else { size / 4 })
+    if b.len() < 1 + std.num.max(tail, if version == 0 { 32 } else { 24 }) { fail packed_bad() }
+    let out = Vec.filled<u8>(n * size, 0u8)
+    let last = b[b.len() - tail..b.len() - tail + size].to_vec()
+    let kinds = b[b.len() - tail + size..b.len()].to_vec()
+    let p = Packed { b: b.clone(), i: 1, end: b.len() }
+    let block = std.num.min(8192 / size / 16 * 16, 256)
+    let at: u64 = 0
+    while at < n {
+        let count = std.num.min(block, n - at)
+        let ctrl = p.i
+        if version == 1 { p.i = p.i + size / 4; if p.i > p.end { fail packed_bad() } }
+        for k in 0..size / 4 {
+            // Four planes of bytes make up one 32-bit column.
+            let plane = Vec.filled<u8>(4 * (count + 16), 0u8)
+            for j in 0..4 {
+                let how = if version == 1 { (p.b[ctrl + k].to_u64() >> (2 * j)) & 3 } else { 0 }
+                if how == 2 { continue }
+                if how == 3 { for i in 0..count { plane[j * count + i] = p.byte()?.to_u8() }; continue }
+                p.plane(count, if version == 0 { [0, 2, 4, 8] } else if how == 0 { [0, 1, 2, 4] } else { [1, 2, 4, 8] }, j * count, mut plane)?
+            }
+            let kind = if version == 1 { kinds[k].to_u64() } else { 0 }
+            if kind & 3 == 3 { fail packed_bad() }
+            let wide: u64 = [1u64, 2, 4][kind & 3]
+            let top: u64 = (1u64 << (8 * wide)) - 1
+            for part in 0..4 / wide {
+                let from = 4 * k + part * wide
+                let prev: u64 = 0
+                for j in 0..wide { prev = prev | (last[from + j].to_u64() << (8 * j)) }
+                for i in 0..count {
+                    let v: u64 = 0
+                    for j in 0..wide { v = v | (plane[(part * wide + j) * count + i].to_u64() << (8 * j)) }
+                    if wide == 4 { let r = (32 - (kind >> 4)) & 31; v = (((v << r) | (v >> ((32 - r) & 31))) & LOW32) ^ prev } else { v = ((if v & 1 == 1 { top - (v >> 1) } else { v >> 1 }) + prev) & top }
+                    for j in 0..wide { out[(at + i) * size + from + j] = ((v >> (8 * j)) & 255).to_u8() }
+                    prev = v
+                }
+                for j in 0..wide { last[from + j] = ((prev >> (8 * j)) & 255).to_u8() }
+            }
+        }
+        at = at + count
+    }
+    out
+}
+
+// Bytes in groups of 16, each with a few bits; the highest value stands for a
+// whole byte that follows.
+fn Packed.plane(mut p: Packed, count: u64, widths: [u64; 4], to: u64, mut out: Vec<u8>) fails { Bad } {
+    let groups = (count + 15) / 16
+    let head = p.i
+    p.i = p.i + (groups + 3) / 4
+    if p.i > p.end { fail packed_bad() }
+    for g in 0..groups {
+        let bits = widths[(p.b[head + g / 4].to_u64() >> (2 * (g % 4))) & 3]
+        if bits == 0 { continue }
+        if bits == 8 { for i in 0..16 { let v = p.byte()?.to_u8(); if 16 * g + i < count { out[to + 16 * g + i] = v } }; continue }
+        let from = p.i
+        p.i = p.i + 2 * bits
+        if p.i > p.end { fail packed_bad() }
+        let full = (1u64 << bits) - 1
+        for i in 0..16 {
+            let q = p.b[from + i * bits / 8].to_u64()
+            // Single bits come lowest first, wider ones highest first.
+            let v = if bits == 1 { (q >> (i % 8)) & 1 } else { (q >> (8 - bits - i * bits % 8)) & full }
+            if v == full { v = p.byte()? }
+            if 16 * g + i < count { out[to + 16 * g + i] = v.to_u8() }
+        }
+    }
+}
+
+struct Fifo { edges: Vec<(u64, u64)>, e: u64, verts: Vec<u64>, v: u64 }
+fn Fifo.edge(mut f: Fifo, a: u64, b: u64) { f.edges[f.e & 15] = (a, b); f.e = f.e + 1 }
+fn Fifo.vert(mut f: Fifo, a: u64) { f.verts[f.v & 15] = a; f.v = f.v + 1 }
+
+fn meshopt_triangles(b: Vec<u8>, n: u64) -> Vec<u64> fails { Bad } {
+    if n % 3 != 0 || b.len() < 17 + n / 3 || b[0].to_u64() >> 4 != 14 || b[0] & 15u8 > 1u8 { fail packed_bad() }
+    let most: u64 = if b[0] & 15u8 == 1u8 { 13 } else { 15 }
+    let p = Packed { b: b.clone(), i: 1 + n / 3, end: b.len() - 16 }
+    let f = Fifo { edges: Vec.filled<(u64, u64)>(16, (0, 0)), e: 16, verts: Vec.filled<u64>(16, 0), v: 16 }
+    let next: u64 = 0
+    let last: u64 = 0
+    let out: Vec<u64> = []
+    for t in 0..n / 3 {
+        let code = b[1 + t].to_u64()
+        let (x, y, z) = (0u64, 0u64, 0u64)
+        if code < 240 {
+            let e = f.edges[(f.e - 1 - (code >> 4)) & 15]
+            x = e.0
+            y = e.1
+            let k = code & 15
+            if k < most {
+                if k == 0 { z = next; next = next + 1; f.vert(z) } else { z = f.verts[(f.v - 1 - k) & 15] }
+            } else {
+                last = if k == 15 { p.index(last)? } else { (last + 2 * k + LOW32 + 1 - 27) & LOW32 }
+                z = last
+                f.vert(z)
+            }
+            f.edge(z, y)
+            f.edge(x, z)
+        } else {
+            let aux = if code < 254 { [0u64, 118, 135, 86, 103, 120, 169, 134, 101, 137, 104, 152, 1, 105, 0, 0][code & 15] } else { p.byte()? }
+            let (kb, kc) = (aux >> 4, aux & 15)
+            if code >= 254 && aux == 0 { next = 0 }
+            let far = code == 255
+            if !far { x = next; next = next + 1 }
+            y = f.verts[(f.v - kb) & 15]
+            z = f.verts[(f.v - kc) & 15]
+            if kb == 0 { y = next; next = next + 1 }
+            if kc == 0 { z = next; next = next + 1 }
+            if code >= 254 {
+                if far { last = p.index(last)?; x = last }
+                if kb == 15 { last = p.index(last)?; y = last }
+                if kc == 15 { last = p.index(last)?; z = last }
+            }
+            f.vert(x)
+            if kb == 0 || (code >= 254 && kb == 15) { f.vert(y) }
+            if kc == 0 || (code >= 254 && kc == 15) { f.vert(z) }
+            f.edge(y, x)
+            f.edge(z, y)
+            f.edge(x, z)
+        }
+        for v in [x, y, z] { out.push(v & LOW32) }
+    }
+    out
+}
+
+fn meshopt_sequence(b: Vec<u8>, n: u64) -> Vec<u64> fails { Bad } {
+    if b.len() < 5 + n || b[0].to_u64() >> 4 != 13 || b[0] & 15u8 > 1u8 { fail packed_bad() }
+    let p = Packed { b: b.clone(), i: 1, end: b.len() - 4 }
+    let last: [u64; 2] = [0, 0]
+    let out: Vec<u64> = []
+    for _i in 0..n { let v = p.varint()?; let k = v & 1; last[k] = (last[k] + zigzag(v >> 1)) & LOW32; out.push(last[k]) }
+    out
+}
+
+// Unpacked bytes of a compressed buffer view.
+fn meshopt_unpack(b: Vec<u8>, mode: str, n: u64, stride: u64, filter: str) -> Vec<u8> fails { Bad } {
+    if mode == "ATTRIBUTES" {
+        let out = meshopt_vertices(b, n, stride)?
+        if filter == "EXPONENTIAL" {
+            // Eight bits of exponent over 24 bits of mantissa.
+            for i in 0..out.len() / 4 {
+                let v = u32_at(out, 4 * i).to_u64()
+                let m = (v & 16777215).to_f64() - (if v & 8388608 != 0 { 16777216.0 } else { 0.0 })
+                let e = (v >> 24).to_f64() - (if v >> 31 == 1 { 256.0 } else { 0.0 })
+                out.put_u32_le(4 * i, (m * (2.0f64).pow(e)).to_f32().to_bits())
+            }
+        } else if filter == "OCTAHEDRAL" || filter == "QUATERNION" || filter == "COLOR" {
+            // Normals are computed again; turned copies and colors must be exact.
+            if filter != "OCTAHEDRAL" { meshopt_filter(mut out, n, stride, filter)? }
+        } else if !filter.is_empty() && filter != "NONE" { fail packed_bad() }
+        return out
+    }
+    let ids = if mode == "TRIANGLES" { meshopt_triangles(b, n)? } else if mode == "INDICES" { meshopt_sequence(b, n)? } else { fail packed_bad() }
+    let out: Vec<u8> = []
+    for x in ids { if stride == 2 { out.push_u16_le((x & 65535).to_u16()) } else { out.push_u32_le(x.to_u32()) } }
+    out
+}
+
+fn short_at(b: [u8], at: u64) -> f64 { let x = u16_at(b, at).to_f64(); if x >= 32768.0 { x - 65536.0 } else { x } }
+
+fn meshopt_filter(mut b: Vec<u8>, n: u64, stride: u64, filter: str) fails { Bad } {
+    if filter == "QUATERNION" {
+        if stride != 8 { fail packed_bad() }
+        for i in 0..n {
+            let q = 8 * i
+            let v = v3(short_at(b, q), short_at(b, q + 2), short_at(b, q + 4))
+            let w = u16_at(b, q + 6).to_u64()
+            // The lowest two bits tell which part was left out.
+            let k = 1.0 / (((w | 3).to_f64()) * (2.0f64).sqrt())
+            let p = v.scale(k)
+            let rest = std.f64.max(1.0 - p.dot(p), 0.0).sqrt()
+            let c = w & 3
+            let row = [p.x, p.y, p.z, rest]
+            for j in 0..4 { let x = (row[j] * 32767.0).round().to_i64(); let at = q + 2 * ((c + 1 + j) % 4); let u = ((x + 65536) & 65535).to_u64(); b[at] = (u & 255).to_u8(); b[at + 1] = (u >> 8).to_u8() }
+        }
+        return
+    }
+    if stride != 4 && stride != 8 { fail packed_bad() }
+    let wide = stride / 4
+    let most: i64 = if wide == 1 { 255 } else { 65535 }
+    for i in 0..n {
+        let v: [i64; 4] = [0; 4]
+        for j in 0..4 { let at = i * stride + j * wide; v[j] = if wide == 1 { b[at].to_i64() } else { u16_at(b, at).to_i64() }; if (j == 1 || j == 2) && v[j] > most / 2 { v[j] = v[j] - most - 1 } }
+        let scale = v[3]
+        for s in [1i64, 2, 4, 8] { scale = scale | (scale >> s) }
+        if scale == 0 { continue }
+        let a = ((v[3] << 1) & scale) | (v[3] & 1)
+        let row = [v[0] + v[1] - v[2], v[0] + v[2], v[0] - v[1] - v[2], a]
+        for j in 0..4 { let x = std.num.clamp((row[j].to_f64() * most.to_f64() / scale.to_f64()).round().to_i64(), 0, most).to_u64(); let at = i * stride + j * wide; b[at] = (x & 255).to_u8(); if wide == 2 { b[at + 1] = (x >> 8).to_u8() } }
+    }
+}

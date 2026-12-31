@@ -1,0 +1,655 @@
+namespace sculta_core
+
+// WebP pictures: lossless (VP8L), lossy (VP8) and their transparency.
+
+fn webp_bad() -> Bad { Bad { msg: "damaged WebP image" } }
+
+fn decode_webp(name: str, b: Vec<u8>) -> Image fails { Bad } {
+    let i: u64 = 12
+    let alpha: Vec<u8> = []
+    while i + 8 <= b.len() {
+        let n = std.num.min(u32_at(b, i + 4).to_u64(), b.len() - i - 8)
+        let kind = std.text.from_utf8_lossy(b[i..i + 4])
+        let data = b[i + 8..i + 8 + n].to_vec()
+        if kind == "ALPH" { alpha = data } else if kind == "ANMF" {
+            // The first picture of an animation.
+            if n < 24 { fail webp_bad() }
+            let whole: Vec<u8> = b[0..12].to_vec()
+            whole.push_bytes(data[16..n])
+            return decode_webp(name, whole)?
+        } else if kind == "VP8L" {
+            let r = LosslessBits { b: data, at: 0 }
+            if r.take(8)? != 47 { fail webp_bad() }
+            let (w, h) = (r.take(14)? + 1, r.take(14)? + 1)
+            let clear = r.take(1)? == 1
+            if r.take(3)? != 0 || w * h > MAX_PIXELS { fail webp_bad() }
+            let px: Vec<u8> = []
+            for c in r.picture(w, h, true)? { px.push(((c >> 16) & 255u32).to_u8()); px.push(((c >> 8) & 255u32).to_u8()); px.push((c & 255u32).to_u8()); px.push(if clear { (c >> 24).to_u8() } else { 255u8 }) }
+            return Image.of_pixels(name, w, h, px)
+        } else if kind == "VP8 " {
+            let (w, h, px) = decode_vp8(data)?
+            if !alpha.is_empty() { let a = webp_alpha(alpha, w, h)?; for k in 0..w * h { px[4 * k + 3] = a[k] } }
+            return Image.of_pixels(name, w, h, px)
+        }
+        i = i + 8 + n + n % 2
+    }
+    fail webp_bad()
+}
+
+fn webp_alpha(b: Vec<u8>, w: u64, h: u64) -> Vec<u8> fails { Bad } {
+    let head = b[0].to_u64()
+    let out: Vec<u8> = []
+    if head & 3 == 0 { if b.len() < 1 + w * h { fail webp_bad() }; out = b[1..1 + w * h].to_vec() } else {
+        let r = LosslessBits { b: b[1..b.len()].to_vec(), at: 0 }
+        for c in r.picture(w, h, true)? { out.push(((c >> 8) & 255u32).to_u8()) }
+    }
+    let filter = (head >> 2) & 3
+    if filter == 0 { return out }
+    for y in 0..h { for x in 0..w {
+        let i = y * w + x
+        let l = if x > 0 { out[i - 1].to_i64() } else { 0 }
+        let t = if y > 0 { out[i - w].to_i64() } else { 0 }
+        // Edges fall back to the only neighbour.
+        let p = if x == 0 { t } else if y == 0 { l } else if filter == 1 { l } else if filter == 2 { t } else { std.num.clamp(l + t - out[i - w - 1].to_i64(), 0, 255) }
+        out[i] = ((out[i].to_i64() + p) & 255).to_u8()
+    } }
+    out
+}
+
+// ---- Lossless ----
+
+struct LosslessBits { b: Vec<u8>, at: u64 }
+
+fn LosslessBits.peek(r: LosslessBits, n: u64) -> u64 {
+    let v: u64 = 0
+    let i = r.at / 8
+    for k in 0..(n + r.at % 8 + 7) / 8 { if i + k < r.b.len() { v = v | (r.b[i + k].to_u64() << (8 * k)) } }
+    (v >> (r.at % 8)) & ((1u64 << n) - 1)
+}
+
+fn LosslessBits.take(mut r: LosslessBits, n: u64) -> u64 fails { Bad } {
+    if r.at + n > 8 * r.b.len() { fail webp_bad() }
+    let v = r.peek(n)
+    r.at = r.at + n
+    v
+}
+
+// Prefix code: a table for the first bits, then counts per length.
+struct Prefix { quick: Vec<u32>, bits: u64, first: Vec<u64>, count: Vec<u64>, at: Vec<u64>, sorted: Vec<u32>, only: u32 }
+
+fn Prefix.new(len: Vec<u64>) -> Prefix fails { Bad } {
+    let p = Prefix { quick: [], bits: 0, first: Vec.filled<u64>(16, 0), count: Vec.filled<u64>(16, 0), at: Vec.filled<u64>(16, 0), sorted: [], only: 0u32 }
+    for l in len { p.count[l] = p.count[l] + 1 }
+    p.count[0] = 0
+    let total: u64 = 0
+    for l in 1..16 { total = total + p.count[l]; if p.count[l] > 0 { p.bits = l } }
+    if total == 0 { fail webp_bad() }
+    if total == 1 { for i in 0..len.len() { if len[i] > 0 { p.only = i.to_u32() } }; p.bits = 0; return p }
+    let code: u64 = 0
+    let from: u64 = 0
+    for l in 1..16 { code = 2 * code; p.first[l] = code; p.at[l] = from; code = code + p.count[l]; from = from + p.count[l]; if code > 1u64 << l { fail webp_bad() } }
+    if code != 32768 { fail webp_bad() }
+    let place = p.at.clone()
+    p.sorted = Vec.filled<u32>(total, 0u32)
+    for i in 0..len.len() { if len[i] > 0 { p.sorted[place[len[i]]] = i.to_u32(); place[len[i]] = place[len[i]] + 1 } }
+    let wide = std.num.min(p.bits, 8)
+    p.quick = Vec.filled<u32>(1u64 << wide, 0u32)
+    for l in 1..=wide { for k in 0..p.count[l] {
+        // Codes are read from their highest bit.
+        let c = p.first[l] + k
+        let turned: u64 = 0
+        for j in 0..l { if (c >> j) & 1 == 1 { turned = turned | (1u64 << (l - 1 - j)) } }
+        while turned < p.quick.len() { p.quick[turned] = (p.sorted[p.at[l] + k] << 4) | l.to_u32(); turned = turned + (1u64 << l) }
+    } }
+    p
+}
+
+fn LosslessBits.symbol(mut r: LosslessBits, p: Prefix) -> u64 fails { Bad } {
+    if p.bits == 0 { return p.only.to_u64() }
+    let look = r.peek(15)
+    let q = p.quick[look & (p.quick.len() - 1)]
+    if q != 0u32 { r.at = r.at + (q & 15u32).to_u64(); if r.at > 8 * r.b.len() { fail webp_bad() }; return (q >> 4).to_u64() }
+    let code: u64 = 0
+    for l in 1..16 {
+        code = 2 * code + ((look >> (l - 1)) & 1)
+        if code < p.first[l] + p.count[l] && code >= p.first[l] { r.at = r.at + l; if r.at > 8 * r.b.len() { fail webp_bad() }; return p.sorted[p.at[l] + code - p.first[l]].to_u64() }
+    }
+    fail webp_bad()
+}
+
+fn LosslessBits.prefix(mut r: LosslessBits, size: u64) -> Prefix fails { Bad } {
+    let len = Vec.filled<u64>(std.num.max(size, 256), 0)
+    if r.take(1)? == 1 {
+        let two = r.take(1)? == 1
+        let wide = r.take(1)?
+        len[r.take(if wide == 1 { 8 } else { 1 })?] = 1
+        if two { len[r.take(8)?] = 1 }
+        for i in size..len.len() { if len[i] > 0 { fail webp_bad() } }
+        return Prefix.new(len)?
+    }
+    let order = [17u64, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    let small = Vec.filled<u64>(19, 0)
+    for i in 0..r.take(4)? + 4 { small[order[i]] = r.take(3)? }
+    let code = Prefix.new(small)?
+    let left = size
+    if r.take(1)? == 1 { let n = 2 + 2 * r.take(3)?; left = 2 + r.take(n)?; if left > size { fail webp_bad() } }
+    let i: u64 = 0
+    let last: u64 = 8
+    while i < size && left > 0 {
+        left = left - 1
+        let c = r.symbol(code)?
+        if c < 16 { len[i] = c; i = i + 1; if c > 0 { last = c }; continue }
+        let n = if c == 16 { 3 + r.take(2)? } else if c == 17 { 3 + r.take(3)? } else { 11 + r.take(7)? }
+        if i + n > size { fail webp_bad() }
+        for _k in 0..n { len[i] = if c == 16 { last } else { 0 }; i = i + 1 }
+    }
+    Prefix.new(len)?
+}
+
+fn LosslessBits.reach(mut r: LosslessBits, c: u64) -> u64 fails { Bad } {
+    if c < 4 { return c + 1 }
+    let n = (c - 2) >> 1
+    ((2 + (c & 1)) << n) + r.take(n)? + 1
+}
+
+fn blocks(n: u64, bits: u64) -> u64 { (n + (1u64 << bits) - 1) >> bits }
+
+// Near pixels in the order of their short codes: row above, then column.
+const WEBP_NEAR: [u8; 120] = [24, 7, 23, 25, 40, 6, 39, 41, 22, 26, 38, 42, 56, 5, 55, 57, 21, 27, 54, 58, 37, 43, 72, 4, 71, 73, 20, 28, 53, 59, 70, 74, 36, 44, 88, 69, 75, 52, 60, 3, 87, 89, 19, 29, 86, 90, 35, 45, 68, 76, 85, 91, 51, 61, 104, 2, 103, 105, 18, 30, 102, 106, 34, 46, 84, 92, 67, 77, 101, 107, 50, 62, 120, 1, 119, 121, 83, 93, 17, 31, 100, 108, 66, 78, 118, 122, 33, 47, 117, 123, 49, 63, 99, 109, 82, 94, 0, 116, 124, 65, 79, 16, 32, 98, 110, 48, 115, 125, 81, 95, 64, 114, 126, 97, 111, 80, 113, 127, 96, 112]
+
+// Pixels as 0xAARRGGBB. The main picture may carry transforms.
+fn LosslessBits.picture(mut r: LosslessBits, width: u64, h: u64, main: bool) -> Vec<u32> fails { Bad } {
+    let w = width
+    // Kind, block size, data and the width it applies to.
+    let changes: Vec<(u64, u64, Vec<u32>, u64)> = []
+    if main {
+        while r.take(1)? == 1 {
+            let kind = r.take(2)?
+            for c in changes { if c.0 == kind { fail webp_bad() } }
+            if kind < 2 { let bits = r.take(3)? + 2; changes.push((kind, bits, r.picture(blocks(w, bits), blocks(h, bits), false)?, w)) } else if kind == 2 { changes.push((2, 0, [], w)) } else {
+                let n = r.take(8)? + 1
+                let colors = r.picture(n, 1, false)?
+                for i in 1..n { colors[i] = add_pixels(colors[i], colors[i - 1]) }
+                let bits: u64 = if n <= 2 { 3 } else if n <= 4 { 2 } else if n <= 16 { 1 } else { 0 }
+                changes.push((3, bits, colors, w))
+                w = blocks(w, bits)
+            }
+        }
+    }
+    let cache: Vec<u32> = []
+    let shift: u64 = 0
+    if r.take(1)? == 1 { let bits = r.take(4)?; if bits < 1 || bits > 11 { fail webp_bad() }; cache = Vec.filled<u32>(1u64 << bits, 0u32); shift = 32 - bits }
+    let zone: Vec<u32> = []
+    let bits: u64 = 0
+    let groups: u64 = 1
+    if main { if r.take(1)? == 1 { bits = r.take(3)? + 2; zone = r.picture(blocks(w, bits), blocks(h, bits), false)?; for i in 0..zone.len() { zone[i] = (zone[i] >> 8) & 65535u32; groups = std.num.max(groups, zone[i].to_u64() + 1) } } }
+    if groups * 20 > 8 * r.b.len() { fail webp_bad() }
+    let codes: Vec<Vec<Prefix>> = []
+    for _g in 0..groups { let l: Vec<Prefix> = []; for n in [280 + cache.len(), 256, 256, 256, 40] { l.push(r.prefix(n)?) }; codes.push(l) }
+    let out = Vec.with_capacity<u32>(w * h)
+    let total = w * h
+    while out.len() < total {
+        let i = out.len()
+        let g = if zone.is_empty() { 0 } else { zone[(i / w >> bits) * blocks(w, bits) + (i % w >> bits)].to_u64() }
+        let c = r.symbol(codes[g][0])?
+        if c < 256 {
+            let red = r.symbol(codes[g][1])?
+            let blue = r.symbol(codes[g][2])?
+            let a = r.symbol(codes[g][3])?
+            let v = ((a << 24) | (red << 16) | (c << 8) | blue).to_u32()
+            out.push(v)
+            if shift > 0 { cache[((v.to_u64() * 506832829) & LOW32) >> shift] = v }
+        } else if c < 280 {
+            let n = r.reach(c - 256)?
+            let far = r.symbol(codes[g][4])?
+            let d = r.reach(far)?
+            let back = if d > 120 { d - 120 } else { let q = WEBP_NEAR[d - 1].to_i64(); std.num.max((q >> 4) * w.to_i64() + 8 - (q & 15), 1).to_u64() }
+            if back > i || i + n > total { fail webp_bad() }
+            for k in 0..n { let v = out[i + k - back]; out.push(v); if shift > 0 { cache[((v.to_u64() * 506832829) & LOW32) >> shift] = v } }
+        } else { if c - 280 >= cache.len() { fail webp_bad() }; out.push(cache[c - 280]) }
+    }
+    for k in 0..changes.len() {
+        let c = changes[changes.len() - 1 - k].clone()
+        out = undo_change(out, c.0, c.1, c.2, c.3, h)
+    }
+    out
+}
+
+fn add_pixels(a: u32, b: u32) -> u32 { (((a & 4278255360u32).to_u64() + (b & 4278255360u32).to_u64()) & 4278255360).to_u32() | (((a & 16711935u32) + (b & 16711935u32)) & 16711935u32) }
+fn mean_pixels(a: u32, b: u32) -> u32 { (((a ^ b) & 4278124286u32) >> 1) + (a & b) }
+fn part_of(p: u32, k: u64) -> i64 { ((p >> (8 * k).to_u32()) & 255u32).to_i64() }
+fn signed8(x: i64) -> i64 { if x > 127 { x - 256 } else { x } }
+
+fn guess_pixel(mode: u64, l: u32, t: u32, tl: u32, tr: u32) -> u32 {
+    if mode == 1 { l } else if mode == 2 { t } else if mode == 3 { tr } else if mode == 4 { tl } else if mode == 5 { mean_pixels(mean_pixels(l, tr), t) } else if mode == 6 { mean_pixels(l, tl) } else if mode == 7 { mean_pixels(l, t) } else if mode == 8 { mean_pixels(tl, t) } else if mode == 9 { mean_pixels(t, tr) } else if mode == 10 { mean_pixels(mean_pixels(l, tl), mean_pixels(t, tr)) } else if mode == 11 {
+        let d: i64 = 0
+        for k in 0..4 { d = d + (part_of(l, k) - part_of(tl, k)).abs() - (part_of(t, k) - part_of(tl, k)).abs() }
+        if d <= 0 { t } else { l }
+    } else if mode == 12 || mode == 13 {
+        let m = mean_pixels(l, t)
+        let out = 0u32
+        for k in 0..4 { let v = if mode == 12 { part_of(l, k) + part_of(t, k) - part_of(tl, k) } else { part_of(m, k) + (part_of(m, k) - part_of(tl, k)) / 2 }; out = out | (std.num.clamp(v, 0, 255).to_u32() << (8 * k).to_u32()) }
+        out
+    } else { 4278190080u32 }
+}
+
+fn undo_change(input: Vec<u32>, kind: u64, bits: u64, data: Vec<u32>, w: u64, h: u64) -> Vec<u32> {
+    let px = input.clone()
+    let row = blocks(w, bits)
+    if kind == 0 {
+        for y in 0..h { for x in 0..w {
+            let i = y * w + x
+            let g = if i == 0 { 4278190080u32 } else if y == 0 { px[i - 1] } else if x == 0 { px[i - w] } else { guess_pixel((data[(y >> bits) * row + (x >> bits)] >> 8 & 15u32).to_u64(), px[i - 1], px[i - w], px[i - w - 1], px[i - w + 1]) }
+            px[i] = add_pixels(px[i], g)
+        } }
+    } else if kind == 1 {
+        for y in 0..h { for x in 0..w {
+            let i = y * w + x
+            let m = data[(y >> bits) * row + (x >> bits)]
+            let g = signed8(part_of(px[i], 1))
+            let red = (part_of(px[i], 2) + ((signed8(part_of(m, 0)) * g) >> 5)) & 255
+            let blue = (part_of(px[i], 0) + ((signed8(part_of(m, 1)) * g) >> 5) + ((signed8(part_of(m, 2)) * signed8(red)) >> 5)) & 255
+            px[i] = (px[i] & 4278255360u32) | (red.to_u32() << 16) | blue.to_u32()
+        } }
+    } else if kind == 2 {
+        for i in 0..px.len() { let g = (px[i] >> 8) & 255u32; px[i] = (px[i] & 4278255360u32) | (((px[i] & 16711935u32) + ((g << 16) | g)) & 16711935u32) }
+    } else {
+        // Several indices share the green of one pixel.
+        let out = Vec.with_capacity<u32>(w * h)
+        let each = 8u64 >> bits
+        for y in 0..h { for x in 0..w {
+            let k = ((px[y * row + (x >> bits)] >> 8) & 255u32).to_u64() >> ((x & ((1u64 << bits) - 1)) * each)
+            let id = k & ((1u64 << each) - 1)
+            out.push(if id < data.len() { data[id] } else { 0u32 })
+        } }
+        return out
+    }
+    px
+}
+
+// ---- Lossy ----
+
+struct BoolBits { b: Vec<u8>, at: u64, value: u64, range: u64, left: i64, past: u64 }
+
+fn BoolBits.new(b: Vec<u8>) -> BoolBits { BoolBits { b: b.clone(), at: 0, value: 0, range: 255, left: -8, past: 0 } }
+
+fn BoolBits.bit(mut r: BoolBits, prob: u64) -> bool {
+    // The top byte of the value lines up with the range.
+    while r.left < 0 { let c: u64 = if r.at < r.b.len() { r.b[r.at].to_u64() } else { r.past = r.past + 1; 0 }; r.at = r.at + 1; r.value = (r.value << 8) | c; r.left = r.left + 8 }
+    let split = 1 + (((r.range - 1) * prob) >> 8)
+    let edge = split << r.left.to_u64()
+    let hit = r.value >= edge
+    if hit { r.value = r.value - edge; r.range = r.range - split } else { r.range = split }
+    while r.range < 128 { r.range = 2 * r.range; r.left = r.left - 1; if r.left < 0 { let c: u64 = if r.at < r.b.len() { r.b[r.at].to_u64() } else { r.past = r.past + 1; 0 }; r.at = r.at + 1; r.value = (r.value << 8) | c; r.left = r.left + 8 } }
+    hit
+}
+
+fn BoolBits.take(mut r: BoolBits, n: u64) -> i64 { let v: i64 = 0; for _i in 0..n { v = 2 * v + (if r.bit(128) { 1 } else { 0 }) }; v }
+fn BoolBits.signed(mut r: BoolBits, n: u64) -> i64 { let v = r.take(n); if r.bit(128) { -v } else { v } }
+fn BoolBits.maybe(mut r: BoolBits, n: u64) -> i64 { if r.bit(128) { r.signed(n) } else { 0 } }
+
+struct Block8 { modes: Vec<u64>, small: bool, color: u64, zone: u64, inner: bool }
+
+struct Plane8 { px: Vec<i64>, w: u64 }
+
+const VP8_BANDS: [u64; 17] = [0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7, 0]
+const VP8_ORDER: [u64; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15]
+
+// Coefficients of one 4x4 block; returns the place after the last one.
+fn BoolBits.coeffs(mut r: BoolBits, probs: Vec<u64>, kind: u64, ctx: u64, first: u64, dc: i64, ac: i64, mut out: Vec<i64>, to: u64) -> u64 {
+    let n = first
+    let p = 33 * (8 * kind + VP8_BANDS[n]) + 11 * ctx
+    while n < 16 {
+        if !r.bit(probs[p]) { return n }
+        while !r.bit(probs[p + 1]) { n = n + 1; if n == 16 { return 16 }; p = 33 * (8 * kind + VP8_BANDS[n]) }
+        let v: i64 = 1
+        let big = r.bit(probs[p + 2])
+        if big {
+            if !r.bit(probs[p + 3]) { v = if !r.bit(probs[p + 4]) { 2 } else if r.bit(probs[p + 5]) { 4 } else { 3 } } else if !r.bit(probs[p + 6]) {
+                if !r.bit(probs[p + 7]) { v = if r.bit(159) { 6 } else { 5 } } else { v = if r.bit(165) { 9 } else { 7 }; if r.bit(145) { v = v + 1 } }
+            } else {
+                let hi: u64 = if r.bit(probs[p + 8]) { 1 } else { 0 }
+                let cat = 2 * hi + (if r.bit(probs[p + 9 + hi]) { 1 } else { 0 })
+                v = 0
+                let bits: [u64; 11] = if cat == 0 { [173, 148, 140, 0, 0, 0, 0, 0, 0, 0, 0] } else if cat == 1 { [176, 155, 140, 135, 0, 0, 0, 0, 0, 0, 0] } else if cat == 2 { [180, 157, 141, 134, 130, 0, 0, 0, 0, 0, 0] } else { [254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129] }
+                for q in bits { if q > 0 { v = 2 * v + (if r.bit(q) { 1 } else { 0 }) } }
+                v = v + 3 + (8u64 << cat).to_i64()
+            }
+        }
+        if r.bit(128) { v = -v }
+        out[to + VP8_ORDER[n]] = v * (if n > 0 { ac } else { dc })
+        n = n + 1
+        if n < 16 { p = 33 * (8 * kind + VP8_BANDS[n]) + 11 * (if big { 2 } else { 1 }) }
+    }
+    16
+}
+
+fn mul1(a: i64) -> i64 { ((a * 20091) >> 16) + a }
+fn mul2(a: i64) -> i64 { (a * 35468) >> 16 }
+fn byte_clip(v: i64) -> i64 { std.num.clamp(v, 0, 255) }
+
+fn Plane8.add4(mut p: Plane8, at: u64, c: Vec<i64>, from: u64) {
+    let any = false
+    for i in 0..16 { if c[from + i] != 0 { any = true; break } }
+    if !any { return }
+    let t: [i64; 16] = [0; 16]
+    for i in 0..4 {
+        let (x, y, z, w) = (c[from + i], c[from + 4 + i], c[from + 8 + i], c[from + 12 + i])
+        let (a, b, e, d) = (x + z, x - z, mul2(y) - mul1(w), mul1(y) + mul2(w))
+        t[4 * i] = a + d
+        t[4 * i + 1] = b + e
+        t[4 * i + 2] = b - e
+        t[4 * i + 3] = a - d
+    }
+    for i in 0..4 {
+        let (x, y, z, w) = (t[i] + 4, t[4 + i], t[8 + i], t[12 + i])
+        let (a, b, e, d) = (x + z, x - z, mul2(y) - mul1(w), mul1(y) + mul2(w))
+        let q = at + i * p.w
+        for k in 0..4 { p.px[q + k] = byte_clip(p.px[q + k] + ([a + d, b + e, b - e, a - d][k] >> 3)) }
+    }
+}
+
+// Prediction of a whole block of size n: 0 mean, 1 slope, 2 top, 3 left.
+fn Plane8.guess(mut p: Plane8, at: u64, n: u64, mode: u64, left: bool, top: bool) {
+    let up = at - p.w
+    let mean: i64 = 128
+    if mode == 0 && (left || top) {
+        let (sum, k) = (0i64, 0i64)
+        if top { for i in 0..n { sum = sum + p.px[up + i] }; k = k + n.to_i64() }
+        if left { for i in 0..n { sum = sum + p.px[at + i * p.w - 1] }; k = k + n.to_i64() }
+        mean = (sum + k / 2) / k
+    }
+    for y in 0..n { let q = at + y * p.w; for x in 0..n { p.px[q + x] = if mode == 0 { mean } else if mode == 2 { p.px[up + x] } else if mode == 3 { p.px[q - 1] } else { byte_clip(p.px[up + x] + p.px[q - 1] - p.px[up - 1]) } } }
+}
+
+// Prediction of a 4x4 block from 13 neighbours: e[0..4] left from the bottom
+// up, e[4] the corner, e[5..13] top and beyond.
+fn Plane8.guess4(mut p: Plane8, at: u64, mode: u64, tr: [i64; 4]) {
+    let up = at - p.w
+    let e: [i64; 13] = [0; 13]
+    for i in 0..4 { e[3 - i] = p.px[at + i * p.w - 1]; e[5 + i] = p.px[up + i]; e[9 + i] = tr[i] }
+    e[4] = p.px[up - 1]
+    let v: [i64; 16] = [0; 16]
+    if mode == 0 { let s: i64 = 4; for i in 0..4 { s = s + e[i] + e[5 + i] }; for i in 0..16 { v[i] = s >> 3 } } else if mode == 1 { for i in 0..16 { v[i] = byte_clip(e[5 + i % 4] + e[3 - i / 4] - e[4]) } } else if mode == 2 { for i in 0..16 { v[i] = avg3(e, 5 + i % 4) } } else if mode == 3 { for i in 0..16 { let y = i / 4; v[i] = if y == 3 { (e[1] + 3 * e[0] + 2) >> 2 } else { avg3(e, 3 - y) } } } else if mode == 4 { for i in 0..16 { v[i] = avg3(e, 4 + i % 4 - i / 4) } } else if mode == 6 { for i in 0..16 { let k = 6 + i % 4 + i / 4; v[i] = if k == 12 { (e[11] + 3 * e[12] + 2) >> 2 } else { avg3(e, k) } } } else if mode == 5 {
+        for i in 0..4 { v[i] = avg2(e, 4 + i); v[4 + i] = avg3(e, 4 + i) }
+        v[8] = avg3(e, 3)
+        v[12] = avg3(e, 2)
+        for i in 0..3 { v[9 + i] = v[i]; v[13 + i] = v[4 + i] }
+    } else if mode == 7 {
+        for i in 0..4 { v[i] = avg2(e, 5 + i); v[4 + i] = avg3(e, 6 + i) }
+        for i in 0..3 { v[8 + i] = v[i + 1]; v[12 + i] = v[5 + i] }
+        v[11] = avg3(e, 10)
+        v[15] = avg3(e, 11)
+    } else if mode == 9 {
+        v[0] = avg2(e, 2)
+        v[1] = avg3(e, 2)
+        v[2] = avg2(e, 1)
+        v[3] = avg3(e, 1)
+        v[4] = v[2]
+        v[5] = v[3]
+        v[6] = avg2(e, 0)
+        v[7] = (e[1] + 3 * e[0] + 2) >> 2
+        v[8] = v[6]
+        v[9] = v[7]
+        for i in 10..16 { v[i] = e[0] }
+    } else {
+        for y in 0..4 { v[4 * y] = avg2(e, 3 - y); v[4 * y + 1] = avg3(e, 4 - y) }
+        v[2] = avg3(e, 5)
+        v[3] = avg3(e, 6)
+        for y in 1..4 { v[4 * y + 2] = v[4 * y - 4]; v[4 * y + 3] = v[4 * y - 3] }
+    }
+    for i in 0..16 { p.px[at + i / 4 * p.w + i % 4] = v[i] }
+}
+
+fn avg2(e: [i64; 13], i: u64) -> i64 { (e[i] + e[i + 1] + 1) >> 1 }
+fn avg3(e: [i64; 13], i: u64) -> i64 { (e[i - 1] + 2 * e[i] + e[i + 1] + 2) >> 2 }
+
+// Smooth the edge between p[-s] and p[0] for n pixels.
+fn Plane8.smooth(mut p: Plane8, at: u64, s: u64, along: u64, n: u64, limit: i64, inner: i64, hev: i64, kind: u64) {
+    for i in 0..n {
+        let q = at + i * along
+        let (p1, p0, q0, q1) = (p.px[q - 2 * s], p.px[q - s], p.px[q], p.px[q + s])
+        if 4 * (p0 - q0).abs() + (p1 - q1).abs() > 2 * limit + 1 { continue }
+        let sharp = true
+        if kind > 0 {
+            let (p3, p2, q2, q3) = (p.px[q - 4 * s], p.px[q - 3 * s], p.px[q + 2 * s], p.px[q + 3 * s])
+            if (p3 - p2).abs() > inner || (p2 - p1).abs() > inner || (p1 - p0).abs() > inner || (q3 - q2).abs() > inner || (q2 - q1).abs() > inner || (q1 - q0).abs() > inner { continue }
+            sharp = (p1 - p0).abs() > hev || (q1 - q0).abs() > hev
+            if !sharp && kind == 2 {
+                let a = std.num.clamp(3 * (q0 - p0) + std.num.clamp(p1 - q1, -128, 127), -128, 127)
+                let (a1, a2, a3) = ((27 * a + 63) >> 7, (18 * a + 63) >> 7, (9 * a + 63) >> 7)
+                p.px[q - 3 * s] = byte_clip(p2 + a3)
+                p.px[q - 2 * s] = byte_clip(p1 + a2)
+                p.px[q - s] = byte_clip(p0 + a1)
+                p.px[q] = byte_clip(q0 - a1)
+                p.px[q + s] = byte_clip(q1 - a2)
+                p.px[q + 2 * s] = byte_clip(q2 - a3)
+                continue
+            }
+        }
+        let a = 3 * (q0 - p0) + (if sharp { std.num.clamp(p1 - q1, -128, 127) } else { 0 })
+        let (a1, a2) = (std.num.clamp((a + 4) >> 3, -16, 15), std.num.clamp((a + 3) >> 3, -16, 15))
+        p.px[q - s] = byte_clip(p0 + a2)
+        p.px[q] = byte_clip(q0 - a1)
+        if !sharp { let a3 = (a1 + 1) >> 1; p.px[q - 2 * s] = byte_clip(p1 + a3); p.px[q + s] = byte_clip(q1 - a3) }
+    }
+}
+
+fn decode_vp8(b: Vec<u8>) -> (u64, u64, Vec<u8>) fails { Bad } {
+    if b.len() < 10 || b[0] & 1u8 != 0u8 || b[3] != 157u8 || b[4] != 1u8 || b[5] != 42u8 { fail webp_bad() }
+    let first = (b[0].to_u64() | (b[1].to_u64() << 8) | (b[2].to_u64() << 16)) >> 5
+    let (w, h) = (u16_at(b, 6).to_u64() & 16383, u16_at(b, 8).to_u64() & 16383)
+    if w == 0 || h == 0 || w * h > MAX_PIXELS || 10 + first > b.len() { fail webp_bad() }
+    let r = BoolBits.new(b[10..10 + first].to_vec())
+    let _ = r.take(2)
+    // Zones with their own quality and smoothing.
+    let zoned = r.bit(128)
+    let mapped = false
+    let exact = false
+    let zq: [i64; 4] = [0; 4]
+    let zf: [i64; 4] = [0; 4]
+    let zp: [u64; 3] = [255, 255, 255]
+    if zoned {
+        mapped = r.bit(128)
+        if r.bit(128) { exact = r.bit(128); for i in 0..4 { zq[i] = r.maybe(7) }; for i in 0..4 { zf[i] = r.maybe(6) } }
+        if mapped { for i in 0..3 { if r.bit(128) { zp[i] = r.take(8).to_u64() } } }
+    }
+    let simple = r.bit(128)
+    let level = r.take(6)
+    let sharpness = r.take(3)
+    let (by_ref, by_mode) = (0i64, 0i64)
+    if r.bit(128) { if r.bit(128) { for i in 0..8 { if r.bit(128) { let v = r.signed(6); if i == 0 { by_ref = v }; if i == 4 { by_mode = v } } } } }
+    let parts = 1u64 << r.take(2).to_u64()
+    let at = 10 + first + 3 * (parts - 1)
+    if at > b.len() { fail webp_bad() }
+    let streams: Vec<BoolBits> = []
+    for i in 0..parts {
+        let q = 10 + first + 3 * i
+        let n = if i + 1 < parts { std.num.min(b[q].to_u64() | (b[q + 1].to_u64() << 8) | (b[q + 2].to_u64() << 16), b.len() - at) } else { b.len() - at }
+        streams.push(BoolBits.new(b[at..at + n].to_vec()))
+        at = at + n
+    }
+    let q0 = r.take(7)
+    let dq: [i64; 5] = [0; 5]
+    for i in 0..5 { dq[i] = r.maybe(4) }
+    let steps: Vec<[i64; 6]> = []
+    for i in 0..4 {
+        let q = if zoned { zq[i] + (if exact { 0 } else { q0 }) } else { q0 }
+        steps.push([VP8_DC[quant_at(q + dq[0], 127)], VP8_AC[quant_at(q, 127)], 2 * VP8_DC[quant_at(q + dq[1], 127)], std.num.max((VP8_AC[quant_at(q + dq[2], 127)] * 101581) >> 16, 8), VP8_DC[quant_at(q + dq[3], 117)], VP8_AC[quant_at(q + dq[4], 127)]])
+    }
+    let _ = r.bit(128)
+    let probs: Vec<u64> = []
+    for i in 0..1056 { probs.push(if r.bit(VP8_UPDATES[i].to_u64()) { r.take(8).to_u64() } else { VP8_COEFFS[i].to_u64() }) }
+    let skips = r.bit(128)
+    let skip_p = if skips { r.take(8).to_u64() } else { 0 }
+    let (mw, mh) = ((w + 15) / 16, (h + 15) / 16)
+    // Planes with a border: a row above, a column before, four pixels after.
+    let y = Plane8 { px: Vec.filled<i64>((16 * mw + 5) * (16 * mh + 1), 127), w: 16 * mw + 5 }
+    let u = Plane8 { px: Vec.filled<i64>((8 * mw + 1) * (8 * mh + 1), 127), w: 8 * mw + 1 }
+    let v = Plane8 { px: u.px.clone(), w: u.w }
+    for i in 1..16 * mh + 1 { y.px[i * y.w] = 129 }
+    for i in 1..8 * mh + 1 { u.px[i * u.w] = 129; v.px[i * v.w] = 129 }
+    let info: Vec<Block8> = []
+    let top_mode = Vec.filled<u64>(4 * mw, 0)
+    let top_nz = Vec.filled<bool>(9 * mw, false)
+    for my in 0..mh {
+        let left_mode: [u64; 4] = [0; 4]
+        let left_nz: [bool; 9] = [false; 9]
+        let s = my % parts
+        for mx in 0..mw {
+            let m = Block8 { modes: [], small: false, color: 0, zone: 0, inner: false }
+            if mapped { m.zone = if !r.bit(zp[0]) { if r.bit(zp[1]) { 1 } else { 0 } } else if r.bit(zp[2]) { 3 } else { 2 } }
+            let skip = skips && r.bit(skip_p)
+            m.small = !r.bit(145)
+            if !m.small {
+                let k: u64 = if r.bit(156) { if r.bit(128) { 1 } else { 3 } } else if r.bit(163) { 2 } else { 0 }
+                m.modes.push(k)
+                for i in 0..4 { top_mode[4 * mx + i] = k; left_mode[i] = k }
+            } else { for i in 0..16 {
+                let p = 9 * (10 * top_mode[4 * mx + i % 4] + left_mode[i / 4])
+                let k: u64 = if !r.bit(VP8_MODES[p].to_u64()) { 0 } else if !r.bit(VP8_MODES[p + 1].to_u64()) { 1 } else if !r.bit(VP8_MODES[p + 2].to_u64()) { 2 } else if !r.bit(VP8_MODES[p + 3].to_u64()) { if !r.bit(VP8_MODES[p + 4].to_u64()) { 3 } else if !r.bit(VP8_MODES[p + 5].to_u64()) { 4 } else { 5 } } else if !r.bit(VP8_MODES[p + 6].to_u64()) { 6 } else if !r.bit(VP8_MODES[p + 7].to_u64()) { 7 } else if !r.bit(VP8_MODES[p + 8].to_u64()) { 8 } else { 9 }
+                m.modes.push(k)
+                top_mode[4 * mx + i % 4] = k
+                left_mode[i / 4] = k
+            } }
+            m.color = if !r.bit(142) { 0 } else if !r.bit(114) { 2 } else if r.bit(183) { 1 } else { 3 }
+            // Coefficients: 16 of light, then 4 and 4 of color.
+            let c = Vec.filled<i64>(384, 0)
+            let q = steps[m.zone]
+            let any = false
+            if skip { for i in 0..9 { if i < 8 || !m.small { top_nz[9 * mx + i] = false; left_nz[i] = false } } } else {
+                let start: u64 = 0
+                if !m.small {
+                    let d = Vec.filled<i64>(16, 0)
+                    let ctx = (if top_nz[9 * mx + 8] { 1 } else { 0 }) + (if left_nz[8] { 1 } else { 0 })
+                    let on = streams[s].coeffs(probs, 1, ctx, 0, q[2], q[3], mut d, 0) > 0
+                    top_nz[9 * mx + 8] = on
+                    left_nz[8] = on
+                    spread_dc(d, mut c)
+                    start = 1
+                }
+                for i in 0..24 {
+                    // Place among the flags of the neighbours above and before.
+                    let (tx, ly) = if i < 16 { (i % 4, i / 4) } else { (4 + (i - 16) / 4 * 2 + i % 2, 4 + (i - 16) / 4 * 2 + i / 2 % 2) }
+                    let ctx = (if top_nz[9 * mx + tx] { 1 } else { 0 }) + (if left_nz[ly] { 1 } else { 0 })
+                    let from = if i < 16 { start } else { 0 }
+                    let end = streams[s].coeffs(probs, if i >= 16 { 2 } else if m.small { 3 } else { 0 }, ctx, from, if i < 16 { q[0] } else { q[4] }, if i < 16 { q[1] } else { q[5] }, mut c, 16 * i)
+                    top_nz[9 * mx + tx] = end > from
+                    left_nz[ly] = end > from
+                }
+                for x in c { if x != 0 { any = true; break } }
+            }
+            m.inner = m.small || any
+            let at = (16 * my + 1) * y.w + 16 * mx + 1
+            if m.small {
+                let tr: [i64; 4] = [127; 4]
+                if my > 0 { for i in 0..4 { tr[i] = y.px[at - y.w + (if mx + 1 == mw { 15 } else { 16 + i })] } }
+                for i in 0..16 {
+                    let to = at + i / 4 * 4 * y.w + i % 4 * 4
+                    let e = tr
+                    // Inside the block, the pixels above and to the right are there.
+                    if i % 4 < 3 { for k in 0..4 { e[k] = y.px[to - y.w + 4 + k] } }
+                    y.guess4(to, m.modes[i], e)
+                    y.add4(to, c, 16 * i)
+                }
+            } else {
+                y.guess(at, 16, m.modes[0], mx > 0, my > 0)
+                for i in 0..16 { y.add4(at + i / 4 * 4 * y.w + i % 4 * 4, c, 16 * i) }
+            }
+            let to = (8 * my + 1) * u.w + 8 * mx + 1
+            u.guess(to, 8, m.color, mx > 0, my > 0)
+            v.guess(to, 8, m.color, mx > 0, my > 0)
+            for i in 0..4 { let k = to + i / 2 * 4 * u.w + i % 2 * 4; u.add4(k, c, 256 + 16 * i); v.add4(k, c, 320 + 16 * i) }
+            info.push(m)
+        }
+        if r.past > 8 || streams[s].past > 64 { fail webp_bad() }
+    }
+    if level > 0 {
+        for i in 0..mw * mh {
+            let m = info[i].clone()
+            let (mx, my) = (i % mw, i / mw)
+            let l = std.num.clamp((if zoned { zf[m.zone] + (if exact { 0 } else { level }) } else { level }) + by_ref + (if m.small { by_mode } else { 0 }), 0, 63)
+            if l == 0 { continue }
+            let inner = l
+            if sharpness > 0 { inner = std.num.min(if sharpness > 4 { inner >> 2 } else { inner >> 1 }, 9 - sharpness) }
+            inner = std.num.max(inner, 1)
+            let edge = 2 * l + inner
+            let hev: i64 = if l >= 40 { 2 } else if l >= 15 { 1 } else { 0 }
+            let at = (16 * my + 1) * y.w + 16 * mx + 1
+            let to = (8 * my + 1) * u.w + 8 * mx + 1
+            for side in 0..2 {
+                // Upright edges first, then level ones.
+                let (st, al) = if side == 0 { (1u64, y.w) } else { (y.w, 1u64) }
+                let (cs, ca) = if side == 0 { (1u64, u.w) } else { (u.w, 1u64) }
+                if (if side == 0 { mx } else { my }) > 0 {
+                    y.smooth(at, st, al, 16, edge + 4, inner, hev, if simple { 0 } else { 2 })
+                    if !simple { u.smooth(to, cs, ca, 8, edge + 4, inner, hev, 2); v.smooth(to, cs, ca, 8, edge + 4, inner, hev, 2) }
+                }
+                if !m.inner { continue }
+                for k in 1..4 { y.smooth(at + 4 * k * st, st, al, 16, edge, inner, hev, if simple { 0 } else { 1 }) }
+                if !simple { u.smooth(to + 4 * cs, cs, ca, 8, edge, inner, hev, 1); v.smooth(to + 4 * cs, cs, ca, 8, edge, inner, hev, 1) }
+            }
+        }
+    }
+    let px = Vec.with_capacity<u8>(4 * w * h)
+    for j in 0..h {
+        // Color rows around the line, three parts near to one part far.
+        let last = (h + 1) / 2 - 1
+        let near = j / 2
+        let far = if j % 2 == 0 { std.num.max(near, 1) - 1 } else { std.num.min(near + 1, last) }
+        for i in 0..w {
+            let l = (y.px[(j + 1) * y.w + i + 1] * 19077) >> 8
+            let (a, e) = (u.smooth_at(i, w, near, far), v.smooth_at(i, w, near, far))
+            for q in [l + ((e * 26149) >> 8) - 14234, l - ((a * 6419) >> 8) - ((e * 13320) >> 8) + 8708, l + ((a * 33050) >> 8) - 17685] { px.push(if q < 0 { 0u8 } else if q > 16383 { 255u8 } else { (q >> 6).to_u8() }) }
+            px.push(255u8)
+        }
+    }
+    (w, h, px)
+}
+
+fn quant_at(q: i64, most: i64) -> u64 { std.num.clamp(q, 0, most).to_u64() }
+
+// Color at a pixel between the four nearest samples.
+fn Plane8.smooth_at(p: Plane8, i: u64, w: u64, near: u64, far: u64) -> i64 {
+    let x = i / 2
+    let last = (w + 1) / 2 - 1
+    if i == 0 || (i + 1 == w && w % 2 == 0) { return (3 * p.px[(near + 1) * p.w + x + 1] + p.px[(far + 1) * p.w + x + 1] + 2) >> 2 }
+    let side = if i % 2 == 0 { x - 1 } else { std.num.min(x + 1, last) }
+    let (a, b, c, d) = (p.px[(near + 1) * p.w + x + 1], p.px[(near + 1) * p.w + side + 1], p.px[(far + 1) * p.w + x + 1], p.px[(far + 1) * p.w + side + 1])
+    // Rounded in two steps, like the reference decoder.
+    (((a + b + c + d + 8 + 2 * (b + c)) >> 3) + a) >> 1
+}
+
+// Light levels of the 16 blocks from their own small transform.
+fn spread_dc(d: Vec<i64>, mut c: Vec<i64>) {
+    let t: [i64; 16] = [0; 16]
+    for i in 0..4 {
+        let (a0, a1, a2, a3) = (d[i] + d[12 + i], d[4 + i] + d[8 + i], d[4 + i] - d[8 + i], d[i] - d[12 + i])
+        t[i] = a0 + a1
+        t[8 + i] = a0 - a1
+        t[4 + i] = a3 + a2
+        t[12 + i] = a3 - a2
+    }
+    for i in 0..4 {
+        let x = t[4 * i] + 3
+        let (a0, a1, a2, a3) = (x + t[4 * i + 3], t[4 * i + 1] + t[4 * i + 2], t[4 * i + 1] - t[4 * i + 2], x - t[4 * i + 3])
+        for k in 0..4 { c[16 * (4 * i + k)] = [a0 + a1, a3 + a2, a0 - a1, a3 - a2][k] >> 3 }
+    }
+}
+
+test "webp pictures" {
+    let exact = "5249464640000000574542505650384c330000002f0fc00310b93244f43f7611d1ff8082b66d9840287fbafb07c0408c964020496cfac5260091aa00aa3b200367f237e052fe1f00"
+    let lossy = "524946468000000057454250565038580a000000100000000f00000f0000414c504817000000010ff09eff888840906dd3f9cb5ee20e11fd0f80f50000005650382042000000f001009d012a1000100002403825b00274010f0bfbcbd50000fefc6b5126aa7a65698895366b07dfa902773fe3a4a1c68b9dfb835ffe45eea7fed30b07d110000000"
+    for q in [(exact, 0u8), (lossy, 40u8)] {
+        let b: Vec<u8> = []
+        for i in 0..q.0.len() / 2 { b.push(((std.enc.hex_nibble(q.0.byte(2 * i)).unwrap_or(0u8) << 4) | std.enc.hex_nibble(q.0.byte(2 * i + 1)).unwrap_or(0u8))) }
+        let m = decode_image("a.webp", b)?
+        assert m.width == 16 && m.height == 16
+        for i in 0..256 {
+            let want = [(i % 16 * 16).to_u8(), (i / 16 * 16).to_u8(), 90u8, if i % 16 >= 4 && i % 16 < 9 && i / 16 >= 4 && i / 16 < 9 { 60u8 } else { 255u8 }]
+            for c in 0..4 { let (x, y) = (m.rgba[4 * i + c], want[c]); assert (if x > y { x - y } else { y - x }) <= (if c == 3 { 0u8 } else { q.1 }) }
+        }
+        // Any damage gives an error or a picture, never a trap.
+        for i in 12..b.len() { let odd = b.clone(); odd[i] = odd[i] ^ 85u8; let _ = try decode_image("a.webp", odd); let _ = try decode_image("a.webp", b[0..i].to_vec()) }
+    }
+}

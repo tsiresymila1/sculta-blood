@@ -34,5 +34,7 @@ bash scripts/build_wasm.sh && node scripts/test_wasm.mjs   # si core/ ou wasm/ c
 - Nouvelle fonction du langage : l'ajouter dans `eval.blood`, dans `FUNCTIONS` (suggestions) et dans `language_help()` (`report.blood`).
 - L'éclairage existe en double : `shading.blood`/`render.blood` et le WGSL de `wgpu_shim.c`. Modifier les deux.
 - `font.blood` est généré par `scripts/gen_font.py`.
+- Nouveau format : lecture dans `import_file`, écriture dans `export_scene`, noms dans `IMPORT_FORMATS`/`EXPORT_FORMATS`, fichiers liés dans `linked_files` (`links.blood`), et ajout aux tests « every mesh format reads back » et « broken files are rejected ».
+- Sculta est sous GPL : s'en servir comme référence de comportement, ne pas copier son code ni ses textes.
 - Blood : `let` est mutable, pas d'imports, `v[i]` emprunte, `blood guide traps` en cas de refus.
 - Ne pas committer `vendor/`, `dist/` ni les binaires.

@@ -53,6 +53,30 @@ pub fn Pivot.point(v: Pivot, b: Aabb) -> Vec3 {
 
 pub fn default_material() -> Material { Material { name: "default", color: v3(0.78, 0.80, 0.84) } }
 
+// A place for a sticker, written into GLB files.
+pub struct Decal { name: str, mode: str, at: Vec3, normal: Vec3, up: Vec3, size: Vec3 }
+
+// How to write tangents: along the texture, or around an axis.
+@derive(Copy)
+pub struct Tangents { radial: bool, origin: Vec3, axis: Vec3 }
+
+// The frame once its origin and the tip of its axis have moved.
+fn Tangents.moved(t: Tangents, origin: Vec3, tip: Vec3) -> Tangents { Tangents { radial: t.radial, origin, axis: tip.sub(origin).norm() } }
+
+// Points that follow a decal: its place, normal, up and right.
+fn Decal.points(d: Decal) -> [Vec3; 4] { [d.at, d.at.add(d.normal), d.at.add(d.up), d.at.add(d.up.cross(d.normal))] }
+
+// The decal once these points have moved.
+fn Decal.moved(old: Decal, p: Vec<Vec3>) -> Decal {
+    let d = old.clone()
+    d.at = p[0]
+    d.up = p[2].sub(p[0]).norm()
+    d.normal = p[3].sub(p[0]).cross(p[2].sub(p[0])).norm()
+    if d.normal.dot(p[1].sub(p[0])) < 0.0 { d.normal = d.normal.neg() }
+    d.size = v3(d.size.x * p[3].dist(p[0]), d.size.y * p[2].dist(p[0]), d.size.z * p[1].dist(p[0]))
+    d
+}
+
 pub struct Item {
     name: str
     mesh: Mesh
@@ -60,6 +84,9 @@ pub struct Item {
     // Faces meeting below this angle in degrees are shaded smooth.
     smooth: f64 = 35.0
     pivot: Pivot = .Origin
+    decals: Vec<Decal> = []
+    tangents: Option<Tangents> = .None
+    intent: str = ""
 }
 
 pub fn Item.origin(it: Item) -> Vec3 { it.pivot.point(it.mesh.bounds()) }
@@ -82,6 +109,11 @@ pub struct Scene {
     unit: f64 = 1.0
     // Origins of groups by path; other groups start at the world origin.
     group_pivots: Vec<(str, Pivot)> = []
+    // Places of groups kept from a file; a pivot changes only the origin.
+    group_frames: Vec<(str, Affine)> = []
+    // Text instead of binary STL and PLY; cubes along the longest side of VOX.
+    ascii: bool = false
+    voxels: u64 = 32
 }
 
 // World origin of a group, from the bounds of everything inside it.
@@ -92,6 +124,7 @@ pub fn Scene.group_origin(s: Scene, path: str) -> Vec3 {
         for it in s.items { let p = tidy_path(it.group); if (p == path || p.starts_with("${path}/")) && !it.mesh.tris.is_empty() { b = b.join(it.mesh.bounds()) } }
         return g.1.point(b)
     }
+    for f in s.group_frames { if f.0 == path { return f.1.t } }
     Vec3.zero()
 }
 

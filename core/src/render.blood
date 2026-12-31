@@ -15,6 +15,9 @@ pub struct RenderOptions {
     transparent: bool = false
     exposure: f64 = 1.0
     env: Environment = Environment {}
+    // "shaded", "wire" shows the edges of the triangles, "section" cuts the
+    // front half away.
+    mode: str = "shaded"
 }
 
 @derive(Copy)
@@ -91,7 +94,41 @@ fn build_world(s: Scene, o: RenderOptions) -> World {
     w
 }
 
+// Light on a surface by its direction, in 17 rows of z and 32 steps around,
+// from a picture of the surroundings above an optional floor.
+pub fn Environment.light(e: Environment, floor: bool) -> Vec<Vec3> {
+    // Averages over 64 x 32 cells, so that small bright spots count.
+    let sums = Vec.filled<Vec3>(2048, Vec3.zero())
+    let count = Vec.filled<f64>(2048, 0.0)
+    for y in 0..std.num.max(e.height, 32) { for x in 0..std.num.max(e.width, 64) {
+        let k = y * 32 / std.num.max(e.height, 32) * 64 + x * 64 / std.num.max(e.width, 64)
+        sums[k] = sums[k].add(e.data[y * e.height / std.num.max(e.height, 32) * e.width + x * e.width / std.num.max(e.width, 64)])
+        count[k] = count[k] + 1.0
+    } }
+    let cells: Vec<(Vec3, Vec3)> = []
+    for k in 0..2048 {
+        let polar = ((k / 64).to_f64() + 0.5) * std.f64.PI / 32.0
+        let a = ((k % 64).to_f64() + 0.5) * std.f64.TAU / 64.0 - std.f64.PI
+        let d = v3(polar.sin() * a.cos(), polar.sin() * a.sin(), polar.cos())
+        cells.push((d, over_floor(sums[k].scale(1.0 / count[k]), d, floor).scale(polar.sin())))
+    }
+    let out: Vec<Vec3> = []
+    for i in 0..544 {
+        let n = cone_dir(v3(0.0, 0.0, 1.0), (i / 32).to_f64() / 8.0 - 1.0, std.f64.TAU * (i % 32).to_f64() / 32.0)
+        let sum = Vec3.zero()
+        for c in cells { let k = c.0.dot(n); if k > 0.0 { sum = sum.add(c.1.scale(k)) } }
+        out.push(sum.scale(std.f64.TAU / 2048.0))
+    }
+    out
+}
+
+// Seen below the horizon, the floor hides the surroundings.
+fn over_floor(c: Vec3, d: Vec3, floor: bool) -> Vec3 {
+    if floor && d.z < 0.0 { c.lerp(v3(0.44, 0.44, 0.45), std.f64.min(-d.z * 4.0, 1.0)) } else { c }
+}
+
 fn World.light_table(mut w: World) {
+    if w.env.width > 0 { w.glow = w.env.light(w.has_floor); return }
     w.glow = []
     for j in 0..17 {
         let z = j.to_f64() / 8.0 - 1.0
@@ -311,10 +348,7 @@ fn World.lit(w: World, p: Vec3, dir: Vec3) -> f64 {
 // Preview stand-in for what a direction sees: environment above, lit floor
 // below.
 fn World.around(w: World, d: Vec3) -> Vec3 {
-    let c = w.env.sample(d)
-    if !w.has_floor || d.z >= 0.0 { return c }
-    let k = std.f64.min(-d.z * 4.0, 1.0)
-    c.lerp(v3(0.44, 0.44, 0.45), k)
+    over_floor(w.env.sample(d), d, w.has_floor)
 }
 
 // Average light over the hemisphere around a normal.
@@ -505,8 +539,37 @@ pub fn camera_for(s: Scene, view: str, aspect: f64) -> Camera fails { Bad } {
     fail Bad { msg: "unknown view '${view}' (camera, quad, ${view_names()})" }
 }
 
-pub fn render_rgba(s: Scene, o: RenderOptions) -> Vec<u8> needs { std.tasks.Tasks } fails { Bad } {
-    if o.width < 8 || o.height < 8 || o.width * o.height > 40000000 { fail Bad { msg: "image size must be from 8x8 to 40 megapixels" } }
+// The back half of the scene; cut faces keep the colors of the parts.
+fn behind(m: Mesh, y: f64) -> Mesh {
+    let out = split_at(m, 1, y)
+    let p = out.positions.clone()
+    out.tris.retain({ (t: Tri) -> bool => p[t.a].y + p[t.b].y + p[t.c].y > 3.0 * y })
+    compact(out)
+}
+
+fn half_scene(s: Scene) -> Scene {
+    let out = s.clone()
+    let y = s.bounds().center().y
+    out.items = []
+    for it in s.items {
+        let q = it.clone()
+        if q.mesh.bounds().max.y <= y { continue }
+        // Open meshes have no inside: only their faces are cut.
+        if q.mesh.bounds().min.y < y { q.mesh = bisect_solid(it.mesh, unit_axis(1), y, true) catch { Bad { .. } => behind(it.mesh, y) } }
+        if !q.mesh.tris.is_empty() { out.items.push(q) }
+    }
+    out
+}
+
+// What a render mode draws, once the options are checked.
+pub fn scene_for(whole: Scene, o: RenderOptions) -> Scene fails { Bad } {
+    if o.mode != "shaded" && o.mode != "wire" && o.mode != "section" { fail Bad { msg: "unknown render mode '${o.mode}' (shaded, wire, section)" } }
+    if o.width < 8 || o.height < 8 || o.width > 65536 || o.height > 65536 || o.width * o.height > 268435456 { fail Bad { msg: "image size must be from 8x8 to 268 megapixels" } }
+    if o.mode == "section" { half_scene(whole) } else { whole.clone() }
+}
+
+pub fn render_rgba(whole: Scene, o: RenderOptions) -> Vec<u8> needs { std.tasks.Tasks } fails { Bad } {
+    let s = scene_for(whole, o)?
     if o.view == "quad" { return render_quad(s, o)? }
     let cam = camera_for(s, o.view, o.width.to_f64() / o.height.to_f64())?
     let w = build_world(s, o)
@@ -528,6 +591,7 @@ fn render_view(w: World, cam: Camera, o: RenderOptions) -> Vec<u8> needs { std.t
     let samples = o.samples
     let clear = o.transparent
     let gain = o.exposure
+    let wire = o.mode == "wire"
     let out = Vec.filled<u8>(width * o.height * 4, 255u8)
     std.tasks.par_for_chunks_mut(mut out, width * 4, { (y: u64, mut row: [u8]) -> () =>
         for x in 0..width {
@@ -551,6 +615,17 @@ fn render_view(w: World, cam: Camera, o: RenderOptions) -> Vec<u8> needs { std.t
                     if !solid { continue }
                 }
                 let c = if samples == 0 { w.preview(cam.eye, d, 0) } else { w.path(cam.eye, d, mut rng) }
+                if wire {
+                    let h = w.trace(cam.eye, d, 1e30, false)
+                    if h.face < FLOOR {
+                        // Distance to the nearest side of the triangle, in pixels.
+                        let f = w.wedges[h.face]
+                        let e3 = f.e2.sub(f.e1)
+                        let area = f.e1.cross(f.e2).len()
+                        let near = std.f64.min(h.v * area / f.e1.len(), std.f64.min(h.u * area / f.e2.len(), (1.0 - h.u - h.v) * area / e3.len()))
+                        if near < 0.6 * k * h.t { c = c.scale(0.25) }
+                    }
+                }
                 if samples > 0 { sum = sum.add(c.scale(gain)); continue }
                 // Averaging after the film curve gives cleaner edges.
                 let q = v3(film(c.x * gain), film(c.y * gain), film(c.z * gain))
@@ -571,6 +646,19 @@ fn render_view(w: World, cam: Camera, o: RenderOptions) -> Vec<u8> needs { std.t
     out
 }
 
+// Copy picture i of four into its quarter.
+pub fn place_panel(mut out: Vec<u8>, width: u64, img: Vec<u8>, w: u64, h: u64, i: u64) {
+    let x0 = (i % 2) * w
+    let y0 = (i / 2) * h
+    for y in 0..h {
+        for x in 0..w {
+            // A thin dark line separates the panels.
+            let line = (x == 0 && i % 2 == 1) || (y == 0 && i / 2 == 1)
+            for c in 0..4 { out[((y0 + y) * width + x0 + x) * 4 + c] = if line && c < 3 { 60u8 } else { img[(y * w + x) * 4 + c] } }
+        }
+    }
+}
+
 // Front, right, top and perspective views in one image.
 fn render_quad(s: Scene, o: RenderOptions) -> Vec<u8> needs { std.tasks.Tasks } fails { Bad } {
     let w = o.width / 2
@@ -585,15 +673,7 @@ fn render_quad(s: Scene, o: RenderOptions) -> Vec<u8> needs { std.tasks.Tasks } 
     let views: Vec<str> = ["front", "right", "top", "iso"]
     for i in 0..4 {
         let img = render_view(world, camera_for(s, views[i], w.to_f64() / h.to_f64())?, small)
-        let x0 = (i % 2) * w
-        let y0 = (i / 2) * h
-        for y in 0..h {
-            for x in 0..w {
-                // A thin dark line separates the panels.
-                let line = (x == 0 && i % 2 == 1) || (y == 0 && i / 2 == 1)
-                for c in 0..4 { out[((y0 + y) * o.width + x0 + x) * 4 + c] = if line && c < 3 { 60u8 } else { img[(y * w + x) * 4 + c] } }
-            }
-        }
+        place_panel(mut out, o.width, img, w, h, i)
     }
     out
 }

@@ -9,7 +9,7 @@ enum StepVal { Ref { id: u64 }, Num { v: f64 }, Text { s: str }, Word { s: str }
 // One record: its type and arguments. Combined records hold several.
 struct StepPart { kind: str, args: Vec<StepVal> }
 
-struct StepFile { items: Map<u64, Vec<StepPart>>, order: Vec<u64> }
+struct StepFile { items: Map<u64, Vec<StepPart>>, order: Vec<u64>, turn: f64 = 1.0 }
 
 struct StepScan { b: Vec<u8>, i: u64, depth: u64 }
 
@@ -255,6 +255,18 @@ fn StepFile.curve(f: StepFile, id: u64, depth: u64) -> (Path3, bool) fails { Bad
     if kind == "PARABOLA" { let a = f.args(id, kind)?; let q = f.frame(arg_id(a, 1)?)?; let r = arg_num(a, 2)?; return if r > 0.0 { (Path3.Parab { o: q.t, x: q.cx.scale(r), y: q.cy.scale(2.0 * r) }, false) } else { fail step_bad() } }
     if kind == "SURFACE_CURVE" || kind == "SEAM_CURVE" || kind == "INTERSECTION_CURVE" { return f.curve(arg_id(f.args(id, kind)?, 1)?, depth + 1)? }
     if kind == "TRIMMED_CURVE" { let a = f.args(id, kind)?; let c = f.curve(arg_id(a, 1)?, depth + 1)?; return (c.0, c.1 != !arg_flag(a, 4)?) }
+    if kind == "OFFSET_CURVE_3D" { return f.offset_curve(id, 1.0, depth)? }
+    if kind == "COMPOSITE_CURVE" || kind == "COMPOSITE_CURVE_ON_SURFACE" || kind == "BOUNDARY_CURVE" || kind == "OUTER_BOUNDARY_CURVE" {
+        let l: Vec<(Path3, f64, f64)> = []
+        for q in list_ids(arg_list(f.args(id, kind)?, 1)?)? {
+            let a = f.args(q, if f.has(q, "REPARAMETRISED_COMPOSITE_CURVE_SEGMENT") { "REPARAMETRISED_COMPOSITE_CURVE_SEGMENT" } else { "COMPOSITE_CURVE_SEGMENT" })?
+            let (c, t0, t1) = f.piece(arg_id(a, 2)?, depth + 1)?
+            l.push(if arg_flag(a, 1)? { (c, t0, t1) } else { (c, t1, t0) })
+        }
+        if l.is_empty() { fail step_bad() }
+        let .Some(s) = joined_curves(l) else { fail step_bad() }
+        return (Path3.Nurbs { s }, false)
+    }
     if kind == "POLYLINE" {
         let p: Vec<Homo> = []
         for q in list_ids(arg_list(f.args(id, kind)?, 1)?)? { p.push(Homo { p: f.point(q)?, w: 1.0 }) }
@@ -263,6 +275,38 @@ fn StepFile.curve(f: StepFile, id: u64, depth: u64) -> (Path3, bool) fails { Bad
     }
     if kind.contains("CURVE") && (f.has(id, "B_SPLINE_CURVE") || f.has(id, "B_SPLINE_CURVE_WITH_KNOTS") || kind.starts_with("BEZIER") || kind.contains("UNIFORM")) { return (Path3.Nurbs { s: f.spline(id)? }, false) }
     fail Bad { msg: "STEP curves of type ${kind} are not supported" }
+}
+
+// `side` is -1 for files that measure the other way.
+fn StepFile.offset_curve(f: StepFile, id: u64, side: f64, depth: u64) -> (Path3, bool) fails { Bad } {
+    let a = f.args(id, "OFFSET_CURVE_3D")?
+    let (c, back) = f.curve(arg_id(a, 1)?, depth + 1)?
+    let .Some(q) = c.beside(side * arg_num(a, 2)?, f.dir(arg_id(a, 4)?)?) else { fail Bad { msg: "STEP curve #${id} is offset by more than its radius" } }
+    (q, back)
+}
+
+// A bounded curve with its first and last parameters.
+fn StepFile.piece(f: StepFile, id: u64, depth: u64) -> (Path3, f64, f64) fails { Bad } {
+    let (c, back) = f.curve(id, depth)?
+    let cuts = c.cuts()
+    let (t0, t1) = (cuts[0], cuts[cuts.len() - 1])
+    if f.kind(id) != "TRIMMED_CURVE" { return if back { (c, t1, t0) } else { (c, t0, t1) } }
+    let a = f.args(id, "TRIMMED_CURVE")?
+    let ends: Vec<f64> = []
+    for i in 2..4 {
+        // A point says more than a parameter, whose unit may be in doubt.
+        let hit: Option<f64> = .None
+        for v in arg_list(a, i)? {
+            if v is .Ref { id: q } { hit = .Some(c.param(f.point(q)?)) }
+            if v is .Num { v: x } { if hit.is_none() { hit = .Some(if c is .Round { .. } { x * f.turn } else { x }) } }
+        }
+        let .Some(x) = hit else { fail step_bad() }
+        ends.push(x)
+    }
+    let period = c.period()
+    if back { if period > 0.0 { while ends[1] >= ends[0] { ends[1] = ends[1] - period } } } else if period > 0.0 { while ends[1] <= ends[0] { ends[1] = ends[1] + period } }
+    if ends[0] == ends[1] { fail step_bad() }
+    (c, ends[0], ends[1])
 }
 
 fn StepFile.shape(f: StepFile, id: u64, angle: f64, depth: u64) -> Shape3 fails { Bad } {
@@ -283,7 +327,10 @@ fn StepFile.shape(f: StepFile, id: u64, angle: f64, depth: u64) -> Shape3 fails 
         s.base = Base.Revolved { c: f.curve(arg_id(a, 1)?, 0)?.0 }
     } else if f.has(id, "B_SPLINE_SURFACE") || kind.ends_with("_SURFACE") && (kind.starts_with("BEZIER") || kind.contains("UNIFORM")) || kind == "B_SPLINE_SURFACE_WITH_KNOTS" {
         s.base = Base.Nurbs { s: f.spline_surface(id)? }
-    } else if kind == "RECTANGULAR_TRIMMED_SURFACE" || kind == "CURVE_BOUNDED_SURFACE" { return f.shape(arg_id(a, 1)?, angle, depth + 1)? } else {
+    } else if kind == "RECTANGULAR_TRIMMED_SURFACE" || kind == "CURVE_BOUNDED_SURFACE" { return f.shape(arg_id(a, 1)?, angle, depth + 1)? } else if kind == "OFFSET_SURFACE" {
+        let .Some(q) = f.shape(arg_id(a, 1)?, angle, depth + 1)?.beside(arg_num(a, 2)?) else { fail Bad { msg: "STEP surface #${id} is offset by more than its radius" } }
+        return q
+    } else {
         let known: Vec<(str, Base)> = [("PLANE", .Plane), ("CYLINDRICAL_SURFACE", .Cylinder), ("CONICAL_SURFACE", .Cone), ("SPHERICAL_SURFACE", .Sphere), ("TOROIDAL_SURFACE", .Torus), ("DEGENERATE_TOROIDAL_SURFACE", .Torus)]
         let hit = false
         for k in known { if k.0 == kind { hit = true; s.base = k.1.clone() } }
@@ -386,6 +433,9 @@ fn Brep.edge(mut b: Brep, id: u64) -> Vec<u64> fails { Bad } {
     let p = b.m.positions[i]
     let q = b.m.positions[j]
     let (c, back) = b.f.curve(arg_id(a, 3)?, 0)?
+    let g = arg_id(a, 3)?
+    for k in ["SURFACE_CURVE", "SEAM_CURVE", "INTERSECTION_CURVE"] { if b.f.has(g, k) { g = arg_id(b.f.args(g, k)?, 1)? } }
+    if b.f.has(g, "OFFSET_CURVE_3D") && c.at(c.param(p)).dist(p) > 0.5 * arg_num(b.f.args(g, "OFFSET_CURVE_3D")?, 2)?.abs() { c = b.f.offset_curve(g, -1.0, 0)?.0 }
     let forward = arg_flag(a, 4)? != back
     let mid: Vec<Vec3> = []
     let step = b.step()
@@ -976,7 +1026,7 @@ fn Brep.tessellate(mut b: Brep, face: u64, s: Shape3, zone: Vec<Contour>, size: 
             }
             if !changed { break }
             t.settle()
-            if t.patch.tris.len() > 400000 { fail Bad { msg: "STEP face #${face} needs too many triangles; use a lower segs=" } }
+            if t.patch.tris.len() > 20000000 { fail Bad { msg: "STEP face #${face} needs too many triangles; use a lower segs=" } }
         }
     }
     // Two faces may draw a chord between the same border points: split it here.
@@ -1122,7 +1172,7 @@ fn Assembly.node(mut a: Assembly, f: StepFile, rep: u64) -> u64 fails { Bad } {
 
 fn Assembly.walk(mut a: Assembly, f: StepFile, root: u64, at: Affine, path: str, depth: u64) fails { Bad } {
     a.visits = a.visits + 1
-    if depth > 32 || a.visits > 50000 || a.placed.len() > 20000 { fail Bad { msg: "the STEP assembly is nested too deeply or has too many parts" } }
+    if depth > 32 || a.visits > 5000000 || a.placed.len() > 1000000 { fail Bad { msg: "the STEP assembly is nested too deeply or has too many parts" } }
     let name = ""
     for i in 0..a.reps.len() { if name.is_empty() && find_set(mut a.parent, i) == root { name = a.names.lookup(a.reps[i]).unwrap_or("") } }
     let bodies: u64 = 0
@@ -1278,6 +1328,7 @@ pub fn import_step(bytes: Vec<u8>, unit: f64, segs: u64) -> Imported fails { Bad
     for p in bodies {
         if !done.contains(p.id) {
             b.angle = p.units.1
+            b.f.turn = p.units.1
             b.m = Mesh.empty()
             b.vert = Map.new()
             b.edges = Map.new()
@@ -1305,7 +1356,7 @@ pub fn import_step(bytes: Vec<u8>, unit: f64, segs: u64) -> Imported fails { Bad
             let own = if (try step_first(f, p.id)) is .Ok(a) { if !a.is_empty() && a[0] is .Text { s } { s.clone() } else { "" } } else { "" }
             parts.push(Piece { name: if !own.is_empty() && !p.alone { own } else if !p.name.is_empty() { p.name.clone() } else if !own.is_empty() { own } else { "part" }, group: p.group.clone(), mesh: q })
         }
-        if out.tris.len() > 2000000 { fail Bad { msg: "the STEP file needs more than 2000000 triangles; use a lower segs=" } }
+        if out.tris.len() > 50000000 { fail Bad { msg: "the STEP file needs more than 50 million triangles; use a lower segs=" } }
     }
     Imported { mesh: out, materials: mats, parts }
 }

@@ -159,14 +159,17 @@ fn smooth_min(a: f64, b: f64, r: f64) -> f64 {
 
 // Boolean blended over radius r. The result is resampled on a voxel grid, so
 // sharp edges elsewhere soften to about one voxel.
-pub fn smooth_boolean(a: Mesh, b: Mesh, op: BoolOp, r: f64, res: u64) -> Mesh fails { Bad } {
-    if r <= 0.0 { return boolean(a, b, op)? }
+pub fn smooth_boolean(a: Mesh, b: Mesh, op: BoolOp, radius: f64, res: u64) -> Mesh fails { Bad } {
+    if radius <= 0.0 { return boolean(a, b, op)? }
     check_operand(a, "first solid")?
     check_operand(b, "second solid")?
+    // The blend reaches twice as far as the fillet it leaves.
+    let r = 2.0 * radius
     let whole = if op == .Union { a.bounds().join(b.bounds()) } else { a.bounds() }
     let s = whole.size()
     let h = std.f64.max(s.x, std.f64.max(s.y, s.z)) / res.to_f64()
     let (box, n) = grid_for(Aabb { min: whole.min.sub(v3(r, r, r).scale(0.25)), max: whole.max.add(v3(r, r, r).scale(0.25)) }, h)
+    if n[0].to_f64() * n[1].to_f64() * n[2].to_f64() > 200000000.0 { fail Bad { msg: "a blend on ${n[0]} x ${n[1]} x ${n[2]} voxels needs too much memory; use a lower res= or a larger voxel_size=" } }
     let band = r + 2.5 * h
     let fa = sample_mesh(a, box, h, n, band)
     let fb = sample_mesh(b, box, h, n, band)
@@ -183,8 +186,9 @@ pub fn smooth_boolean(a: Mesh, b: Mesh, op: BoolOp, r: f64, res: u64) -> Mesh fa
 pub fn remesh(m: Mesh, voxel: f64) -> Mesh fails { Bad } {
     check_operand(m, "the solid")?
     let h = if voxel > 0.0 { voxel } else { m.diag() / 28.0 }
+    if !(m.diag() / h < 1e6) { fail Bad { msg: "voxel size ${h} is too small for this part" } }
     let (box, n) = grid_for(m.bounds(), h)
-    if n[0] * n[1] * n[2] > 20000000 { fail Bad { msg: "voxel size ${h} is too small for this part" } }
+    if n[0].to_f64() * n[1].to_f64() * n[2].to_f64() > 500000000.0 { fail Bad { msg: "voxel size ${h} is too small for this part" } }
     let out = polygonize(sample_mesh(m, box, h, n, 2.5 * h))
     out.set_material(m.tris[0].mat)
     out

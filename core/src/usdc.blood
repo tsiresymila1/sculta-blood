@@ -1,0 +1,329 @@
+namespace sculta_core
+
+// USD in binary form ("crate"): tables of tokens, fields and paths, packed
+// with LZ4 and small integers.
+
+fn crate_bad() -> Bad { bad_file("binary USD") }
+
+fn u64_at(b: [u8], at: u64) -> u64 fails { Bad } { if at > b.len() || at + 8 > b.len() { fail crate_bad() }; u32_at(b, at).to_u64() | (u32_at(b, at + 4).to_u64() << 32) }
+
+fn lz4_block(b: [u8], room: u64, mut out: Vec<u8>) fails { Bad } {
+    let i: u64 = 0
+    let n = b.len()
+    while i < n {
+        let token = b[i].to_u64()
+        i = i + 1
+        let len = token >> 4
+        if len == 15 { loop { if i >= n { fail crate_bad() }; len = len + b[i].to_u64(); i = i + 1; if b[i - 1] != 255u8 { break } } }
+        if i + len > n || out.len() + len > room { fail crate_bad() }
+        out.push_bytes(b[i..i + len])
+        i = i + len
+        if i >= n { return }
+        if i + 2 > n { fail crate_bad() }
+        let back = u16_at(b, i).to_u64()
+        i = i + 2
+        let more = token & 15
+        if more == 15 { loop { if i >= n { fail crate_bad() }; more = more + b[i].to_u64(); i = i + 1; if b[i - 1] != 255u8 { break } } }
+        more = more + 4
+        if back == 0 || back > out.len() || out.len() + more > room { fail crate_bad() }
+        let from = out.len() - back
+        for k in 0..more { out.push(out[from + k]) }
+    }
+}
+
+// Data in one block, or in several with their sizes.
+fn fast_unpack(b: [u8], room: u64) -> Vec<u8> fails { Bad } {
+    if b.is_empty() || room > 4294967296 { fail crate_bad() }
+    let out: Vec<u8> = []
+    if b[0] == 0u8 { lz4_block(b[1..b.len()], room, mut out)?; return out }
+    let i: u64 = 1
+    for _k in 0..b[0].to_u64() {
+        if i + 4 > b.len() { fail crate_bad() }
+        let n = u32_at(b, i).to_u64()
+        i = i + 4
+        if n > b.len() - i { fail crate_bad() }
+        lz4_block(b[i..i + n], room, mut out)?
+        i = i + n
+    }
+    out
+}
+
+struct Crate { b: Vec<u8>, minor: u64, tokens: Vec<str>, strings: Vec<u64>, names: Vec<u64>, reps: Vec<u64>, sets: Vec<i64>, paths: Vec<str> }
+
+// Differences of one, two or four bytes (two, four or eight when `wide`),
+// chosen by two bits each; the most common one takes no space.
+fn Crate.ints(c: Crate, mut at: u64, n: u64, wide: bool) -> Vec<i64> fails { Bad } {
+    let size = u64_at(c.b, at)?
+    at = at + 8
+    if size > c.b.len() - at || n > 1000000000 { fail crate_bad() }
+    let one: u64 = if wide { 8 } else { 4 }
+    let codes = (2 * n + 7) / 8
+    let d = fast_unpack(c.b[at..at + size], one + codes + one * n)?
+    at = at + size
+    if d.len() < one + codes { fail crate_bad() }
+    let usual = if wide { i64_at(d, 0) } else { i32_at(d, 0) }
+    let i = one + codes
+    let x: i64 = 0
+    let out = Vec.with_capacity<i64>(n)
+    for k in 0..n {
+        let kind = (d[one + k / 4].to_u64() >> (2 * (k % 4))) & 3
+        let step = usual
+        if kind > 0 {
+            let w: u64 = [0u64, 1, 2, 4][kind] * (if wide { 2 } else { 1 })
+            if i + w > d.len() { fail crate_bad() }
+            step = if w == 1 { let v = d[i].to_i64(); if v > 127 { v - 256 } else { v } } else if w == 2 { let v = u16_at(d, i).to_i64(); if v > 32767 { v - 65536 } else { v } } else if w == 4 { i32_at(d, i) } else { i64_at(d, i) }
+            i = i + w
+        }
+        x = x.wrapping_add(step)
+        if !wide { x = ((x + 2147483648) & 4294967295) - 2147483648 }
+        out.push(x)
+    }
+    out
+}
+
+fn Crate.token(c: Crate, i: u64) -> str fails { Bad } { if i >= c.tokens.len() { fail crate_bad() }; c.tokens[i].clone() }
+fn Crate.string(c: Crate, i: u64) -> str fails { Bad } { if i >= c.strings.len() { fail crate_bad() }; c.token(c.strings[i])? }
+
+fn half_float(x: u64) -> f64 {
+    let sign = if x >= 32768 { -1.0 } else { 1.0 }
+    let e = (x >> 10) & 31
+    let m = (x & 1023).to_f64()
+    if e == 0 { sign * m / 16777216.0 } else if e == 31 { 0.0 } else { sign * (1024.0 + m) * (2.0f64).pow(e.to_f64() - 25.0) }
+}
+
+// Kind of number and how many make one value.
+fn crate_layout(kind: u64) -> (str, u64) {
+    let kinds = [(1u64, "b", 1u64), (2, "b", 1), (3, "i", 1), (4, "u", 1), (5, "l", 1), (6, "l", 1), (7, "h", 1), (8, "f", 1), (9, "d", 1), (13, "d", 4), (14, "d", 9), (15, "d", 16), (16, "d", 4), (17, "f", 4), (18, "h", 4), (19, "d", 2), (20, "f", 2), (21, "h", 2), (22, "i", 2), (23, "d", 3), (24, "f", 3), (25, "h", 3), (26, "i", 3), (27, "d", 4), (28, "f", 4), (29, "h", 4), (30, "i", 4)]
+    for k in kinds { if k.0 == kind { return (k.1.clone(), k.2) } }
+    ("", 0)
+}
+
+fn Crate.raw(c: Crate, at: u64, n: u64, kind: str) -> Vec<f64> fails { Bad } {
+    let w: u64 = if kind == "b" { 1 } else if kind == "h" { 2 } else if kind == "l" || kind == "d" { 8 } else { 4 }
+    if at > c.b.len() || n > (c.b.len() - at) / w { fail crate_bad() }
+    let out = Vec.with_capacity<f64>(n)
+    let b = c.b.view_of()
+    for i in 0..n { let q = at + i * w; out.push(if kind == "f" { f32_at(b, q) } else if kind == "d" { std.f64.from_bits(u64_at(b, q)?) } else if kind == "i" { i32_at(b, q).to_f64() } else if kind == "u" { u32_at(b, q).to_f64() } else if kind == "h" { half_float(u16_at(b, q).to_u64()) } else if kind == "l" { i64_at(b, q).to_f64() } else { b[q].to_f64() }) }
+    out
+}
+
+// Number of elements in front of an array.
+fn Crate.count(c: Crate, mut at: u64) -> u64 fails { Bad } {
+    // Early files also store a rank, always one.
+    if c.minor < 5 { at = at + 4 }
+    if c.minor < 7 { if at + 4 > c.b.len() { fail crate_bad() }; at = at + 4; return u32_at(c.b, at - 4).to_u64() }
+    at = at + 8
+    u64_at(c.b, at - 8)?
+}
+
+fn Crate.numbers(c: Crate, rep: u64) -> Vec<f64> fails { Bad } {
+    let kind = (rep >> 48) & 255
+    let (code, wide) = crate_layout(kind)
+    let data = rep & 281474976710655
+    if wide == 0 { return [] }
+    let out: Vec<f64> = []
+    if rep >> 63 == 1 {
+        if data == 0 { return out }
+        let at = data
+        let n = c.count(mut at)?
+        if n > c.b.len() * 64 { fail crate_bad() }
+        if (rep >> 61) & 1 == 1 && n >= 16 {
+            if code == "i" || code == "u" || code == "l" { for x in c.ints(mut at, n, code == "l")? { out.push(x.to_f64()) } } else {
+                if at >= c.b.len() { fail crate_bad() }
+                let how = c.b[at]
+                at = at + 1
+                if how == 105u8 { for x in c.ints(mut at, n, false)? { out.push(x.to_f64()) } } else if how == 116u8 {
+                    if at + 4 > c.b.len() { fail crate_bad() }
+                    let size = u32_at(c.b, at).to_u64()
+                    let table = c.raw(at + 4, size, code)?
+                    at = at + 4 + size * (if code == "h" { 2 } else if code == "d" { 8 } else { 4 })
+                    for x in c.ints(mut at, n, false)? { if x < 0 || x.to_u64() >= size { fail crate_bad() }; out.push(table[x.to_u64()]) }
+                } else { fail crate_bad() }
+            }
+        } else { out = c.raw(at, n * wide, code)? }
+    } else if (rep >> 62) & 1 == 1 {
+        let low = data & 4294967295
+        if wide == 1 { out = [if code == "f" || code == "d" { std.f32.from_bits(low.to_u32()).to_f64() } else if code == "h" { half_float(low & 65535) } else if code == "u" || code == "b" { low.to_f64() } else { low.to_i64().to_f64() - (if low >= 2147483648 { 4294967296.0 } else { 0.0 }) }] } else if kind == 21 { out = [half_float(low & 65535), half_float(low >> 16)] } else {
+            // Small whole numbers: the values, or the diagonal of a matrix.
+            let side: u64 = if kind == 13 { 2 } else if kind == 14 { 3 } else if kind == 15 { 4 } else { 0 }
+            for i in 0..wide { let k = if side > 0 { if i % (side + 1) == 0 { i / (side + 1) } else { 9 } } else { i }; out.push(if k > 3 { 0.0 } else { let v = (low >> (8 * k)) & 255; if v > 127 { v.to_f64() - 256.0 } else { v.to_f64() } }) }
+        }
+    } else { out = c.raw(data, wide, code)? }
+    // Quaternions store their real part last; the text form has it first.
+    if kind >= 16 && kind <= 18 { for i in 0..out.len() / 4 { let (x, y, z, w) = (out[4 * i], out[4 * i + 1], out[4 * i + 2], out[4 * i + 3]); out[4 * i] = w; out[4 * i + 1] = x; out[4 * i + 2] = y; out[4 * i + 3] = z } }
+    out
+}
+
+fn Crate.list(c: Crate, mut at: u64) -> Vec<u64> fails { Bad } {
+    let n = u64_at(c.b, at)?
+    at = at + 8
+    if n > (c.b.len() - at) / 4 { fail crate_bad() }
+    let out: Vec<u64> = []
+    for i in 0..n { out.push(u32_at(c.b, at + 4 * i).to_u64()) }
+    at = at + 4 * n
+    out
+}
+
+// Values that are not numbers, as the text form writes them.
+fn Crate.words(c: Crate, rep: u64) -> str fails { Bad } {
+    let kind = (rep >> 48) & 255
+    let data = rep & 281474976710655
+    if kind == 10 || kind == 11 || kind == 12 {
+        let wrap = if kind == 12 { "@" } else { "\"" }
+        if rep >> 63 == 0 { return "${wrap}${if kind == 10 { c.string(data)? } else { c.token(data)? }}${wrap}" }
+        if data == 0 { return "[]" }
+        let at = data
+        let n = c.count(mut at)?
+        if at > c.b.len() || n > (c.b.len() - at) / 4 { fail crate_bad() }
+        let l: Vec<str> = []
+        for i in 0..n { let k = u32_at(c.b, at + 4 * i).to_u64(); l.push("${wrap}${if kind == 10 { c.string(k)? } else { c.token(k)? }}${wrap}") }
+        return "[${std.text.join(l, ", ")}]"
+    }
+    if kind == 34 {
+        // Targets of a relation: any list but the deleted ones.
+        if data >= c.b.len() { fail crate_bad() }
+        let bits = c.b[data].to_u64()
+        let at = data + 1
+        for k in [2u64, 4, 32, 64, 8, 16] {
+            if bits & k == 0 { continue }
+            let l = c.list(mut at)?
+            if k != 8 && !l.is_empty() { if l[0] >= c.paths.len() { fail crate_bad() }; return "<${c.paths[l[0]]}>" }
+        }
+    }
+    ""
+}
+
+fn Crate.section(c: Crate, name: str) -> u64 fails { Bad } {
+    let toc = u64_at(c.b, 16)?
+    let n = u64_at(c.b, toc)?
+    if n > 1000 { fail crate_bad() }
+    for i in 0..n {
+        let q = toc + 8 + 32 * i
+        if q + 32 > c.b.len() { fail crate_bad() }
+        if std.bytes.find(c.b, q, q + name.len() + 1, "${name}\0") == q { return u64_at(c.b, q + 16)? }
+    }
+    fail crate_bad()
+}
+
+fn open_crate(b: Vec<u8>) -> (Crate, Vec<(u64, u64, u64)>) fails { Bad } {
+    let c = Crate { b: b.clone(), minor: 0, tokens: [], strings: [], names: [], reps: [], sets: [], paths: [] }
+    if b.len() < 88 { fail crate_bad() }
+    c.minor = b[9].to_u64()
+    if b[8] != 0u8 || c.minor < 4 { fail Bad { msg: "this binary USD file is from before 2017; open and save it again with a newer program" } }
+    let at = c.section("TOKENS")?
+    let count = u64_at(b, at)?
+    let (room, size) = (u64_at(b, at + 8)?, u64_at(b, at + 16)?)
+    if size > b.len() - at - 24 { fail crate_bad() }
+    let text = fast_unpack(b[at + 24..at + 24 + size], room)?
+    let from: u64 = 0
+    while c.tokens.len() < count && from < text.len() { let e = std.bytes.find_byte(text, from, text.len(), 0u8); c.tokens.push(std.text.from_utf8_lossy(text[from..e])); from = e + 1 }
+    at = c.section("STRINGS")?
+    c.strings = c.list(mut at)?
+    at = c.section("FIELDS")?
+    let n = u64_at(b, at)?
+    at = at + 8
+    for x in c.ints(mut at, n, false)? { c.names.push((x & 4294967295).to_u64()) }
+    size = u64_at(b, at)?
+    if size > b.len() - at - 8 { fail crate_bad() }
+    let reps = fast_unpack(b[at + 8..at + 8 + size], 8 * n)?
+    if reps.len() != 8 * n { fail crate_bad() }
+    for i in 0..n { c.reps.push(u64_at(reps, 8 * i)?) }
+    at = c.section("FIELDSETS")?
+    n = u64_at(b, at)?
+    at = at + 8
+    c.sets = c.ints(mut at, n, false)?
+    // Paths as a tree: jumps lead to the next sibling.
+    at = c.section("PATHS")?
+    n = u64_at(b, at)?
+    let m = u64_at(b, at + 8)?
+    at = at + 16
+    if n > b.len() * 64 || m > n { fail crate_bad() }
+    let where_ = c.ints(mut at, m, false)?
+    let names = c.ints(mut at, m, false)?
+    let jumps = c.ints(mut at, m, false)?
+    c.paths = Vec.filled<str>(n, "")
+    let todo: Vec<(u64, str)> = [(0, "")]
+    let steps: u64 = 0
+    while !todo.is_empty() && m > 0 {
+        let (i, parent) = todo[todo.len() - 1].clone()
+        todo.truncate(todo.len() - 1)
+        steps = steps + 1
+        if i >= m || steps > m || where_[i] < 0 || where_[i].to_u64() >= n || parent.len() > 65536 { fail crate_bad() }
+        let path = if i == 0 { "/" } else {
+            let t = names[i]
+            let name = c.token(t.abs().to_u64())?
+            if t < 0 { "${parent}.${name}" } else if parent == "/" { "/${name}" } else { "${parent}/${name}" }
+        }
+        c.paths[where_[i].to_u64()] = path.clone()
+        let j = jumps[i]
+        if j >= 0 { todo.push((i + (if j == 0 { 1 } else { j.to_u64() }), parent)) }
+        if j > 0 || j == -1 { todo.push((i + 1, path)) }
+    }
+    at = c.section("SPECS")?
+    n = u64_at(b, at)?
+    at = at + 8
+    let (a, f, k) = (c.ints(mut at, n, false)?, c.ints(mut at, n, false)?, c.ints(mut at, n, false)?)
+    let specs: Vec<(u64, u64, u64)> = []
+    for i in 0..n { if a[i] < 0 || f[i] < 0 || a[i].to_u64() >= c.paths.len() || f[i].to_u64() >= c.sets.len() { fail crate_bad() }; specs.push((a[i].to_u64(), f[i].to_u64(), k[i].to_u64())) }
+    (c, specs)
+}
+
+fn Usd.from_crate(mut d: Usd, b: Vec<u8>) fails { Bad } {
+    let (c, specs) = open_crate(b)?
+    // Prims first, by depth, so that parents exist before their children.
+    let prims: Vec<(str, u64)> = []
+    for s in specs { if s.2 == 6 || s.2 == 7 { prims.push((c.paths[s.0].clone(), s.1)) } }
+    prims.sort_by({ (a: (str, u64), b: (str, u64)) -> std.Ordering => order_f64(a.0.split("/").len().to_f64(), b.0.split("/").len().to_f64()) })
+    for s in prims {
+        let fields: Map<str, u64> = Map.new()
+        let i = s.1
+        while i < c.sets.len() && c.sets[i] >= 0 { let k = c.sets[i].to_u64(); if k >= c.names.len() { fail crate_bad() }; fields.insert(c.token(c.names[k])?, c.reps[k]); i = i + 1 }
+        if s.0 == "/" {
+            for k in ["metersPerUnit", "upAxis"] { if fields.lookup(k) is .Some(r) { let v = c.numbers(r)?; d.meta.push("${k}=${if v.is_empty() { c.words(r)? } else { "${v[0]}" }} ") } }
+            // The order of children is kept by the parent.
+            continue
+        }
+        if s.0.contains("{") { d.note("variants were left out"); continue }
+        if fields.contains("references") || fields.contains("payload") { d.note("other files it refers to were left out") }
+        let parts = s.0.split("/")
+        let name = parts[parts.len() - 1].clone()
+        let up = s.0[0..s.0.len() - name.len() - 1].clone()
+        let parent = if up.is_empty() { std.u64.MAX } else { let .Some(p) = d.at.lookup(up) else { continue }; p }
+        let def = if fields.lookup("specifier") is .Some(r) { r & 255 == 0 } else { false }
+        let kind = if !def { "class" } else if fields.lookup("typeName") is .Some(r) { usd_word(c.words(r)?) } else { "" }
+        let id = d.p.len()
+        d.p.push(UsdPrim { kind, name, path: s.0.clone(), parent, props: Map.new(), kids: [] })
+        d.at.insert(s.0.clone(), id)
+        if parent != std.u64.MAX { d.p[parent].kids.push(id) }
+        if fields.lookup("displayName") is .Some(r) { d.p[id].props.insert("displayName", usd_word(c.words(r)?)) }
+    }
+    for s in specs {
+        if s.2 != 1 && s.2 != 8 { continue }
+        let path = c.paths[s.0].clone()
+        let dot = path.find(".") catch { NotFound {} => continue }
+        let .Some(id) = d.at.lookup(path[0..dot]) else { continue }
+        let name = path[dot + 1..path.len()].clone()
+        let i = s.1
+        while i < c.sets.len() && c.sets[i] >= 0 {
+            let k = c.sets[i].to_u64()
+            i = i + 1
+            if k >= c.names.len() { fail crate_bad() }
+            let field = c.token(c.names[k])?
+            let rep = c.reps[k]
+            if field == "timeSamples" {
+                // Two jumps: to the times, then to the values. The first one counts.
+                let at = rep & 281474976710655
+                let q = at + (u64_at(c.b, at)? & 281474976710655)
+                let v = q + 8 + (u64_at(c.b, q + 8)? & 281474976710655)
+                if u64_at(c.b, v)? == 0 { continue }
+                rep = u64_at(c.b, v + 8)?
+                if d.p[id].props.contains(name) { continue }
+                field = "default"
+            }
+            if field == "default" {
+                let (_c, wide) = crate_layout((rep >> 48) & 255)
+                if wide > 0 { d.values.insert("${id} ${name}", c.numbers(rep)?); d.p[id].props.insert(name.clone(), "()") } else { d.p[id].props.insert(name.clone(), c.words(rep)?) }
+            } else if field == "connectionPaths" { d.p[id].props.insert("${name}.connect", c.words(rep)?) } else if field == "targetPaths" { d.p[id].props.insert(name.clone(), c.words(rep)?) } else if field == "interpolation" { d.p[id].props.insert("${name} meta", "interpolation=${c.words(rep)?}") }
+        }
+    }
+}

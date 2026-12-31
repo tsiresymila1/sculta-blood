@@ -31,12 +31,15 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     assert "holes=1" in run("inspect", expr).stdout
     assert "holes=1" in run("inspect", "-", stdin=expr).stdout
-    for ext in ("obj", "stl", "step", "glb", "usdz", "fbx", "dae", "3mf", "ply", "off", "svg"):
-        run("export", expr, root / f"part.{ext}")
+    every = ("obj", "stl", "step", "glb", "gltf", "usdz", "usda", "fbx", "dae", "x3d", "wrl", "3mf", "amf", "vox", "ply", "off", "dxf", "svg")
+    run("export", expr, *(root / f"part.{ext}" for ext in every))
+    for ext in every:
         assert (root / f"part.{ext}").stat().st_size > 0
 
     # Meshes read back as the same solid.
-    for ext in ("obj", "stl", "glb", "fbx", "dae", "3mf", "step", "ply", "off"):
+    for ext in every[:-1]:
+        if ext == "vox":
+            continue
         assert re.search(r"closed=ok .*holes=1 volume=6 ", run("inspect", root / f"part.{ext}").stdout), ext
 
     assert "newmtl" in (root / "part.mtl").read_text()
@@ -96,9 +99,9 @@ with tempfile.TemporaryDirectory() as tmp:
     # Drawings: exact arcs survive into STEP, and leftovers are reported.
     run("export", examples / "drawings.sculta", root / "plate.step", "--part", "plate")
     assert (root / "plate.step").read_text().count("CYLINDRICAL_SURFACE(") == 16
-    (root / "logo.svg").write_text('<svg width="10mm" height="10mm"><rect width="5mm" height="5mm"/><text>x</text></svg>')
+    (root / "logo.svg").write_text('<svg width="10mm" height="10mm"><rect width="5mm" height="5mm"/><image/></svg>')
     out = run("inspect", "-", stdin=f'units("mm")\na = load("{root}/logo.svg") | extrude2d(0, 2)').stdout
-    assert "volume=50 " in out and "<text>, which was ignored" in out
+    assert "volume=50 " in out and "<image>, which was ignored" in out
 
     # Collada: every reference resolves, and pictures are written alongside.
     run("export", examples / "textured.sculta", root / "scene.dae", "--scene")
@@ -120,11 +123,50 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "two.sculta").write_text('a = box(9)\nload_scene(path="two.step")')
     assert len(re.findall(r"closed=ok", run("inspect", root / "two.sculta").stdout)) == 3
 
+    # Packed files made by other programs.
+    for name in ("draco.glb", "meshopt.glb", "box.usdc"):
+        out = run("inspect", examples / "formats" / name).stdout
+        assert "closed=ok" in out and "volume=6 " in out, (name, out)
+    assert "shells=1 holes=1" in run("inspect", f'text3d("O", height=1, depth=1, font="{examples}/formats/box.otf")').stdout
+
     # The compact dialect: by option, and by file name.
     assert "volume=6 " in run("inspect", "new a box 2 2 2\nsub a box 1 1 4", "--dialect", "compact").stdout
     assert re.search(r"plate: closed=ok .*holes=5", run("inspect", examples / "plate.dsl").stdout)
     assert "line 2: " in run("inspect", "new a box 1 1 1\nfly a", "--dialect", "compact", succeeds=False).stderr
     assert "bev ID" in run("spec", "--dialect", "compact").stdout
+
+    # Text encodings, sections and voxels.
+    run("export", expr, root / "text.stl", root / "text.ply", "--ascii")
+    assert (root / "text.stl").read_text().startswith("solid ") and "format ascii" in (root / "text.ply").read_text()
+    for name in ("text.stl", "text.ply"):
+        assert "holes=1 volume=6 " in run("inspect", root / name).stdout
+    run("export", expr, root / "cut.svg", root / "cut.dxf", "--section", "0")
+    for name in ("cut.svg", "cut.dxf"):
+        assert "holes=1" in run("inspect", root / name, "--extrude", "2").stdout
+    run("export", expr, root / "cubes.vox", "--voxels", "8")
+    assert "holes=1 volume=384 " in run("inspect", root / "cubes.vox").stdout
+    for name in ("part.x3d", "part.amf"):
+        ET.parse(root / name)
+    doc = json.loads((root / "part.gltf").read_text())
+    assert doc["buffers"][0]["uri"].startswith("data:application/octet-stream;base64,")
+
+    # Materials and pictures beside a model come along; missing ones are named.
+    for ext in ("obj", "x3d", "wrl", "usda", "dae"):
+        run("export", f"a = box(1) | {paint}", root / f"link.{ext}")
+        out = run("export", root / f"link.{ext}", root / "back.glb").stdout
+        assert "not found" not in out and len((root / "back.glb").read_bytes()) > 80000, (ext, out)
+    (root / "link_tex0.jpg").unlink()
+    assert "link_tex0.jpg" in run("inspect", root / "link.obj").stdout
+
+    # Scripts, tables and data from other files.
+    (root / "lib.sculta").write_text("def peg(r) = cyl(r, 3)\n")
+    (root / "t.csv").write_text("x,y\n0,0\n2,0\n")
+    (root / "main.sculta").write_text('include("lib.sculta")\na = [box(1, at=(r[0], r[1], 0)) for r in load_csv("t.csv")] | cut(peg(0.2))\n')
+    assert "shells=2 holes=1" in run("inspect", root / "main.sculta").stdout
+    assert "cbore_hole" in run("spec", "--topic", "stdlib").stdout
+    for mode in ("wire", "section"):
+        run("render", expr, root / f"{mode}.png", "--mode", mode, "--size", "120x90")
+    run("render", expr, root / "none2.png", "--mode", "xray", succeeds=False)
 
     # Every example evaluates, renders and exports.
     for script in sorted(examples.glob("*.sculta")):

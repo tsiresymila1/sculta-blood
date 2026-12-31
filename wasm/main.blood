@@ -34,7 +34,7 @@ pub fn answer(request: str) -> Vec<u8> needs { std.tasks.Tasks } fails { sculta_
     if output == "inspect" { return std.bytes.of_str(sculta_core.inspect_scene(scene)) }
     if output == "lint" { return std.bytes.of_str(std.text.join(sculta_core.lint_scene(scene), "\n")) }
     if output == "png" {
-        return sculta_core.render_png(scene, sculta_core.RenderOptions { width: count(v, "width", 640), height: count(v, "height", 480), samples: count(v, "samples", 0), view: text(v, "view", "camera") })?
+        return sculta_core.render_png(scene, sculta_core.RenderOptions { width: count(v, "width", 640), height: count(v, "height", 480), samples: count(v, "samples", 0), view: text(v, "view", "camera"), mode: text(v, "mode", "shaded") })?
     }
     sculta_core.export_scene(scene, output)?
 }

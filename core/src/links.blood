@@ -1,0 +1,143 @@
+namespace sculta_core
+
+// Files a model refers to: material libraries, pictures, buffers.
+
+// Folder of the model, and the files the host has read.
+pub struct Side { dir: str = "", files: Map<str, Vec<u8>> = Map.new(), pose: Option<Pose> = .None, frames: bool = false }
+
+fn folder_of(path: str) -> str {
+    let p = path.split("/")
+    path[0..path.len() - p[p.len() - 1].len()].clone()
+}
+
+fn percent_decoded(t: str) -> str {
+    if !t.contains("%") { return t.clone() }
+    let b = std.bytes.of_str(t)
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == 37u8 && i + 2 < b.len() {
+            if std.enc.hex_nibble(b[i + 1]) is .Some(h) { if std.enc.hex_nibble(b[i + 2]) is .Some(l) { out.push(((h.to_u64() * 16 + l.to_u64()) & 255).to_u8()); i = i + 3; continue } }
+        }
+        out.push(b[i])
+        i = i + 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+// Where a reference may point: beside the model, by its path then by its name
+// alone, since many programs store the path of another computer.
+fn places(dir: str, link: str) -> Vec<str> {
+    let t = percent_decoded(link.trim()).replace("\\", "/")
+    if t.starts_with("file://") { t = t[7..t.len()].clone() }
+    while t.starts_with("./") { t = t[2..t.len()].clone() }
+    let out: Vec<str> = []
+    if t.is_empty() || t.starts_with("data:") || t.contains("://") || t.ends_with("/") { return out }
+    let parts = t.split("/")
+    if !t.starts_with("/") && !t.contains(":") && !parts.contains("..") { out.push("${dir}${t}") }
+    let last = "${dir}${parts[parts.len() - 1]}"
+    if !out.contains(last) && !last.ends_with("..") { out.push(last) }
+    out
+}
+
+fn Side.find(s: Side, link: str) -> Option<Vec<u8>> {
+    if link.starts_with("data:") {
+        let at = link.find(",") catch { NotFound {} => return .None }
+        let data: Vec<u8> = []
+        let _ = std.enc.base64_decode(link[at + 1..link.len()].clone(), .Standard, mut data.items) catch { std.Malformed { .. } => return .None }
+        return .Some(data)
+    }
+    for p in places(s.dir, link) { if s.files.lookup(p) is .Some(b) { return .Some(b) } }
+    .None
+}
+
+// The same files seen from the folder of a linked one.
+fn Side.beside(s: Side, link: str) -> Side {
+    for p in places(s.dir, link) { if s.files.contains(p) { return Side { dir: folder_of(p), files: s.files.clone() } } }
+    Side { dir: s.dir.clone(), files: s.files.clone() }
+}
+
+// Load a picture once; a missing or unreadable one becomes a note.
+fn Side.picture(s: Side, link: str, mut images: Vec<Image>, mut notes: Vec<str>) -> u64 {
+    for i in 0..images.len() { if images[i].name == link { return i } }
+    let shown = if link.starts_with("data:") { "an embedded picture" } else { "the picture '${link}'" }
+    let .Some(b) = s.find(link) else { let n = "${shown} was not found beside it; set it with mat(texture=)"; if !notes.contains(n) { notes.push(n) }; return NO_IMAGE }
+    let im = decode_image(link, b) catch { Bad { msg } => { let n = "${shown} was left out: ${msg}"; if !notes.contains(n) { notes.push(n) }; return NO_IMAGE } }
+    images.push(im)
+    images.len() - 1
+}
+
+// Text between quotes, or up to white space, after each occurrence of a key.
+fn quoted_after(t: str, key: str, open: str, close: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = t.split(key)
+    for i in 1..parts.len() {
+        let a = parts[i].find(open) catch { NotFound {} => continue }
+        let rest = parts[i][a + open.len()..parts[i].len()]
+        let b = rest.find(close) catch { NotFound {} => continue }
+        out.push(rest[0..b].clone())
+    }
+    out
+}
+
+// Paths, as the script would write them, of the files `path` may need. Not all
+// of them have to exist.
+pub fn linked_files(path: str, bytes: Vec<u8>) -> Vec<str> {
+    let e = extension(path)
+    let links: Vec<str> = []
+    // Paths in included scripts start from the main one.
+    if e == "sculta" { return script_files(std.text.from_utf8_lossy(bytes)) catch { Bad { .. } => [] } }
+    if e == "obj" || e == "mtl" {
+        for line in std.text.from_utf8_lossy(bytes).lines() {
+            let w = words(line)
+            if w.len() < 2 { continue }
+            if e == "obj" && w[0] == "mtllib" { links.push(line.trim()[6..line.trim().len()].trim()) }
+            if e == "mtl" && (w[0].starts_with("map_") || w[0] == "norm" || w[0] == "bump") { links.push(mtl_picture(w)) }
+        }
+    } else if e == "gltf" || e == "glb" { links = glb_links(bytes) } else if e == "usdc" || (e == "usd" && bytes.len() > 8 && std.bytes.find(bytes, 0, 8, "PXR-USDC") == 0) {
+        let (c, _s) = open_crate(bytes) catch { Bad { .. } => return [] }
+        for t in c.tokens { let x = extension(t); if x == "png" || x == "jpg" || x == "jpeg" || x == "webp" { links.push(t.clone()) } }
+    } else if e == "usda" || e == "usd" { let p = std.text.from_utf8_lossy(bytes).split("@"); let i: u64 = 1; while i < p.len() { links.push(p[i].clone()); i = i + 2 } } else if e == "dae" {
+        let x = read_xml(bytes, "DAE") catch { Bad { .. } => return [] }
+        for q in x { if q.name == "init_from" || q.name == "ref" { links.push(q.text.trim()) } }
+    } else if e == "x3d" || e == "wrl" {
+        let t = std.text.from_utf8_lossy(bytes).replace("&quot;", "\"").replace("\"\"", "\"")
+        for q in t.split("ImageTexture") { if q.len() == t.len() { continue }; for u in quoted_after(q, "url", "\"", "\"") { links.push(u.clone()) } }
+    } else if e == "fbx" { links = fbx_links(bytes) }
+    let out: Vec<str> = []
+    for l in links { for p in places(folder_of(path), l) { if !out.contains(p) && p != path { out.push(p.clone()) } } }
+    out
+}
+
+// Buffers and pictures a glTF file keeps outside.
+fn glb_links(b: Vec<u8>) -> Vec<str> {
+    let out: Vec<str> = []
+    let (from, to) = (0u64, b.len())
+    if b.len() >= 20 && std.bytes.find(b, 0, 4, "glTF") == 0 { from = 20; to = std.num.min(20 + u32_at(b, 12).to_u64(), b.len()) }
+    let json = std.json.Value.parse_bytes(b[from..to]) catch { std.json.Bad { .. } => return out }
+    for key in ["buffers", "images"] {
+        let .Some(l) = json.get_view(key) else { continue }
+        for i in 0..l.len() { if l.at_view(i) is .Some(q) { if q.get_view("uri") is .Some(u) { let t = u.as_str().unwrap_or(""); if !t.starts_with("data:") { out.push(t.clone()) } } } }
+    }
+    out
+}
+
+// The file of a map statement comes after its options.
+fn mtl_picture(w: Vec<str>) -> str {
+    let i: u64 = 1
+    while i < w.len() && w[i].starts_with("-") {
+        let k = w[i].clone()
+        i = i + 1
+        let most: u64 = if k == "-o" || k == "-s" || k == "-t" { 3 } else if k == "-mm" { 2 } else { 1 }
+        let n: u64 = 0
+        while n < most && i < w.len() - 1 && (n == 0 || (try std.num.parse_f64(w[i])).is_ok()) { i = i + 1; n = n + 1 }
+    }
+    std.text.join(w.slice(std.num.min(i, w.len()), w.len()), " ")
+}
+
+test "links beside a model" {
+    assert places("a/", "C:\\art\\wood%20dark.png") == ["a/wood dark.png"] && places("a/", "tex/w.png") == ["a/tex/w.png", "a/w.png"]
+    assert places("", "../../etc/passwd") == ["passwd"] && places("a/", "https://x.org/w.png").is_empty()
+    assert mtl_picture(words("map_Bump -bm 0.5 -o 0 1 my wood.png")) == "my wood.png"
+    assert linked_files("m/a.obj", std.bytes.of_str("mtllib my mat.mtl\nv 0 0 0\n")) == ["m/my mat.mtl"]
+}

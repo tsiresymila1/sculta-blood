@@ -208,6 +208,77 @@ pub fn torus_mesh(big: f64, small: f64, segs: u64, rings: u64) -> Mesh {
 // Sweep a counter-clockwise profile along a path with a parallel-transported
 // frame. Corners are mitred so the section keeps its width.
 pub fn sweep_mesh(profile: Vec<Vec2>, path: Vec<Vec3>, scale_end: f64, twist: f64, closed: bool) -> Mesh fails { Bad } {
+    sweep_with(profile, path, SweepOptions { scales: [1.0, scale_end], twist, closed })?
+}
+
+// Slope at the end of a curve from its first two spans, without overshoot.
+fn end_slope(h0: f64, h1: f64, d0: f64, d1: f64) -> f64 {
+    let g = ((2.0 * h0 + h1) * d0 - h0 * d1) / (h0 + h1)
+    if g * d0 <= 0.0 { 0.0 } else if d0 * d1 <= 0.0 && g.abs() > 3.0 * d0.abs() { 3.0 * d0 } else { g }
+}
+
+// Values at `steps` places per span of a smooth curve through (x, y): a natural
+// spline, or one that never overshoots.
+fn curve_through(x: Vec<f64>, y: Vec<f64>, steps: u64, spline: bool) -> Vec<f64> {
+    let n = x.len()
+    let h: Vec<f64> = []
+    let d: Vec<f64> = []
+    for i in 0..n - 1 { h.push(x[i + 1] - x[i]); d.push((y[i + 1] - y[i]) / h[i]) }
+    let g = Vec.filled<f64>(n, 0.0)
+    if spline {
+        // Slopes from the tridiagonal system, swept down and back up.
+        let c = Vec.filled<f64>(n, 0.0)
+        for i in 0..n {
+            let (lo, mid, hi, r): (f64, f64, f64, f64) = if i == 0 { (0.0, 2.0, 1.0, 3.0 * d[0]) } else if i == n - 1 { (1.0, 2.0, 0.0, 3.0 * d[n - 2]) } else { (h[i], 2.0 * (h[i - 1] + h[i]), h[i - 1], 3.0 * (h[i] * d[i - 1] + h[i - 1] * d[i])) }
+            let k = if i == 0 { mid } else { mid - lo * c[i - 1] }
+            c[i] = hi / k
+            g[i] = (r - (if i == 0 { 0.0 } else { lo * g[i - 1] })) / k
+        }
+        for back in 1..n { let i = n - 1 - back; g[i] = g[i] - c[i] * g[i + 1] }
+    } else {
+        for i in 0..n { g[i] = if n == 2 { d[0] } else if i == 0 { end_slope(h[0], h[1], d[0], d[1]) } else if i == n - 1 { end_slope(h[n - 2], h[n - 3], d[n - 2], d[n - 3]) } else if d[i - 1] * d[i] <= 0.0 { 0.0 } else { let (a, b) = (2.0 * h[i] + h[i - 1], h[i] + 2.0 * h[i - 1]); (a + b) / (a / d[i - 1] + b / d[i]) } }
+    }
+    let out: Vec<f64> = []
+    for i in 0..n - 1 {
+        for k in 0..steps {
+            let t = k.to_f64() / steps.to_f64()
+            let (t2, t3) = (t * t, t * t * t)
+            out.push(y[i] * (2.0 * t3 - 3.0 * t2 + 1.0) + h[i] * g[i] * (t3 - 2.0 * t2 + t) + y[i + 1] * (3.0 * t2 - 2.0 * t3) + h[i] * g[i + 1] * (t3 - t2))
+        }
+    }
+    out.push(y[n - 1])
+    out
+}
+
+pub struct SweepOptions {
+    // Sizes along the path, evenly spread and joined by a smooth curve.
+    scales: Vec<f64>
+    twist: f64 = 0.0
+    closed: bool = false
+    round_start: bool = false
+    round_end: bool = false
+    // Keeps the profile upright instead of letting it follow the bends.
+    up: Option<Vec3> = .None
+}
+
+// Monotone cubic through evenly spaced values, at x from 0 to 1.
+fn pchip(y: Vec<f64>, x: f64) -> f64 {
+    let n = y.len()
+    if n == 1 { return y[0] }
+    let t = std.f64.clamp(x, 0.0, 1.0) * (n - 1).to_f64()
+    let i = std.num.min(t.floor().to_u64(), n - 2)
+    let f = t - i.to_f64()
+    let d: Vec<f64> = []
+    for k in 0..n - 1 { d.push(y[k + 1] - y[k]) }
+    let slope: Vec<f64> = []
+    for k in 0..n { slope.push(if k == 0 { d[0] } else if k == n - 1 { d[n - 2] } else if d[k - 1] * d[k] <= 0.0 { 0.0 } else { 2.0 * d[k - 1] * d[k] / (d[k - 1] + d[k]) }) }
+    let g = f * f
+    let h = g * f
+    y[i] * (2.0 * h - 3.0 * g + 1.0) + slope[i] * (h - 2.0 * g + f) + y[i + 1] * (3.0 * g - 2.0 * h) + slope[i + 1] * (h - g)
+}
+
+pub fn sweep_with(profile: Vec<Vec2>, path: Vec<Vec3>, o: SweepOptions) -> Mesh fails { Bad } {
+    let closed = o.closed
     let pts: Vec<Vec3> = []
     for p in path { if pts.is_empty() || p.dist(pts[pts.len() - 1]) > 1e-9 { pts.push(p) } }
     if closed && pts.len() > 2 && pts[0].dist(pts[pts.len() - 1]) <= 1e-9 { pts.truncate(pts.len() - 1) }
@@ -239,8 +310,10 @@ pub fn sweep_mesh(profile: Vec<Vec2>, path: Vec<Vec3>, scale_end: f64, twist: f6
         let before = if i > 0 { dirs[i - 1] } else if closed { dirs[n - 1] } else { dirs[0] }
         let after = if i < n - 1 || closed { dirs[i] } else { dirs[n - 2] }
         let f = i.to_f64() / (if closed { n } else { n - 1 }).to_f64()
-        let s = 1.0 + (scale_end - 1.0) * f
-        let ax = xs[i].rotate(after, deg_to_rad(twist) * f + drift * f)
+        let s = std.f64.max(pchip(o.scales, f), 0.0)
+        if s == 0.0 && (closed || (i > 0 && i < n - 1)) { fail Bad { msg: "sweep(): only the ends may shrink to a point" } }
+        let side = if o.up is .Some(u) { let k = u.cross(after); if k.len() < 1e-6 { fail Bad { msg: "sweep(): 'up' runs along the path at point ${i}" } }; k.norm().neg() } else { xs[i].rotate(after, drift * f) }
+        let ax = side.rotate(after, deg_to_rad(o.twist) * f)
         let ay = after.cross(ax)
         let bend = before.add(after)
         if bend.len() < 0.05 { fail Bad { msg: "the path folds back on itself at point ${i}" } }
@@ -253,7 +326,37 @@ pub fn sweep_mesh(profile: Vec<Vec2>, path: Vec<Vec3>, scale_end: f64, twist: f6
         }
         rings.push(ring)
     }
-    let m = skin(rings, closed)
+    if closed { let m = skin(rings, true); if m.volume() < 0.0 { m.flip() }; return m }
+    // Ends that come to a point, or bulge like half a ball.
+    let reach: f64 = 0.0
+    for q in profile { reach = std.f64.max(reach, q.len()) }
+    let tips: Vec<Option<Vec3>> = [.None, .None]
+    for end in 0..2 {
+        let (at, out) = if end == 0 { (pts[0], dirs[0].neg()) } else { (pts[n - 1], dirs[n - 2]) }
+        let s = pchip(o.scales, end.to_f64())
+        if s <= 0.0 {
+            tips[end] = .Some(at)
+            if end == 0 { rings = rings.slice(1, rings.len()) } else { rings.truncate(rings.len() - 1) }
+        } else if (if end == 0 { o.round_start } else { o.round_end }) {
+            let steps = std.num.clamp(profile.len() / 4, 4, 64)
+            let from = rings[if end == 0 { 0 } else { rings.len() - 1 }].clone()
+            for k in 1..steps {
+                let a = std.f64.HALF_PI * k.to_f64() / steps.to_f64()
+                let ring: Vec<Vec3> = []
+                for p in from { ring.push(at.add(p.sub(at).scale(a.cos())).add(out.scale(reach * s * a.sin()))) }
+                if end == 0 { let all: Vec<Vec<Vec3>> = [ring]; for r in rings { all.push(r.clone()) }; rings = all } else { rings.push(ring) }
+            }
+            tips[end] = .Some(at.add(out.scale(reach * s)))
+        }
+    }
+    if rings.is_empty() { fail Bad { msg: "sweep(): nothing is left between the two points" } }
+    let m = Mesh.empty()
+    let k = profile.len()
+    for r in rings { for p in r { let _ = m.vertex(p) } }
+    for j in 1..rings.len() { for i in 0..k { let e = (i + 1) % k; m.quad((j - 1) * k + i, (j - 1) * k + e, j * k + e, j * k + i) } }
+    let top = (rings.len() - 1) * k
+    if tips[0] is .Some(p) { let t = m.vertex(p); for i in 0..k { m.face((i + 1) % k, i, t) } } else { cap(mut m, rings[0], 0, true) }
+    if tips[1] is .Some(p) { let t = m.vertex(p); for i in 0..k { m.face(top + i, top + (i + 1) % k, t) } } else { cap(mut m, rings[rings.len() - 1], top, false) }
     if m.volume() < 0.0 { m.flip() }
     m
 }
@@ -282,7 +385,9 @@ pub fn arc_tube_mesh(center: Vec3, rx: f64, rz: f64, start: f64, end: f64, r: f6
 }
 
 // Connect profiles at increasing heights. Unequal profiles are resampled.
-pub fn loft_mesh(sections: Vec<(f64, Vec<Vec2>)>, segs: u64) -> Mesh fails { Bad } {
+pub fn loft_mesh(sections: Vec<(f64, Vec<Vec2>)>, segs: u64) -> Mesh fails { Bad } { skin(loft_rings(sections, segs)?, false) }
+
+fn loft_rings(sections: Vec<(f64, Vec<Vec2>)>, segs: u64) -> Vec<Vec<Vec3>> fails { Bad } {
     if sections.len() < 2 { fail Bad { msg: "loft needs at least two sections" } }
     let same = true
     for s in sections {
@@ -298,7 +403,7 @@ pub fn loft_mesh(sections: Vec<(f64, Vec<Vec2>)>, segs: u64) -> Mesh fails { Bad
         for p in pts { ring.push(v3(p.x, p.y, sections[i].0)) }
         rings.push(ring)
     }
-    skin(rings, false)
+    rings
 }
 
 // Even points along the perimeter, starting where the loop crosses +X.

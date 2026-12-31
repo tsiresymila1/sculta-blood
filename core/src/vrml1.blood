@@ -1,0 +1,103 @@
+namespace sculta_core
+
+// VRML 1.0: nodes change a state that the shapes after them use. Each shape is
+// rewritten as one of VRML97 and read as such.
+
+struct State1 { at: Affine, look: u64, texture: u64, coord: u64, uv: u64, uv_move: u64, binding: str, clockwise: bool }
+
+fn Vrml.make(mut d: Vrml, kind: str, f: Vec<(str, str)>, kids: Vec<u64>) -> u64 {
+    let n = Vnode { kind: kind.clone(), def: "", use_: "", tag: "", f: Map.new(), kids: kids.clone() }
+    for q in f { if !q.1.is_empty() { n.f.insert(q.0.clone(), q.1.clone()) } }
+    d.n.push(n)
+    d.n.len() - 1
+}
+
+// Colors by corner or face, from a list of materials and how it is bound.
+fn Vrml.hues1(mut d: Vrml, at: u64, s: State1, mut fields: Vec<(str, str)>, mut kids: Vec<u64>) {
+    let hues = d.field(s.look, "diffuseColor")
+    if words(hues.replace(",", " ")).len() < 6 || s.binding.is_empty() || s.binding == "OVERALL" || s.binding == "DEFAULT" { return }
+    let face = s.binding.contains("FACE") || s.binding.contains("PART")
+    let index = ""
+    if s.binding.ends_with("INDEXED") { index = d.field(at, "materialIndex") } else if !face {
+        // One color per corner, in the order of the file.
+        let n: u64 = 0
+        for w in words(d.field(at, "coordIndex")) { if w.starts_with("-") { index.push("-1 ") } else { index.push("${n} "); n = n + 1 } }
+    }
+    fields.push(("colorPerVertex", if face { "FALSE" } else { "TRUE" }))
+    fields.push(("colorIndex", index))
+    kids.push(d.make("Color", [("color", hues)], []))
+}
+
+fn Vrml.shape1(mut d: Vrml, at: u64, s: State1, name: str, path: str, side: Side) fails { Bad } {
+    let kind = d.n[at].kind.clone()
+    let kids: Vec<u64> = []
+    let f: Vec<(str, str)> = []
+    let as_ = kind.clone()
+    if kind == "Cube" {
+        as_ = "Box"
+        f.push(("size", "${d.num(at, "width", 2.0)?} ${d.num(at, "height", 2.0)?} ${d.num(at, "depth", 2.0)?}"))
+    } else if kind == "IndexedFaceSet" {
+        f = [("coordIndex", d.field(at, "coordIndex")), ("texCoordIndex", d.field(at, "textureCoordIndex")), ("ccw", if s.clockwise { "FALSE" } else { "TRUE" })]
+        if s.coord == NONE { fail x3d_bad() }
+        kids.push(d.make("Coordinate", [("point", d.field(s.coord, "point"))], []))
+        if s.uv != NONE { kids.push(d.make("TextureCoordinate", [("point", d.field(s.uv, "point"))], [])) }
+        if s.look != NONE { d.hues1(at, s, mut f, mut kids) }
+    } else {
+        if d.field(at, "parts").len() > 0 && !d.field(at, "parts").contains("ALL") { d.note("open cylinders and cones were closed") }
+        for k in ["radius", "bottomRadius", "height"] { f.push((k.clone(), d.field(at, k))) }
+    }
+    let look: Vec<u64> = []
+    if s.look != NONE {
+        let m: Vec<(str, str)> = []
+        // Lists of values start with the one for the whole shape.
+        for k in [("diffuseColor", 3u64), ("emissiveColor", 3), ("shininess", 1), ("transparency", 1)] {
+            let w = words(d.field(s.look, k.0).replace(",", " "))
+            if w.len() >= k.1 { m.push((k.0.clone(), if k.1 == 3 { "${w[0]} ${w[1]} ${w[2]}" } else { w[0].clone() })) }
+        }
+        let q = d.make("Material", m, [])
+        d.n[q].def = d.n[s.look].def.clone()
+        look.push(q)
+    }
+    if s.texture != NONE && !d.field(s.texture, "filename").trim().is_empty() { look.push(d.make("ImageTexture", [("url", d.field(s.texture, "filename"))], [])) }
+    if s.uv_move != NONE { d.note("texture transforms were left out") }
+    let body = d.make(as_, f, kids)
+    let shape = d.make("Shape", [], [d.make("Appearance", [], look), body])
+    d.n[shape].def = if d.n[at].def.is_empty() { name.clone() } else { d.n[at].def.clone() }
+    d.visit(shape, s.at, path, side, 0)?
+}
+
+fn Vrml.walk1(mut d: Vrml, ref_: u64, mut s: State1, name: str, path: str, side: Side, depth: u64) fails { Bad } {
+    d.visits = d.visits + 1
+    if depth > 100 || d.visits > 5000000 { fail Bad { msg: "the scene is nested too deeply or has too many parts" } }
+    let at = d.real(ref_)
+    let kind = d.n[at].kind.clone()
+    let kids = d.n[at].kids.clone()
+    if " Separator Group WWWAnchor TransformSeparator Switch LOD ".contains(" ${kind} ") {
+        if kind == "Switch" { let k = d.num(at, "whichChild", -1.0)?; kids = if k >= 0.0 && k < kids.len().to_f64() { [kids[k.to_u64()]] } else if k == -3.0 { kids } else { Vec.new<u64>() } }
+        if kind == "LOD" { kids.truncate(1) }
+        let old = s.clone()
+        let own = d.n[at].def.replace("/", "_")
+        let below = if own.is_empty() { path.clone() } else { joined_path(path, name) }
+        for k in kids { d.walk1(k, mut s, if own.is_empty() { name } else { own }, below, side, depth + 1)? }
+        if kind == "TransformSeparator" { s.at = old.at } else if kind != "Group" && kind != "Switch" { s = old }
+        return
+    }
+    if kind == "Material" { s.look = at } else if kind == "MaterialBinding" { s.binding = d.field(at, "value").trim().upper() } else if kind == "Texture2" { s.texture = at; if !d.field(at, "image").is_empty() && d.field(at, "filename").is_empty() { d.note("pictures inside the file were left out") } } else if kind == "Coordinate3" { s.coord = at } else if kind == "TextureCoordinate2" { s.uv = at } else if kind == "Texture2Transform" { s.uv_move = at } else if kind == "ShapeHints" { s.clockwise = d.field(at, "vertexOrdering").trim() == "CLOCKWISE" } else if kind == "Translation" { s.at = then(s.at, shifted_by(d.vec(at, "translation", Vec3.zero())?)) } else if kind == "Rotation" { s.at = then(s.at, turn_of(d.nums(at, "rotation")?)) } else if kind == "Scale" { s.at = then(s.at, Affine.scaling(d.vec(at, "scaleFactor", v3(1.0, 1.0, 1.0))?)) } else if kind == "Transform" {
+        let c = d.vec(at, "center", Vec3.zero())?
+        let lean = turn_of(d.nums(at, "scaleOrientation")?)
+        for a in [shifted_by(d.vec(at, "translation", Vec3.zero())?.add(c)), turn_of(d.nums(at, "rotation")?), lean, Affine.scaling(d.vec(at, "scaleFactor", v3(1.0, 1.0, 1.0))?), inverse_frame(lean), shifted_by(c.neg())] { s.at = then(s.at, a) }
+    } else if kind == "MatrixTransform" {
+        let m = d.nums(at, "matrix")?
+        if m.len() == 16 { s.at = then(s.at, Affine { cx: v3(m[0], m[1], m[2]), cy: v3(m[4], m[5], m[6]), cz: v3(m[8], m[9], m[10]), t: v3(m[12], m[13], m[14]) }) }
+    } else if " IndexedFaceSet Cube Sphere Cylinder Cone ".contains(" ${kind} ") { d.shape1(at, s, name, path, side)? } else if kind == "WWWInline" { d.note("files it includes were left out") } else if " IndexedLineSet PointSet AsciiText ".contains(" ${kind} ") { d.note("${kind} shapes were left out") }
+}
+
+test "vrml 1 state" {
+    let text = "#VRML V1.0 ascii\nDEF all Separator { Info { string \"x\" }\n ShapeHints { vertexOrdering COUNTERCLOCKWISE faceType CONVEX }\n Material { diffuseColor [ 1 0 0, 0 1 0 ] }\n DEF one Separator { Translation { translation 5 0 0 } Cube { width 1 height 2 depth 3 } }\n DEF two Separator { MaterialBinding { value PER_FACE_INDEXED } Coordinate3 { point [ 0 0 0, 1 0 0, 0 1 0, 0 0 1 ] } IndexedFaceSet { coordIndex [ 0,2,1,-1, 0,1,3,-1, 1,2,3,-1, 0,3,2,-1 ] materialIndex [ 0,1,1,0 ] } }\n MatrixTransform { matrix 2 0 0 0 0 2 0 0 0 0 2 0 0 9 0 1 } Cylinder { parts (SIDES | TOP | BOTTOM) radius 1 height 2 } }"
+    let r = import_x3d(std.bytes.of_str(text), 1.0, 64, Side {})?
+    assert r.parts.len() == 3
+    let (a, b, c) = (r.parts[0].mesh.clone(), r.parts[1].mesh.clone(), r.parts[2].mesh.clone())
+    assert (a.volume() - 6.0).abs() < 1e-9 && a.bounds().center().dist(v3(5.0, 0.0, 0.0)) < 1e-9 && r.parts[0].name == "one"
+    assert is_closed_oriented(b) && (b.volume() - 1.0 / 6.0).abs() < 1e-9 && any_painted(b.tris)
+    assert (c.volume() - 16.0 * std.f64.PI).abs() < 0.2 && (c.bounds().center().z - 9.0).abs() < 1e-9
+}

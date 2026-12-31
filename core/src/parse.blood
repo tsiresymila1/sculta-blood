@@ -20,6 +20,8 @@ pub enum Node {
     Pipe { parts: Vec<Node> }
     // two operands; three for "if": condition, then, else
     Op { op: str, args: Vec<Node> }
+    // (a, b) -> body
+    Lambda { params: Vec<Param>, body: Vec<Node> }
 }
 
 pub struct Arg { name: str, value: Node }
@@ -89,7 +91,7 @@ fn lex(src: str) -> Lexed fails { Bad } {
             i = i + 1
         } else {
             let two = if i + 1 < n && b[i + 1] < 128u8 && c < 128u8 { src[i..i + 2].clone() } else { "" }
-            let sym = if two == "==" || two == "!=" || two == "<=" || two == ">=" || two == "//" { two } else if c < 128u8 { src[i..i + 1].clone() } else { "" }
+            let sym = if two == "==" || two == "!=" || two == "<=" || two == ">=" || two == "//" || two == "->" { two } else if c < 128u8 { src[i..i + 1].clone() } else { "" }
             if !"()[],|=+-*/%<>:.".contains(sym) && sym.len() != 2 || sym.is_empty() { fail at_line(line, "unexpected character") }
             if sym == "(" || sym == "[" { depth = depth + 1 }
             if (sym == ")" || sym == "]") && depth > 0 { depth = depth - 1 }
@@ -159,7 +161,7 @@ pub fn parse_script(src: str) -> Vec<Line> fails { Bad } {
         out.push(Line { stmt: p.statement()?, line })
         if !(p.lx.toks[p.i] is .Line) { fail at_line(p.line(), "unexpected ${p.show()}") }
         p.skip_lines()
-        if out.len() > 4096 { fail at_line(line, "script has more than 4096 statements") }
+        if out.len() > 1000000 { fail at_line(line, "script has more than a million statements") }
     }
     out
 }
@@ -391,6 +393,17 @@ fn Parser.atom(mut p: Parser) -> Node fails { Bad } {
     fail at_line(line, "unexpected ${p.show()}")
 }
 
+// "(a, b) ->" comes next.
+fn Parser.at_lambda(p: Parser) -> bool {
+    if !p.is_sym("(") { return false }
+    let i = p.i + 1
+    while i + 1 < p.lx.toks.len() {
+        if p.lx.toks[i] is .Sym { s } { if s == ")" { return if p.lx.toks[i + 1] is .Sym { s: e } { e == "->" } else { false } }; if s != "," { return false } } else if p.lx.toks[i] is .Name { .. } {} else { return false }
+        i = i + 1
+    }
+    false
+}
+
 fn Parser.call(mut p: Parser, name: str, line: u64) -> Node fails { Bad } {
     p.expect("(")?
     let args: Vec<Arg> = []
@@ -400,6 +413,16 @@ fn Parser.call(mut p: Parser, name: str, line: u64) -> Node fails { Bad } {
             if p.lx.toks[p.i + 1] is .Sym { s: e } { if e == "=" { key = s.clone() } }
         }
         if !key.is_empty() { p.i = p.i + 2 }
+        if !key.is_empty() && p.at_lambda() {
+            let params: Vec<Param> = []
+            while !p.take(")") { p.i = p.i + 1; if p.is_sym(")") { continue }; params.push(Param { name: p.name()?, fallback: .None }) }
+            p.expect("->")?
+            let body: Vec<Node> = []
+            body.push(p.expr()?)
+            args.push(Arg { name: key, value: Node.Lambda { params, body } })
+            if !p.take(",") { break }
+            continue
+        }
         args.push(Arg { name: key, value: p.expr()? })
         if !p.take(",") { break }
     }
