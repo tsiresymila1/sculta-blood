@@ -70,7 +70,7 @@ Primitives (all accept at=(x,y,z) or a list, rot=(x,y,z), z0=, axis=x|y|z)
   revolve([(r, z), ...], segs=32)  loft([(z, profile), ...])  hull(points or solids)
   tube(path, r=0.08, closed=false)  arc_tube(center, rx, rz, start, end, r)
   sweep(profile, path, scale_end=1, twist=0, closed=false)
-  text3d(\"TEXT\", height=0.5, depth=0.1)  facets(points, faces)  load(\"part.stl\")
+  text3d(\"TEXT\", height=0.5, depth=0.1)  facets(points, faces)  load(\"part.stl\")  load(\"part.step\", segs=32)
 Profiles
   rect2d(w, h, r=0)  circle2d(r)  ellipse2d(rx, ry)  slot2d(length, width)  regpoly2d(n, r)
   text2d(\"TEXT\", size)  fillet2d(r)  chamfer2d(d)  offset2d(d, join=\"miter\")

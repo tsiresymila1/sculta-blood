@@ -2,7 +2,7 @@ namespace sculta_core
 
 pub struct Imported { mesh: Mesh, materials: Vec<Material>, images: Vec<Image> = [] }
 
-pub const IMPORT_FORMATS: str = "glb, obj, stl, 3mf, ply, off"
+pub const IMPORT_FORMATS: str = "glb, obj, stl, 3mf, step, stp, ply, off"
 
 pub fn extension(path: str) -> str {
     let parts = path.split(".")
@@ -13,13 +13,14 @@ pub fn extension(path: str) -> str {
 }
 
 // Read a mesh file. Coordinates end up in scene units, Z up.
-pub fn import_file(path: str, bytes: Vec<u8>, unit: f64) -> Imported fails { Bad } {
+pub fn import_file(path: str, bytes: Vec<u8>, unit: f64, segs: u64 = 32) -> Imported fails { Bad } {
     let e = extension(path)
-    let out = if e == "stl" { import_stl(bytes)? } else if e == "obj" { import_obj(bytes)? } else if e == "ply" { import_ply(bytes)? } else if e == "off" { import_off(bytes)? } else if e == "glb" { import_glb(bytes, unit)? } else if e == "3mf" { import_3mf(bytes, unit)? } else { fail Bad { msg: "cannot import '${path}': supported formats are ${IMPORT_FORMATS}, and ${OUTLINE_FORMATS} as profiles" } }
+    let out = if e == "stl" { import_stl(bytes)? } else if e == "obj" { import_obj(bytes)? } else if e == "ply" { import_ply(bytes)? } else if e == "off" { import_off(bytes)? } else if e == "glb" { import_glb(bytes, unit)? } else if e == "3mf" { import_3mf(bytes, unit)? } else if e == "step" || e == "stp" { import_step(bytes, unit, segs)? } else { fail Bad { msg: "cannot import '${path}': supported formats are ${IMPORT_FORMATS}, and ${OUTLINE_FORMATS} as profiles" } }
     if out.mesh.tris.is_empty() { fail Bad { msg: "'${path}' contains no triangles" } }
     if out.mesh.tris.len() > 2000000 { fail Bad { msg: "'${path}' has more than 2000000 triangles" } }
     if !valid_coordinates(out.mesh) { fail Bad { msg: "'${path}' has invalid coordinates or indices" } }
-    out.mesh = weld_mesh(out.mesh)
+    // STEP solids are complete: parts that touch must stay apart.
+    if e != "step" && e != "stp" { out.mesh = weld_closed(out.mesh) }
     out
 }
 

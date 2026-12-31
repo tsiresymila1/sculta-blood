@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (root / f"part.{ext}").stat().st_size > 0
 
     # Meshes read back as the same solid.
-    for ext in ("obj", "stl", "glb", "3mf", "ply", "off"):
+    for ext in ("obj", "stl", "glb", "3mf", "step", "ply", "off"):
         assert re.search(r"closed=ok .*holes=1 volume=6 ", run("inspect", root / f"part.{ext}").stdout), ext
 
     assert "newmtl" in (root / "part.mtl").read_text()

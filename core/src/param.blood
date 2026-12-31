@@ -1,0 +1,447 @@
+namespace sculta_core
+
+// Parametric curves and surfaces read from CAD files: evaluation and the
+// parameters of a given point.
+
+// Homogeneous point of a rational spline.
+@derive(Copy)
+struct Homo { p: Vec3, w: f64 }
+
+fn Homo.lerp(a: Homo, b: Homo, t: f64) -> Homo { Homo { p: a.p.lerp(b.p, t), w: a.w + (b.w - a.w) * t } }
+
+// Last knot span that holds t, among those of a spline with n points.
+fn knot_span(knots: Vec<f64>, deg: u64, n: u64, t: f64) -> u64 {
+    let lo = deg
+    let hi = n
+    while hi - lo > 1 { let mid = (lo + hi) / 2; if knots[mid] <= t { lo = mid } else { hi = mid } }
+    // Never an empty span.
+    while lo > deg && knots[lo + 1] <= knots[lo] { lo = lo - 1 }
+    lo
+}
+
+// `q` holds the deg + 1 points of span s.
+fn de_boor(mut q: Vec<Homo>, knots: Vec<f64>, deg: u64, s: u64, t: f64) -> Homo {
+    for r in 1..=deg {
+        for back in 0..=deg - r {
+            let j = deg - back
+            let lo = knots[s - deg + j]
+            let wide = knots[s + 1 + j - r] - lo
+            q[j] = q[j - 1].lerp(q[j], if wide > 0.0 { (t - lo) / wide } else { 0.0 })
+        }
+    }
+    q[deg]
+}
+
+pub struct Spline { deg: u64, knots: Vec<f64>, p: Vec<Homo>, lo: f64, hi: f64, closed: bool, marks: Vec<(f64, Vec3)> }
+
+fn valid_knots(knots: Vec<f64>, deg: u64, n: u64) -> bool {
+    if deg < 1 || deg > 24 || n <= deg || knots.len() != n + deg + 1 { return false }
+    for i in 1..knots.len() { if !(knots[i] >= knots[i - 1]) { return false } }
+    knots[n] > knots[deg]
+}
+
+fn Spline.new(deg: u64, knots: Vec<f64>, p: Vec<Homo>) -> Option<Spline> {
+    if !valid_knots(knots, deg, p.len()) { return .None }
+    let s = Spline { deg, knots: knots.clone(), p: p.clone(), lo: knots[deg], hi: knots[p.len()], closed: false, marks: [] }
+    let size: f64 = 0.0
+    let first = s.at(s.lo)
+    for i in deg..p.len() {
+        if knots[i + 1] <= knots[i] { continue }
+        for k in 0..4 { let t = knots[i] + (knots[i + 1] - knots[i]) * k.to_f64() / 4.0; let q = s.at(t); size = std.f64.max(size, q.dist(first)); s.marks.push((t, q)) }
+    }
+    let last = s.at(s.hi)
+    s.marks.push((s.hi, last))
+    s.closed = last.dist(first) <= 1e-6 * size
+    .Some(s)
+}
+
+fn wrap(t: f64, lo: f64, hi: f64) -> f64 { t - (hi - lo) * ((t - lo) / (hi - lo)).floor() }
+
+fn Spline.at(s: Spline, t0: f64) -> Vec3 {
+    let t = std.f64.clamp(if s.closed && (t0 < s.lo || t0 > s.hi) { wrap(t0, s.lo, s.hi) } else { t0 }, s.lo, s.hi)
+    let k = knot_span(s.knots, s.deg, s.p.len(), t)
+    let q: Vec<Homo> = []
+    for i in k - s.deg..=k { q.push(s.p[i]) }
+    let h = de_boor(mut q, s.knots, s.deg, k, t)
+    h.p.scale(1.0 / h.w)
+}
+
+fn Spline.param(s: Spline, p: Vec3) -> f64 {
+    let best: u64 = 0
+    for i in 1..s.marks.len() { if s.marks[i].1.dist(p) < s.marks[best].1.dist(p) { best = i } }
+    let a = s.marks[if best == 0 { 0 } else { best - 1 }].0
+    let b = s.marks[std.num.min(best + 1, s.marks.len() - 1)].0
+    // Golden section search between the neighbours.
+    let g: f64 = 0.6180339887498949
+    let c = b - (b - a) * g
+    let d = a + (b - a) * g
+    let fc = s.at(c).dist(p)
+    let fd = s.at(d).dist(p)
+    for _i in 0..60 {
+        if fc < fd { b = d; d = c; fd = fc; c = b - (b - a) * g; fc = s.at(c).dist(p) } else { a = c; c = d; fc = fd; d = a + (b - a) * g; fd = s.at(d).dist(p) }
+    }
+    let t = (a + b) / 2.0
+    // Ends are found exactly.
+    let e = s.at(t).dist(p)
+    if s.marks[0].1.dist(p) <= e { s.lo } else if s.marks[s.marks.len() - 1].1.dist(p) <= e { s.hi } else { t }
+}
+
+pub enum Path3 {
+    Line { o: Vec3, d: Vec3 }
+    // Circle or ellipse: o + x cos t + y sin t.
+    Round { o: Vec3, x: Vec3, y: Vec3 }
+    // o + x cosh t + y sinh t
+    Hyper { o: Vec3, x: Vec3, y: Vec3 }
+    // o + x t^2 + y t
+    Parab { o: Vec3, x: Vec3, y: Vec3 }
+    Nurbs { s: Spline }
+}
+
+fn Path3.at(c: Path3, t: f64) -> Vec3 {
+    match c {
+        .Line { o, d } => o.add(d.scale(t))
+        .Round { o, x, y } => o.add(x.scale(t.cos())).add(y.scale(t.sin()))
+        .Hyper { o, x, y } => o.add(x.scale((t.exp() + (-t).exp()) / 2.0)).add(y.scale((t.exp() - (-t).exp()) / 2.0))
+        .Parab { o, x, y } => o.add(x.scale(t * t)).add(y.scale(t))
+        .Nurbs { s } => s.at(t)
+    }
+}
+
+// Share of y in d = a x + b y; after a projection the axes may be oblique.
+fn along(d: Vec3, x: Vec3, y: Vec3) -> f64 { (d.dot(y) * x.dot(x) - d.dot(x) * x.dot(y)) / (x.dot(x) * y.dot(y) - x.dot(y) * x.dot(y)) }
+
+fn Path3.param(c: Path3, p: Vec3) -> f64 {
+    match c {
+        .Line { o, d } => p.sub(o).dot(d) / d.dot(d)
+        .Round { o, x, y } => std.f64.atan2(along(p.sub(o), x, y), along(p.sub(o), y, x))
+        .Hyper { o, x, y } => { let q = along(p.sub(o), x, y); (q + (q * q + 1.0).sqrt()).ln() }
+        .Parab { o, x, y } => along(p.sub(o), x, y)
+        .Nurbs { s } => s.param(p)
+    }
+}
+
+fn Vec3.across(p: Vec3, z: Vec3) -> Vec3 { p.sub(z.scale(p.dot(z))) }
+
+// The curve seen along z.
+fn Path3.shadow(c: Path3, z: Vec3) -> Path3 {
+    match c {
+        .Line { o, d } => Path3.Line { o: o.across(z), d: d.across(z) }
+        .Round { o, x, y } => Path3.Round { o: o.across(z), x: x.across(z), y: y.across(z) }
+        .Hyper { o, x, y } => Path3.Hyper { o: o.across(z), x: x.across(z), y: y.across(z) }
+        .Parab { o, x, y } => Path3.Parab { o: o.across(z), x: x.across(z), y: y.across(z) }
+        .Nurbs { s } => {
+            let p: Vec<Homo> = []
+            for h in s.p { p.push(Homo { p: h.p.across(z), w: h.w }) }
+            if Spline.new(s.deg, s.knots, p) is .Some(q) { Path3.Nurbs { s: q.clone() } } else { c.clone() }
+        }
+    }
+}
+
+// Zero for an open curve.
+fn Path3.period(c: Path3) -> f64 { match c { .Round { .. } => std.f64.TAU, .Nurbs { s } => if s.closed { s.hi - s.lo } else { 0.0 }, _ => 0.0 } }
+
+pub struct SplinePatch { du: u64, dv: u64, ku: Vec<f64>, kv: Vec<f64>, nu: u64, nv: u64, p: Vec<Homo>, lo: Vec2, hi: Vec2, cu: bool, cv: bool, marks: Vec<(Vec2, Vec3)> }
+
+fn span_marks(k: Vec<f64>, deg: u64, n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in deg..n { if k[i + 1] > k[i] { for j in 0..4 { out.push(k[i] + (k[i + 1] - k[i]) * j.to_f64() / 4.0) } } }
+    out.push(k[n])
+    out
+}
+
+fn SplinePatch.new(du: u64, dv: u64, ku: Vec<f64>, kv: Vec<f64>, nu: u64, nv: u64, p: Vec<Homo>) -> Option<SplinePatch> {
+    if !valid_knots(ku, du, nu) || !valid_knots(kv, dv, nv) || p.len() != nu * nv { return .None }
+    let s = SplinePatch { du, dv, ku: ku.clone(), kv: kv.clone(), nu, nv, p: p.clone(), lo: v2(ku[du], kv[dv]), hi: v2(ku[nu], kv[nv]), cu: false, cv: false, marks: [] }
+    let us = span_marks(ku, du, nu)
+    let vs = span_marks(kv, dv, nv)
+    for u in us { for v in vs { s.marks.push((v2(u, v), s.at(u, v))) } }
+    let size: f64 = 0.0
+    for m in s.marks { size = std.f64.max(size, m.1.dist(s.marks[0].1)) }
+    let n = vs.len()
+    let gap = v2(0.0, 0.0)
+    for j in 0..n { gap.x = std.f64.max(gap.x, s.marks[j].1.dist(s.marks[(us.len() - 1) * n + j].1)) }
+    for i in 0..us.len() { gap.y = std.f64.max(gap.y, s.marks[i * n].1.dist(s.marks[i * n + n - 1].1)) }
+    s.cu = gap.x <= 1e-6 * size
+    s.cv = gap.y <= 1e-6 * size
+    .Some(s)
+}
+
+fn SplinePatch.at(s: SplinePatch, u0: f64, v0: f64) -> Vec3 {
+    let u = std.f64.clamp(if s.cu && (u0 < s.lo.x || u0 > s.hi.x) { wrap(u0, s.lo.x, s.hi.x) } else { u0 }, s.lo.x, s.hi.x)
+    let v = std.f64.clamp(if s.cv && (v0 < s.lo.y || v0 > s.hi.y) { wrap(v0, s.lo.y, s.hi.y) } else { v0 }, s.lo.y, s.hi.y)
+    let a = knot_span(s.ku, s.du, s.nu, u)
+    let b = knot_span(s.kv, s.dv, s.nv, v)
+    let rows: Vec<Homo> = []
+    for i in a - s.du..=a {
+        let q: Vec<Homo> = []
+        for j in b - s.dv..=b { q.push(s.p[i * s.nv + j]) }
+        rows.push(de_boor(mut q, s.kv, s.dv, b, v))
+    }
+    let h = de_boor(mut rows, s.ku, s.du, a, u)
+    h.p.scale(1.0 / h.w)
+}
+
+pub enum Base { Plane, Cylinder, Cone, Sphere, Torus, Extruded { c: Path3, flat: Path3 }, Revolved { c: Path3 }, Nurbs { s: SplinePatch } }
+
+// Surface with its frame. Its normal is du x dv: outward on round surfaces.
+// `turned` swaps the parameters, keeping the normal.
+pub struct Shape3 {
+    base: Base
+    o: Vec3
+    x: Vec3
+    y: Vec3
+    z: Vec3
+    r: f64 = 0.0
+    k: f64 = 0.0
+    turned: bool = false
+    // Periods; zero where the surface is open.
+    pu: f64 = 0.0
+    pv: f64 = 0.0
+    // Values of v where the surface shrinks to a point: the lower and the upper
+    // limit of a face. A cone has one apex for both.
+    south: Option<f64> = .None
+    north: Option<f64> = .None
+}
+
+fn Shape3.raw(s: Shape3, u: f64, v: f64) -> Vec3 {
+    let round = s.x.scale(u.cos()).add(s.y.scale(u.sin()))
+    match s.base {
+        .Plane => s.o.add(s.x.scale(u)).add(s.y.scale(v))
+        .Cylinder => s.o.add(round.scale(s.r)).add(s.z.scale(v))
+        .Cone => s.o.add(round.scale(s.r + s.k * v)).add(s.z.scale(v))
+        .Sphere => s.o.add(round.scale(s.r * v.cos())).add(s.z.scale(s.r * v.sin()))
+        .Torus => s.o.add(round.scale(s.r + s.k * v.cos())).add(s.z.scale(s.k * v.sin()))
+        .Extruded { c, .. } => c.at(u).add(s.z.scale(v))
+        .Revolved { c } => {
+            let d = c.at(v).sub(s.o)
+            let h = d.dot(s.z)
+            let flat = d.sub(s.z.scale(h))
+            s.o.add(s.z.scale(h)).add(flat.scale(u.cos())).add(s.z.cross(flat).scale(u.sin()))
+        }
+        .Nurbs { s: p } => p.at(u, v)
+    }
+}
+
+pub fn Shape3.at(s: Shape3, q: Vec2) -> Vec3 { if s.turned { s.raw(-q.y, q.x) } else { s.raw(q.x, q.y) } }
+
+// Size of the parameter domain, for numeric derivatives.
+fn Shape3.spread(s: Shape3) -> Vec2 {
+    match s.base {
+        .Nurbs { s: p } => p.hi.sub(p.lo)
+        .Extruded { c, .. } => v2(if c is .Nurbs { s: q } { q.hi - q.lo } else { 1.0 }, 1.0)
+        .Revolved { c } => v2(1.0, if c is .Nurbs { s: q } { q.hi - q.lo } else { 1.0 })
+        _ => v2(1.0, 1.0)
+    }
+}
+
+// Derivatives by differences that stay inside the domain.
+fn Shape3.slopes(s: Shape3, u: f64, v: f64) -> (Vec3, Vec3) {
+    let w = s.spread()
+    let h = w.scale(1e-5)
+    let u0 = u - h.x
+    let u1 = u + h.x
+    let v0 = v - h.y
+    let v1 = v + h.y
+    match s.base {
+        .Nurbs { s: p } => {
+            if !p.cu { u0 = std.f64.max(u0, p.lo.x); u1 = std.f64.min(u1, p.hi.x) }
+            if !p.cv { v0 = std.f64.max(v0, p.lo.y); v1 = std.f64.min(v1, p.hi.y) }
+        }
+        .Extruded { c, .. } => if c is .Nurbs { s: q } { if !q.closed { u0 = std.f64.max(u0, q.lo); u1 = std.f64.min(u1, q.hi) } }
+        .Revolved { c } => if c is .Nurbs { s: q } { if !q.closed { v0 = std.f64.max(v0, q.lo); v1 = std.f64.min(v1, q.hi) } }
+        _ => {}
+    }
+    (s.raw(u1, v).sub(s.raw(u0, v)).scale(1.0 / std.f64.max(u1 - u0, 1e-300)), s.raw(u, v1).sub(s.raw(u, v0)).scale(1.0 / std.f64.max(v1 - v0, 1e-300)))
+}
+
+pub fn Shape3.normal(s: Shape3, q: Vec2) -> Vec3 {
+    let u = if s.turned { -q.y } else { q.x }
+    let v = if s.turned { q.x } else { q.y }
+    let round = s.x.scale(u.cos()).add(s.y.scale(u.sin()))
+    match s.base {
+        .Plane => s.z
+        .Cylinder => round
+        .Cone => round.sub(s.z.scale(s.k)).norm()
+        .Sphere | .Torus => round.scale(v.cos()).add(s.z.scale(v.sin()))
+        _ => {
+            let (a, b) = s.slopes(u, v)
+            let n = a.cross(b)
+            if n.len() > 1e-7 * a.len() * b.len() && n.len() > 0.0 && a.len() > 1e-9 * b.len() * s.spread().y / s.spread().x { return n.norm() }
+            // At a pole: look from slightly inside.
+            let mid = match s.base { .Nurbs { s: p } => p.lo.add(p.hi).scale(0.5), .Revolved { c: .Nurbs { s: q } } => v2(u, (q.lo + q.hi) / 2.0), _ => v2(u, v + 1.0) }
+            let (c, d) = s.slopes(u + (mid.x - u) * 2e-3, v + (mid.y - v) * 2e-3)
+            c.cross(d).norm()
+        }
+    }
+}
+
+// Parameters of a point on the surface, near `seed` when there are several.
+fn Shape3.raw_param(s: Shape3, p: Vec3, seed: Option<Vec2>) -> Vec2 {
+    let d = p.sub(s.o)
+    let h = d.dot(s.z)
+    let angle = std.f64.atan2(d.dot(s.y), d.dot(s.x))
+    let out = d.sub(s.z.scale(h)).len()
+    match s.base {
+        .Plane => v2(d.dot(s.x), d.dot(s.y))
+        .Cylinder => v2(angle, h)
+        .Cone => v2(angle, h)
+        .Sphere => v2(angle, std.f64.atan2(h, out))
+        .Torus => v2(angle, std.f64.atan2(h, out - s.r))
+        .Extruded { c, flat } => { let u = flat.param(p.across(s.z)); v2(u, p.sub(c.at(u)).dot(s.z)) }
+        .Revolved { c } => {
+            // Turn the point into the half plane of the curve.
+            let mid = c.at(if c is .Nurbs { s: q } { (q.lo + q.hi) * 0.5 } else { 0.0 }).sub(s.o)
+            let e = mid.sub(s.z.scale(mid.dot(s.z))).norm()
+            let v = c.param(s.o.add(s.z.scale(h)).add(e.scale(out)))
+            let q = c.at(v).sub(s.o)
+            let flat = q.sub(s.z.scale(q.dot(s.z)))
+            v2(std.f64.atan2(d.dot(s.z.cross(flat)), d.dot(flat)), v)
+        }
+        .Nurbs { s: q } => {
+            let tol = 1e-6 * (1.0 + p.len())
+            if seed is .Some(w) { let (a, e) = s.descend(q, p, w); if e <= tol { return a } }
+            let best: u64 = 0
+            for i in 1..q.marks.len() { if q.marks[i].1.dist(p) < q.marks[best].1.dist(p) { best = i } }
+            s.descend(q, p, q.marks[best].0).0
+        }
+    }
+}
+
+// Gauss-Newton steps towards p.
+fn Shape3.descend(s: Shape3, q: SplinePatch, p: Vec3, from: Vec2) -> (Vec2, f64) {
+    let a = from
+    let e = q.at(a.x, a.y).dist(p)
+    for _i in 0..40 {
+        let d = p.sub(q.at(a.x, a.y))
+        let (x, y) = s.slopes(a.x, a.y)
+        let xx = x.dot(x)
+        let xy = x.dot(y)
+        let yy = y.dot(y)
+        let det = xx * yy - xy * xy
+        if det <= 1e-14 * xx * yy || det <= 0.0 { break }
+        let g = v2((d.dot(x) * yy - d.dot(y) * xy) / det, (d.dot(y) * xx - d.dot(x) * xy) / det)
+        // Shorten steps that do not help.
+        let k: f64 = 1.0
+        let moved = false
+        for _j in 0..8 {
+            let b = a.add(g.scale(k))
+            b.x = if q.cu { wrap(b.x, q.lo.x, q.hi.x) } else { std.f64.clamp(b.x, q.lo.x, q.hi.x) }
+            b.y = if q.cv { wrap(b.y, q.lo.y, q.hi.y) } else { std.f64.clamp(b.y, q.lo.y, q.hi.y) }
+            let f = q.at(b.x, b.y).dist(p)
+            if f < e { a = b; e = f; moved = true; break }
+            k = k * 0.5
+        }
+        if !moved { break }
+    }
+    (a, e)
+}
+
+pub fn Shape3.param(s: Shape3, p: Vec3, seed: Option<Vec2>) -> Vec2 {
+    if !s.turned { return s.raw_param(p, seed) }
+    let back: Option<Vec2> = if seed is .Some(q) { .Some(v2(-q.y, q.x)) } else { .None }
+    let r = s.raw_param(p, back)
+    v2(r.y, -r.x)
+}
+
+fn Shape3.turn(mut s: Shape3) {
+    s.turned = true
+    let p = s.pu
+    s.pu = s.pv
+    s.pv = p
+}
+
+// Whether the line of constant v is a single point.
+fn squeezed(s: Shape3, v: f64, size: f64) -> bool {
+    let w = s.spread()
+    let from = v2(if s.base is .Nurbs { s: p } { if s.turned { p.lo.y } else { p.lo.x } } else { 0.0 }, v)
+    let a = s.at(from)
+    for i in 1..5 { if s.at(v2(from.x + (if s.turned { w.y } else { w.x }) * i.to_f64() / 5.0, v)).dist(a) > 1e-6 * size { return false } }
+    true
+}
+
+// Fill in periods and poles.
+fn Shape3.finish(mut s: Shape3) {
+    let turn = std.f64.TAU
+    match s.base {
+        .Plane => {}
+        .Cylinder => { s.pu = turn }
+        .Cone => { s.pu = turn; if s.k != 0.0 { s.south = .Some(-s.r / s.k); s.north = s.south } }
+        .Sphere => { s.pu = turn; s.south = .Some(-std.f64.HALF_PI); s.north = .Some(std.f64.HALF_PI) }
+        .Torus => { s.pu = turn; s.pv = turn }
+        .Extruded { c, .. } => { s.pu = c.period() }
+        .Revolved { c } => {
+            s.pu = turn
+            s.pv = c.period()
+            if c is .Nurbs { s: q } {
+                let size = q.marks[0].1.dist(s.o) + q.marks[q.marks.len() / 2].1.dist(q.marks[0].1)
+                if !q.closed {
+                    if squeezed(s, q.lo, size) { s.south = .Some(q.lo) }
+                    if squeezed(s, q.hi, size) { s.north = .Some(q.hi) }
+                }
+            } else if c is .Line { o, d } {
+                // A cone in disguise: find where the line meets the axis.
+                let a = d.sub(s.z.scale(d.dot(s.z)))
+                let b = o.sub(s.o).sub(s.z.scale(o.sub(s.o).dot(s.z)))
+                if a.len() > 1e-9 * d.len() {
+                    let t = 0.0 - b.dot(a) / a.dot(a)
+                    if b.add(a.scale(t)).len() < 1e-9 * (1.0 + b.len()) { s.south = .Some(t); s.north = s.south }
+                }
+            }
+        }
+        .Nurbs { s: p } => {
+            s.pu = if p.cu { p.hi.x - p.lo.x } else { 0.0 }
+            s.pv = if p.cv { p.hi.y - p.lo.y } else { 0.0 }
+            let size = p.marks[0].1.dist(p.marks[p.marks.len() / 2].1) + p.marks[0].1.dist(p.marks[p.marks.len() - 1].1)
+            if !p.cv {
+                if squeezed(s, p.lo.y, size) { s.south = .Some(p.lo.y) }
+                if squeezed(s, p.hi.y, size) { s.north = .Some(p.hi.y) }
+            }
+            // Poles belong on v.
+            if s.south.is_none() && s.north.is_none() && !p.cu {
+                s.turn()
+                if squeezed(s, -p.hi.x, size) { s.south = .Some(-p.hi.x) }
+                if squeezed(s, -p.lo.x, size) { s.north = .Some(-p.lo.x) }
+                if s.south.is_none() && s.north.is_none() { s.turned = false; let q = s.pu; s.pu = s.pv; s.pv = q }
+            }
+        }
+    }
+}
+
+test "projected conics invert" {
+    let z = v3(1.0, 1.0, 1.0).norm()
+    let (o, x, y) = (Vec3.zero(), v3(1.0, 0.0, 0.0), v3(0.0, 2.0, 0.0))
+    for c in [Path3.Round { o, x, y }, Path3.Hyper { o, x, y }, Path3.Parab { o, x, y }] {
+        let s = c.shadow(z)
+        for t in [-1.0f64, 0.3, 1.0] { assert (s.param(s.at(t)) - t).abs() < 1e-9 }
+    }
+}
+
+test "splines and surfaces invert" {
+    // Quarter circle, exact as a rational spline.
+    let h: f64 = 0.5f64.sqrt()
+    let arc = Spline.new(2, [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], [Homo { p: v3(1.0, 0.0, 0.0), w: 1.0 }, Homo { p: v3(h, h, 0.0), w: h }, Homo { p: v3(0.0, 1.0, 0.0), w: 1.0 }])
+    let .Some(s) = arc else { assert false; return }
+    for i in 0..=10 {
+        let t = i.to_f64() / 10.0
+        assert (s.at(t).len() - 1.0).abs() < 1e-12 && (s.param(s.at(t)) - t).abs() < 1e-6
+    }
+    let f = Shape3 { base: .Sphere, o: v3(1.0, 2.0, 3.0), x: unit_axis(0), y: unit_axis(1), z: unit_axis(2), r: 2.0 }
+    f.finish()
+    // An ellipse leaning towards the direction of extrusion.
+    let oval = Path3.Round { o: v3(1.0, 0.0, 0.0), x: v3(3.0, 0.0, 2.0), y: v3(0.0, 1.0, 1.0) }
+    for b in [Base.Sphere, Base.Torus, Base.Cone, Base.Cylinder, Base.Revolved { c: .Nurbs { s: s.clone() } }, Base.Extruded { c: .Nurbs { s: s.clone() }, flat: .Nurbs { s: s.clone() } }, Base.Extruded { c: oval.clone(), flat: oval.shadow(unit_axis(2)) }] {
+        let g = f.clone()
+        g.base = b.clone()
+        g.o = Vec3.zero()
+        g.k = 0.4
+        for turned in [false, true] {
+            g.turned = turned
+            let q = if turned { v2(0.3, -0.4) } else { v2(0.4, 0.3) }
+            assert g.at(g.param(g.at(q), .None)).dist(g.at(q)) < 1e-6
+            // The normal is du x dv.
+            let e = 1e-5
+            let n = g.at(v2(q.x + e, q.y)).sub(g.at(q)).cross(g.at(v2(q.x, q.y + e)).sub(g.at(q))).norm()
+            assert n.dot(g.normal(q)) > 0.999
+        }
+    }
+}

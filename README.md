@@ -57,7 +57,7 @@ Un contour fermé devient un profil, un contour intérieur un trou. L'échelle v
 - **Rendu CPU** : lancer de rayons multithread. Aperçu sans bruit, ou path tracing avec `--samples` : verre, métaux, émission, éclairage `.hdr` avec `--env`, fond transparent, vues normées et planche 4 vues.
 - **Rendu GPU** : wgpu avec MSAA et ombres, même caméra et mêmes matériaux que le CPU ; fenêtre interactive (`view`) ou image (`gpu`).
 - **Export** : GLB et USDZ (matériaux, textures, groupes, normales ; USDZ pour Quick Look sur iPhone et Mac), OBJ + MTL + textures, STL, 3MF (couleurs), STEP (surfaces exactes), PLY, OFF, plan coté SVG.
-- **Import** avec `load("…")` : GLB, OBJ, STL, 3MF, PLY, OFF, et les contours SVG ou DXF comme profils 2D.
+- **Import** avec `load("…")` : GLB, OBJ, STL, 3MF, STEP, PLY, OFF, et les contours SVG ou DXF comme profils 2D.
 - **Contrôle** : `lint` signale parois fines, chevauchements et pièces flottantes.
 
 ## Construire et tester
@@ -112,6 +112,8 @@ Les booléens créent chaque point d'intersection une seule fois et le partagent
 
 L'export suit la surface exacte de chaque face à travers les booléens, `bevel`, `shell` et les déplacements, puis écrit de vraies faces et arêtes (cercles, droites, courbes) en millimètres. Un perçage de rayon 4 est donc un cylindre de rayon 4 dans votre logiciel de CAO, et non 32 facettes.
 
+`load("piece.step", segs=48)` relit un fichier STEP (AP203, AP214, AP242) : assemblages, unités, couleurs, surfaces planes, coniques, sphériques, toriques, extrudées, de révolution et NURBS. `segs` règle la finesse.
+
 ## Limites
 
 - Les pièces sont des maillages. À l'export STEP, cylindres, cônes, sphères, tores et congés redeviennent des surfaces exactes si `segs` vaut 16 ou plus. Filetages, engrenages, lofts, tubes et formes déformées restent à facettes planes. Une pièce trop complexe à reconstruire est écrite en facettes, avec un message ; augmenter `segs` aide souvent.
@@ -122,7 +124,8 @@ L'export suit la surface exacte de chaque face à travers les booléens, `bevel`
 - Dessins SVG et DXF : contours fermés seulement, sans `<text>`, `<use>` ni hachures. Des contours qui se croisent sont refusés.
 - `decimate` rend des facettes planes : l'export STEP de la pièce n'a plus de surfaces exactes.
 - L'USDZ s'exporte mais ne s'importe pas ; le verre y devient une transparence.
-- Absents par rapport à Sculta : couleurs par sommet, texture d'émission, `sheet`, `heightfield`, engrenages coniques et à vis, `pivot`, dialecte compact, import STEP, export DAE/FBX.
+- Import STEP : les solides deviennent des maillages réunis en une seule pièce, souvent réécrits en facettes à l'export STEP. Quelques types rares (surfaces décalées, courbes composites) et des faces très tourmentées sont refusés, avec le numéro de la face.
+- Absents par rapport à Sculta : couleurs par sommet, texture d'émission, `sheet`, `heightfield`, engrenages coniques et à vis, `pivot`, dialecte compact, export DAE/FBX.
 
 ## Licence
 
