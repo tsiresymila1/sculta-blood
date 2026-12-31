@@ -19,9 +19,37 @@ pub struct Material {
     texture: u64 = NO_IMAGE
     normal_map: u64 = NO_IMAGE
     rough_map: u64 = NO_IMAGE
+    emissive_map: u64 = NO_IMAGE
 }
 
-pub fn Material.textured(m: Material) -> bool { m.texture != NO_IMAGE || m.normal_map != NO_IMAGE || m.rough_map != NO_IMAGE }
+// Images in use: color, normal, roughness, emission.
+pub fn Material.pictures(m: Material) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for id in [m.texture, m.normal_map, m.rough_map, m.emissive_map] { if id != NO_IMAGE { out.push(id) } }
+    out
+}
+
+pub fn Material.textured(m: Material) -> bool { m.texture != NO_IMAGE || m.normal_map != NO_IMAGE || m.rough_map != NO_IMAGE || m.emissive_map != NO_IMAGE }
+
+// Color of a face as seen, averaged over its corners.
+pub fn face_color(m: Material, t: Tri) -> Vec3 {
+    if !t.painted() { return m.color }
+    m.color.mul(unpack_color(t.tint.a).add(unpack_color(t.tint.b)).add(unpack_color(t.tint.c)).scale(1.0 / 3.0))
+}
+
+// Origin of a part or a group in formats that have one.
+@derive(Copy)
+pub enum Pivot { Origin, Center, Base, At { p: Vec3 } }
+
+pub fn Pivot.point(v: Pivot, b: Aabb) -> Vec3 {
+    if b.is_empty() { return Vec3.zero() }
+    match v {
+        .Origin => Vec3.zero()
+        .Center => b.center()
+        .Base => v3(b.center().x, b.center().y, b.min.z)
+        .At { p } => p
+    }
+}
 
 pub fn default_material() -> Material { Material { name: "default", color: v3(0.78, 0.80, 0.84) } }
 
@@ -31,7 +59,10 @@ pub struct Item {
     group: str = ""
     // Faces meeting below this angle in degrees are shaded smooth.
     smooth: f64 = 35.0
+    pivot: Pivot = .Origin
 }
+
+pub fn Item.origin(it: Item) -> Vec3 { it.pivot.point(it.mesh.bounds()) }
 
 @derive(Copy)
 pub struct Camera { eye: Vec3, target: Vec3, fov: f64 = 35.0 }
@@ -49,6 +80,19 @@ pub struct Scene {
     sun: Option<Sun> = .None
     // Meters per scene unit.
     unit: f64 = 1.0
+    // Origins of groups by path; other groups start at the world origin.
+    group_pivots: Vec<(str, Pivot)> = []
+}
+
+// World origin of a group, from the bounds of everything inside it.
+pub fn Scene.group_origin(s: Scene, path: str) -> Vec3 {
+    for g in s.group_pivots {
+        if g.0 != path { continue }
+        let b = Aabb.empty()
+        for it in s.items { let p = tidy_path(it.group); if (p == path || p.starts_with("${path}/")) && !it.mesh.tris.is_empty() { b = b.join(it.mesh.bounds()) } }
+        return g.1.point(b)
+    }
+    Vec3.zero()
 }
 
 pub fn Scene.empty() -> Scene { Scene { items: [], materials: [default_material()] } }
@@ -75,7 +119,7 @@ fn same_material(a: Material, b: Material) -> bool {
         a.roughness == b.roughness && same_vec(a.emissive, b.emissive) && a.emissive_strength == b.emissive_strength &&
         a.transmission == b.transmission && a.ior == b.ior && a.double_sided == b.double_sided &&
         a.pattern == b.pattern && a.pattern_scale == b.pattern_scale &&
-        a.texture == b.texture && a.normal_map == b.normal_map && a.rough_map == b.rough_map
+        a.texture == b.texture && a.normal_map == b.normal_map && a.rough_map == b.rough_map && a.emissive_map == b.emissive_map
 }
 
 pub fn Scene.merged(s: Scene) -> Mesh {

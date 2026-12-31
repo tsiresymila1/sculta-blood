@@ -8,6 +8,17 @@ pub struct Bad { msg: str }
 @derive(Copy)
 pub struct Uvs { a: Vec2, b: Vec2, c: Vec2 }
 
+// Display colors of the three corners, 0xBBGGRR. They multiply the material
+// color, so white leaves a face as it is.
+@derive(Copy, Eq)
+pub struct Tint { a: u32, b: u32, c: u32 }
+
+pub const NO_TINT: Tint = Tint { a: 16777215u32, b: 16777215u32, c: 16777215u32 }
+
+pub fn pack_color(c: Vec3) -> u32 { to_byte(c.x).to_u32() | (to_byte(c.y).to_u32() << 8) | (to_byte(c.z).to_u32() << 16) }
+
+pub fn unpack_color(c: u32) -> Vec3 { v3((c & 255u32).to_f64(), ((c >> 8) & 255u32).to_f64(), ((c >> 16) & 255u32).to_f64()).scale(1.0 / 255.0) }
+
 pub const NO_UVS: Uvs = Uvs { a: Vec2 { x: 0.0, y: 0.0 }, b: Vec2 { x: 0.0, y: 0.0 }, c: Vec2 { x: 0.0, y: 0.0 } }
 
 @derive(Copy)
@@ -20,10 +31,11 @@ pub struct Tri {
     uv: Uvs = NO_UVS
     // One plus the index of the exact surface in the mesh; 0 for a flat face.
     surf: u64 = 0
+    tint: Tint = NO_TINT
 }
 
 // The same face seen from behind.
-pub fn Tri.turned(t: Tri) -> Tri { Tri { a: t.a, b: t.c, c: t.b, mat: t.mat, uv: Uvs { a: t.uv.a, b: t.uv.c, c: t.uv.b }, surf: t.surf } }
+pub fn Tri.turned(t: Tri) -> Tri { Tri { a: t.a, b: t.c, c: t.b, mat: t.mat, uv: Uvs { a: t.uv.a, b: t.uv.c, c: t.uv.b }, surf: t.surf, tint: Tint { a: t.tint.a, b: t.tint.c, c: t.tint.b } } }
 
 pub fn Tri.has_uvs(t: Tri) -> bool {
     let u = t.uv
@@ -33,16 +45,40 @@ pub fn Tri.has_uvs(t: Tri) -> bool {
 // Texture coordinate at a corner given by vertex index.
 pub fn Tri.uv_of(t: Tri, v: u64) -> Vec2 { if t.a == v { t.uv.a } else if t.b == v { t.uv.b } else { t.uv.c } }
 
-// Coordinate at a point in the plane of the face, inside or outside it.
-pub fn Tri.uv_at(t: Tri, p: Vec<Vec3>, x: Vec3) -> Vec2 {
+pub fn Tri.painted(t: Tri) -> bool { t.tint != NO_TINT }
+
+pub fn Tri.tint_of(t: Tri, v: u64) -> u32 { if t.a == v { t.tint.a } else if t.b == v { t.tint.b } else { t.tint.c } }
+
+// Shares of corners b and c at a point in the plane of the face.
+fn Tri.shares(t: Tri, p: Vec<Vec3>, x: Vec3) -> (f64, f64) {
     let e1 = p[t.b].sub(p[t.a])
     let e2 = p[t.c].sub(p[t.a])
     let q = x.sub(p[t.a])
     let n = e1.cross(e2)
     let k = n.dot(n)
-    if k <= 0.0 { return t.uv.a }
-    let u = q.cross(e2).dot(n) / k
-    let v = e1.cross(q).dot(n) / k
+    if k <= 0.0 { return (0.0, 0.0) }
+    (q.cross(e2).dot(n) / k, e1.cross(q).dot(n) / k)
+}
+
+// Color at a point in the plane of the face; beyond it, channels may leave 0..1.
+pub fn Tri.color_at(t: Tri, p: Vec<Vec3>, x: Vec3) -> Vec3 {
+    let a = unpack_color(t.tint.a)
+    if t.tint.a == t.tint.b && t.tint.b == t.tint.c { return a }
+    let (u, v) = t.shares(p, x)
+    a.add(unpack_color(t.tint.b).sub(a).scale(u)).add(unpack_color(t.tint.c).sub(a).scale(v))
+}
+
+// Triangle over other vertices in the plane of t, with everything t carries.
+pub fn Tri.piece(t: Tri, p: Vec<Vec3>, a: u64, b: u64, c: u64) -> Tri {
+    let out = Tri { a, b, c, mat: t.mat, surf: t.surf }
+    if t.has_uvs() { out.uv = Uvs { a: t.uv_at(p, p[a]), b: t.uv_at(p, p[b]), c: t.uv_at(p, p[c]) } }
+    if t.painted() { out.tint = Tint { a: pack_color(t.color_at(p, p[a])), b: pack_color(t.color_at(p, p[b])), c: pack_color(t.color_at(p, p[c])) } }
+    out
+}
+
+// Coordinate at a point in the plane of the face, inside or outside it.
+pub fn Tri.uv_at(t: Tri, p: Vec<Vec3>, x: Vec3) -> Vec2 {
+    let (u, v) = t.shares(p, x)
     t.uv.a.add(t.uv.b.sub(t.uv.a).scale(u)).add(t.uv.c.sub(t.uv.a).scale(v))
 }
 
@@ -144,7 +180,7 @@ pub fn Mesh.append(mut m: Mesh, other: Mesh) {
     let first = m.surfs.len()
     for p in other.positions { m.positions.push(p) }
     for s in other.surfs { m.surfs.push(s) }
-    for t in other.tris { m.tris.push(Tri { a: t.a + base, b: t.b + base, c: t.c + base, mat: t.mat, uv: t.uv, surf: shifted(t, first, other.surfs.len()) }) }
+    for t in other.tris { m.tris.push(Tri { a: t.a + base, b: t.b + base, c: t.c + base, mat: t.mat, uv: t.uv, surf: shifted(t, first, other.surfs.len()), tint: t.tint }) }
 }
 
 pub fn Mesh.set_material(mut m: Mesh, mat: u64) {

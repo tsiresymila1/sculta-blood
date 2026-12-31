@@ -20,7 +20,11 @@ fn usd_vec(p: Vec3) -> str { "(${xyz(p, ", ")})" }
 // Y is up in Quick Look.
 fn usd_turn(p: Vec3) -> Vec3 { v3(p.x, p.z, 0.0 - p.y) }
 
+// Placement below the parent, as a transform line.
+fn usd_offset(p: Vec3) -> str { if p.len() == 0.0 { "" } else { "    double3 xformOp:translate = ${usd_vec(usd_turn(p))}\n    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n" } }
+
 fn usd_mesh(s: Scene, it: Item, name: str, mut out: str) {
+    let origin = it.origin()
     let m = it.mesh.clone()
     let box = Aabb.empty()
     let counts = ""
@@ -28,11 +32,14 @@ fn usd_mesh(s: Scene, it: Item, name: str, mut out: str) {
     let normals = ""
     let uvs = ""
     let points = ""
+    let hues = ""
+    let painted = false
+    for t in m.tris { if t.painted() { painted = true; break } }
     let mats: Vec<u64> = []
     let textured = false
     for t in m.tris { if !mats.contains(t.mat) { mats.push(t.mat); if s.materials[t.mat].textured() { textured = true } } }
     for i in 0..m.positions.len() {
-        let p = usd_turn(m.positions[i].scale(s.unit))
+        let p = usd_turn(m.positions[i].sub(origin).scale(s.unit))
         box = box.include_point(p)
         if i > 0 { points.push(", ") }
         points.push(usd_vec(p))
@@ -44,15 +51,19 @@ fn usd_mesh(s: Scene, it: Item, name: str, mut out: str) {
         counts.push("3")
         ids.push("${t.a}, ${t.b}, ${t.c}")
         normals.push("${usd_vec(usd_turn(corner[3 * i]))}, ${usd_vec(usd_turn(corner[3 * i + 1]))}, ${usd_vec(usd_turn(corner[3 * i + 2]))}")
+        // The preview surface cannot multiply, so material colors are baked in.
+        if painted { for q in [t.tint.a, t.tint.b, t.tint.c] { if !hues.is_empty() { hues.push(", ") }; hues.push(usd_vec(unpack_color(q).linear().mul(s.materials[t.mat].color.linear()))) } }
         if textured { for q in [t.uv.a, t.uv.b, t.uv.c] { if !uvs.is_empty() { uvs.push(", ") }; uvs.push("(${fmt_f64(q.x)}, ${fmt_f64(q.y)})") } }
     }
     let sided = false
     for k in mats { if s.materials[k].double_sided { sided = true } }
     out.push("def Mesh \"${name}\" (\n    prepend apiSchemas = [\"MaterialBindingAPI\"]\n)\n{\n")
+    out.push(usd_offset(origin.sub(s.group_origin(tidy_path(it.group))).scale(s.unit)))
     out.push("    uniform bool doubleSided = ${if sided { "1" } else { "0" }}\n    uniform token subdivisionScheme = \"none\"\n    float3[] extent = [${usd_vec(box.min)}, ${usd_vec(box.max)}]\n")
     out.push("    int[] faceVertexCounts = [${counts}]\n    int[] faceVertexIndices = [${ids}]\n    point3f[] points = [${points}]\n")
     out.push("    normal3f[] normals = [${normals}] (\n        interpolation = \"faceVarying\"\n    )\n")
     if textured { out.push("    texCoord2f[] primvars:st = [${uvs}] (\n        interpolation = \"faceVarying\"\n    )\n") }
+    if painted { out.push("    color3f[] primvars:displayColor = [${hues}] (\n        interpolation = \"faceVarying\"\n    )\n") }
     if mats.len() == 1 { out.push("    rel material:binding = </Root/Materials/m${mats[0]}>\n") } else {
         out.push("    uniform token subsetFamily:materialBind:familyType = \"partition\"\n")
         for k in mats {
@@ -78,7 +89,9 @@ fn usd_group(s: Scene, path: str, depth: u64, mut out: str) {
     }
     for g in subs {
         out.push("def Xform \"${usd_name(g, mut taken)}\" (\n    kind = \"group\"\n)\n{\n")
-        usd_group(s, if path.is_empty() { g } else { "${path}/${g}" }, depth + 1, mut out)
+        let inner = joined_path(path, g)
+        out.push(usd_offset(s.group_origin(inner).sub(s.group_origin(path)).scale(s.unit)))
+        usd_group(s, inner, depth + 1, mut out)
         out.push("}\n")
     }
 }
@@ -93,6 +106,12 @@ fn usd_picture(s: Scene, at: str, name: str, id: u64, color: bool, more: str, ou
     "        def Shader \"${name}\"\n        {\n            uniform token info:id = \"UsdUVTexture\"\n            asset inputs:file = @${texture_file(s, "textures/a", id)}@\n            float2 inputs:st.connect = <${at}/st.outputs:result>\n            token inputs:wrapS = \"repeat\"\n            token inputs:wrapT = \"repeat\"\n            token inputs:sourceColorSpace = \"${if color { "sRGB" } else { "raw" }}\"\n${more}            ${output}\n        }\n"
 }
 
+// Whether any face of a material has colors of its own.
+fn paints(s: Scene, mat: u64) -> bool {
+    for it in s.items { for t in it.mesh.tris { if t.mat == mat && t.painted() { return true } } }
+    false
+}
+
 fn usd_material(s: Scene, i: u64, mut out: str) {
     let m = s.materials[i].clone()
     let at = "/Root/Materials/m${i}"
@@ -100,14 +119,19 @@ fn usd_material(s: Scene, i: u64, mut out: str) {
     // The preview surface has no transmission: clear glass becomes thin.
     let opacity = m.alpha * (1.0 - 0.8 * m.transmission)
     out.push("    def Material \"m${i}\"\n    {\n        token outputs:surface.connect = <${at}/surface.outputs:surface>\n        def Shader \"surface\"\n        {\n            uniform token info:id = \"UsdPreviewSurface\"\n")
-    if m.texture == NO_IMAGE { out.push("            color3f inputs:diffuseColor = ${usd_vec(c)}\n") } else { out.push("            color3f inputs:diffuseColor.connect = <${at}/color.outputs:rgb>\n") }
+    let painted = m.texture == NO_IMAGE && paints(s, i)
+    if painted { out.push("            color3f inputs:diffuseColor.connect = <${at}/paint.outputs:result>\n") } else if m.texture == NO_IMAGE { out.push("            color3f inputs:diffuseColor = ${usd_vec(c)}\n") } else { out.push("            color3f inputs:diffuseColor.connect = <${at}/color.outputs:rgb>\n") }
     if m.rough_map == NO_IMAGE { out.push("            float inputs:roughness = ${fmt_f64(m.roughness)}\n            float inputs:metallic = ${fmt_f64(m.metallic)}\n") } else { out.push("            float inputs:roughness.connect = <${at}/rough.outputs:g>\n            float inputs:metallic.connect = <${at}/rough.outputs:b>\n") }
     if m.normal_map != NO_IMAGE { out.push("            normal3f inputs:normal.connect = <${at}/normal.outputs:rgb>\n") }
-    out.push("            color3f inputs:emissiveColor = ${usd_vec(m.emissive.linear().scale(m.emissive_strength))}\n            float inputs:opacity = ${fmt_f64(opacity)}\n            float inputs:ior = ${fmt_f64(m.ior)}\n            token outputs:surface\n        }\n")
+    let glow = m.emissive.linear().scale(m.emissive_strength)
+    out.push(if m.emissive_map == NO_IMAGE { "            color3f inputs:emissiveColor = ${usd_vec(glow)}\n" } else { "            color3f inputs:emissiveColor.connect = <${at}/glow.outputs:rgb>\n" })
+    out.push("            float inputs:opacity = ${fmt_f64(opacity)}\n            float inputs:ior = ${fmt_f64(m.ior)}\n            token outputs:surface\n        }\n")
+    if painted { out.push("        def Shader \"paint\"\n        {\n            uniform token info:id = \"UsdPrimvarReader_float3\"\n            string inputs:varname = \"displayColor\"\n            float3 inputs:fallback = ${usd_vec(c)}\n            float3 outputs:result\n        }\n") }
     if m.textured() {
         out.push("        def Shader \"st\"\n        {\n            uniform token info:id = \"UsdPrimvarReader_float2\"\n            string inputs:varname = \"st\"\n            float2 outputs:result\n        }\n")
         if m.texture != NO_IMAGE { out.push(usd_picture(s, at, "color", m.texture, true, "            float4 inputs:scale = (${xyz(c, ", ")}, 1)\n", "float3 outputs:rgb")) }
         if m.normal_map != NO_IMAGE { out.push(usd_picture(s, at, "normal", m.normal_map, false, "            float4 inputs:scale = (2, 2, 2, 1)\n            float4 inputs:bias = (-1, -1, -1, 0)\n", "float3 outputs:rgb")) }
+        if m.emissive_map != NO_IMAGE { out.push(usd_picture(s, at, "glow", m.emissive_map, true, "            float4 inputs:scale = (${xyz(glow, ", ")}, 1)\n", "float3 outputs:rgb")) }
         if m.rough_map != NO_IMAGE { out.push(usd_picture(s, at, "rough", m.rough_map, false, "            float4 inputs:scale = (1, ${fmt_f64(m.roughness)}, ${fmt_f64(m.metallic)}, 1)\n", "float outputs:g\n            float outputs:b")) }
     }
     out.push("    }\n")

@@ -1,0 +1,738 @@
+namespace sculta_core
+
+// Collada (DAE) and FBX readers.
+
+// One polygon with its corner data; corners without data hold none.
+struct Polygon { ids: Vec<u64>, uvs: Vec<Vec2>, hues: Vec<u32>, mat: u64 }
+
+fn Mesh.polygon(mut m: Mesh, q: Polygon) {
+    let n = q.ids.len()
+    let parts: Vec<[u64; 3]> = [[0, 1, 2]]
+    if n > 3 {
+        let normal = Vec3.zero()
+        for i in 1..n - 1 { normal = normal.add(m.positions[q.ids[i]].sub(m.positions[q.ids[0]]).cross(m.positions[q.ids[i + 1]].sub(m.positions[q.ids[0]]))) }
+        let flat: Vec<Vec2> = []
+        for i in q.ids { flat.push(project2(m.positions[i], normal)) }
+        parts = triangulate([flat])
+    }
+    for t in parts {
+        let o = Tri { a: q.ids[t[0]], b: q.ids[t[1]], c: q.ids[t[2]], mat: q.mat }
+        if q.uvs.len() == n {
+            o.uv = Uvs { a: q.uvs[t[0]], b: q.uvs[t[1]], c: q.uvs[t[2]] }
+            // All zero means "none": move one whole repeat away.
+            if !o.has_uvs() { o.uv = Uvs { a: v2(1.0, 0.0), b: v2(1.0, 0.0), c: v2(1.0, 0.0) } }
+        }
+        if q.hues.len() == n { o.tint = Tint { a: q.hues[t[0]], b: q.hues[t[1]], c: q.hues[t[2]] } }
+        m.tris.push(o)
+    }
+}
+
+// Parts and the materials they use, from meshes whose faces index `mats`.
+fn assembled(parts: Vec<Piece>, mats: Vec<Material>, images: Vec<Image>) -> Imported {
+    let map: Map<u64, u64> = Map.new()
+    let used: Vec<Material> = []
+    let out = Imported { mesh: Mesh.empty(), materials: [], images: images.clone() }
+    for p in parts {
+        let q = p.clone()
+        for i in 0..q.mesh.tris.len() {
+            let id = p.mesh.tris[i].mat
+            if !map.contains(id) { map.insert(id, used.len()); used.push(mats[id].clone()) }
+            q.mesh.tris[i].mat = map.lookup(id).unwrap_or(0)
+        }
+        out.mesh.append(q.mesh)
+        out.parts.push(q)
+    }
+    out.materials = used
+    out
+}
+
+const SAME_PLACE: Affine = Affine { cx: Vec3 { x: 1.0, y: 0.0, z: 0.0 }, cy: Vec3 { x: 0.0, y: 1.0, z: 0.0 }, cz: Vec3 { x: 0.0, y: 0.0, z: 1.0 }, t: Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+
+fn shifted_by(p: Vec3) -> Affine { let a = SAME_PLACE; a.t = p; a }
+
+// ---- XML ----
+
+struct Xml { name: str, tag: str, text: str, kids: Vec<u64> }
+
+fn plain_xml(t: str) -> str { if t.contains("&") { t.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&") } else { t.clone() } }
+
+// Elements in document order; the first one is the root.
+fn read_xml(b: Vec<u8>, kind: str) -> Vec<Xml> fails { Bad } {
+    let out: Vec<Xml> = []
+    let open: Vec<u64> = []
+    let n = b.len()
+    let at: u64 = 0
+    while at < n {
+        if b[at] != 60u8 {
+            let end = std.bytes.find_byte(b, at, n, 60u8)
+            if !open.is_empty() { out[open[open.len() - 1]].text.push(plain_xml(text_of(b[at..end], kind)?)) }
+            at = end
+            continue
+        }
+        let skip = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>"), ("<!", ">")]
+        let passed = false
+        for q in skip {
+            if at + q.0.len() <= n && std.bytes.find(b, at, at + q.0.len(), q.0) == at {
+                let end = std.bytes.find(b, at, n, q.1)
+                if end >= n { fail bad_file(kind) }
+                if q.0 == "<![CDATA[" && !open.is_empty() { out[open[open.len() - 1]].text.push(text_of(b[at + 9..end], kind)?) }
+                at = end + q.1.len()
+                passed = true
+                break
+            }
+        }
+        if passed { continue }
+        let end = std.bytes.find_byte(b, at, n, 62u8)
+        if end >= n || end < at + 2 { fail bad_file(kind) }
+        let body = text_of(b[at + 1..end], kind)?.replace("\n", " ").replace("\r", " ").replace("\t", " ")
+        at = end + 1
+        if body.starts_with("/") {
+            if open.is_empty() { fail bad_file(kind) }
+            open.truncate(open.len() - 1)
+            continue
+        }
+        let alone = body.ends_with("/")
+        if alone { body = body[0..body.len() - 1].clone() }
+        let w = body.split(" ")[0].split(":")
+        let id = out.len()
+        if open.is_empty() && id > 0 { fail bad_file(kind) }
+        if !open.is_empty() { out[open[open.len() - 1]].kids.push(id) }
+        out.push(Xml { name: w[w.len() - 1].clone(), tag: " ${body} ", text: "", kids: [] })
+        if !alone { open.push(id) }
+        if open.len() > 200 { fail bad_file(kind) }
+    }
+    if out.is_empty() || !open.is_empty() { fail bad_file(kind) }
+    out
+}
+
+// ---- Collada ----
+
+struct Dae { x: Vec<Xml>, ids: Map<str, u64>, mats: Vec<Material>, mat_of: Map<u64, u64>, shapes: Map<u64, Mesh>, symbols: Map<u64, Vec<str>>, parts: Vec<Piece>, visits: u64 }
+
+fn dae_bad() -> Bad { bad_file("DAE") }
+
+fn Dae.kid(d: Dae, at: u64, name: str) -> Option<u64> {
+    for k in d.x[at].kids { if d.x[k].name == name { return .Some(k) } }
+    .None
+}
+
+fn Dae.kids(d: Dae, at: u64, name: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in d.x[at].kids { if d.x[k].name == name { out.push(k) } }
+    out
+}
+
+fn Dae.attr(d: Dae, at: u64, name: str) -> str { plain_xml(xml_attr(d.x[at].tag, name)) }
+
+fn Dae.link(d: Dae, url: str) -> u64 fails { Bad } {
+    if !url.starts_with("#") { fail Bad { msg: "the DAE file refers to another file, '${url}'; save it as a single file" } }
+    let .Some(i) = d.ids.lookup(url[1..url.len()]) else { fail dae_bad() }
+    i
+}
+
+fn Dae.numbers(d: Dae, at: u64) -> Vec<f64> fails { Bad } {
+    let out: Vec<f64> = []
+    for w in words(d.x[at].text.replace("\n", " ")) { let v = read_num(w, "DAE")?; if !(v.abs() < 1e100) { fail dae_bad() }; out.push(v) }
+    out
+}
+
+struct DaeSource { v: Vec<f64>, stride: u64, offset: u64 }
+
+fn DaeSource.at(s: DaeSource, i: u64, k: u64) -> f64 fails { Bad } {
+    let j = s.offset + i * s.stride + k
+    if k >= s.stride || i > s.v.len() || j >= s.v.len() { fail dae_bad() }
+    s.v[j]
+}
+
+fn Dae.source(d: Dae, url: str) -> DaeSource fails { Bad } {
+    let at = d.link(url)?
+    let out = DaeSource { v: [], stride: 1, offset: 0 }
+    if d.kid(at, "float_array") is .Some(k) { out.v = d.numbers(k)? } else { fail dae_bad() }
+    if d.kid(at, "technique_common") is .Some(t) {
+        if d.kid(t, "accessor") is .Some(a) {
+            let get = d.attr(a, "stride")
+            if !get.is_empty() { out.stride = whole_text(get)? }
+            get = d.attr(a, "offset")
+            if !get.is_empty() { out.offset = whole_text(get)? }
+        }
+    }
+    if out.stride == 0 { fail dae_bad() }
+    out
+}
+
+fn whole_text(t: str) -> u64 fails { Bad } { let v = std.num.parse_u64(t.trim()) catch { _ => fail dae_bad() }; if v > 1000000000 { fail dae_bad() }; v }
+
+// Mesh of a geometry; the material slot of a face is an index into its symbols.
+fn Dae.shape(mut d: Dae, at: u64) fails { Bad } {
+    if d.shapes.contains(at) { return }
+    let out = Mesh.empty()
+    let symbols: Vec<str> = []
+    let .Some(mesh) = d.kid(at, "mesh") else { d.shapes.insert(at, out); d.symbols.insert(at, symbols); return }
+    let known: Map<str, u64> = Map.new()
+    for g in d.x[mesh].kids.clone() {
+        let kind = d.x[g].name.clone()
+        if kind == "tristrips" || kind == "trifans" { fail Bad { msg: "DAE ${kind} are not supported; export the mesh as triangles" } }
+        if kind != "triangles" && kind != "polylist" && kind != "polygons" { continue }
+        let place: Option<(u64, DaeSource)> = .None
+        let uv: Option<(u64, DaeSource)> = .None
+        let hue: Option<(u64, DaeSource)> = .None
+        let base: u64 = 0
+        let step: u64 = 0
+        for i in d.kids(g, "input") {
+            let off = whole_text(d.attr(i, "offset"))?
+            step = std.num.max(step, off + 1)
+            let what = d.attr(i, "semantic")
+            let from = d.attr(i, "source")
+            if what == "VERTEX" {
+                // Shared vertices, numbered once per position source.
+                for q in d.kids(d.link(from)?, "input") {
+                    let url = d.attr(q, "source")
+                    let sem = d.attr(q, "semantic")
+                    if sem == "POSITION" {
+                        let s = d.source(url)?
+                        if !known.contains(url) {
+                            known.insert(url.clone(), out.positions.len())
+                            if s.stride < 3 { fail dae_bad() }
+                            for v in 0..(s.v.len() - std.num.min(s.offset, s.v.len())) / s.stride { let _ = out.vertex(v3(s.at(v, 0)?, s.at(v, 1)?, s.at(v, 2)?)) }
+                        }
+                        base = known.lookup(url).unwrap_or(0)
+                        place = .Some((off, s))
+                    } else if sem == "TEXCOORD" && uv.is_none() { uv = .Some((off, d.source(url)?)) } else if sem == "COLOR" { hue = .Some((off, d.source(url)?)) }
+                }
+            } else if what == "TEXCOORD" && uv.is_none() { uv = .Some((off, d.source(from)?)) } else if what == "COLOR" && hue.is_none() { hue = .Some((off, d.source(from)?)) }
+        }
+        let .Some(pos) = place else { continue }
+        let symbol = d.attr(g, "material")
+        let slot: u64 = 0
+        while slot < symbols.len() && symbols[slot] != symbol { slot = slot + 1 }
+        if slot == symbols.len() { symbols.push(symbol) }
+        // Index lists: one for all faces, or one per polygon.
+        let sizes: Vec<u64> = []
+        if d.kid(g, "vcount") is .Some(c) { for w in words(d.x[c].text.replace("\n", " ")) { sizes.push(whole_text(w)?) } }
+        if d.kid(g, "ph").is_some() { fail Bad { msg: "DAE polygons with holes are not supported; export the mesh as triangles" } }
+        for p in d.kids(g, "p") {
+            let ix: Vec<u64> = []
+            for w in words(d.x[p].text.replace("\n", " ")) { ix.push(whole_text(w)?) }
+            let corners = ix.len() / step
+            let list: Vec<u64> = if kind == "triangles" { Vec.filled<u64>(corners / 3, 3) } else if kind == "polygons" { Vec.filled<u64>(1, corners) } else { sizes.clone() }
+            let first: u64 = 0
+            for n in list {
+                if n > corners - first { fail dae_bad() }
+                let q = Polygon { ids: [], uvs: [], hues: [], mat: slot }
+                for c in first..first + n {
+                    let v = ix[c * step + pos.0]
+                    if v >= out.positions.len() - base { fail dae_bad() }
+                    q.ids.push(base + v)
+                    if uv is .Some(s) { let i = ix[c * step + s.0]; q.uvs.push(v2(s.1.at(i, 0)?, s.1.at(i, 1)?)) }
+                    if hue is .Some(s) { let i = ix[c * step + s.0]; q.hues.push(pack_color(v3(s.1.at(i, 0)?, s.1.at(i, 1)?, s.1.at(i, 2)?))) }
+                }
+                first = first + n
+                if n >= 3 { out.polygon(q) }
+            }
+        }
+    }
+    d.shapes.insert(at, out)
+    d.symbols.insert(at, symbols)
+}
+
+// Color of a property, or nothing when it is a texture or absent.
+fn Dae.color(d: Dae, at: u64, name: str) -> Option<Vec<f64>> fails { Bad } {
+    if d.kid(at, name) is .Some(p) { if d.kid(p, "color") is .Some(c) { let v = d.numbers(c)?; if v.len() >= 3 { return .Some(v) } } }
+    .None
+}
+
+fn Dae.level(d: Dae, at: u64, name: str) -> Option<f64> fails { Bad } {
+    if d.kid(at, name) is .Some(p) { if d.kid(p, "float") is .Some(c) { let v = d.numbers(c)?; if v.len() == 1 { return .Some(v[0]) } } }
+    .None
+}
+
+fn Dae.material(mut d: Dae, at: u64) -> u64 fails { Bad } {
+    if d.mat_of.lookup(at) is .Some(i) { return i }
+    let m = Material { name: d.attr(at, "name"), color: v3(1.0, 1.0, 1.0) }
+    if m.name.is_empty() { m.name = d.attr(at, "id") }
+    if d.kid(at, "instance_effect") is .Some(e) {
+        if d.kid(d.link(d.attr(e, "url"))?, "profile_COMMON") is .Some(p) {
+            if d.kid(p, "technique") is .Some(t) {
+                for k in ["phong", "blinn", "lambert", "constant"] {
+                    let .Some(q) = d.kid(t, k) else { continue }
+                    if d.color(q, "diffuse")? is .Some(c) { m.color = v3(std.f64.clamp(c[0], 0.0, 1.0), std.f64.clamp(c[1], 0.0, 1.0), std.f64.clamp(c[2], 0.0, 1.0)) }
+                    if d.color(q, "emission")? is .Some(c) { m.emissive = v3(std.f64.clamp(c[0], 0.0, 1.0), std.f64.clamp(c[1], 0.0, 1.0), std.f64.clamp(c[2], 0.0, 1.0)) }
+                    if d.level(q, "shininess")? is .Some(s) { if s > 1.0 { m.roughness = std.f64.clamp((2.0 / (s + 2.0)).sqrt(), 0.0, 1.0) } }
+                    if d.level(q, "transparency")? is .Some(a) {
+                        // Without a transparent color, transparency is the opacity.
+                        let see = a
+                        if d.color(q, "transparent")? is .Some(c) { if c.len() > 3 { see = a * c[3] } }
+                        if see > 0.0 && see <= 1.0 { m.alpha = see }
+                    }
+                    break
+                }
+            }
+        }
+    }
+    d.mats.push(m)
+    d.mat_of.insert(at, d.mats.len() - 1)
+    d.mats.len() - 1
+}
+
+fn Dae.visit(mut d: Dae, at: u64, parent: Affine, path: str, depth: u64) fails { Bad } {
+    d.visits = d.visits + 1
+    if depth > 64 || d.visits > 50000 { fail Bad { msg: "the DAE scene is nested too deeply or has too many parts" } }
+    let world = parent
+    let name = d.attr(at, "name")
+    if name.is_empty() { name = d.attr(at, "id") }
+    for k in d.x[at].kids.clone() {
+        let kind = d.x[k].name.clone()
+        if kind == "matrix" || kind == "translate" || kind == "rotate" || kind == "scale" {
+            let v = d.numbers(k)?
+            let want: u64 = if kind == "matrix" { 16 } else if kind == "rotate" { 4 } else { 3 }
+            if v.len() != want { fail dae_bad() }
+            world = then(world, if kind == "matrix" { Affine { cx: v3(v[0], v[4], v[8]), cy: v3(v[1], v[5], v[9]), cz: v3(v[2], v[6], v[10]), t: v3(v[3], v[7], v[11]) } } else if kind == "translate" { shifted_by(v3(v[0], v[1], v[2])) } else if kind == "scale" { Affine.scaling(v3(v[0], v[1], v[2])) } else if v3(v[0], v[1], v[2]).len() > 0.0 { Affine.rotation(v3(v[0], v[1], v[2]).norm(), deg_to_rad(v[3])) } else { SAME_PLACE })
+        } else if kind == "skew" || kind == "lookat" { fail Bad { msg: "DAE <${kind}> transforms are not supported" } }
+    }
+    for k in d.x[at].kids.clone() {
+        let kind = d.x[k].name.clone()
+        if kind == "instance_geometry" || kind == "instance_controller" {
+            let g = d.link(d.attr(k, "url"))?
+            // A skinned mesh stands in its bind pose.
+            if kind == "instance_controller" { let .Some(s) = d.kid(g, "skin") else { continue }; g = d.link(d.attr(s, "source"))? }
+            d.shape(g)?
+            let slots: Vec<u64> = []
+            for sym in d.symbols.lookup(g).unwrap_or([]) {
+                let id: u64 = 0
+                if d.kid(k, "bind_material") is .Some(b) { if d.kid(b, "technique_common") is .Some(t) { for i in d.kids(t, "instance_material") { if d.attr(i, "symbol") == sym { id = d.material(d.link(d.attr(i, "target"))?)? } } } }
+                slots.push(id)
+            }
+            let m = d.shapes.lookup(g).unwrap_or(Mesh.empty())
+            if m.tris.is_empty() { continue }
+            for i in 0..m.tris.len() { m.tris[i].mat = slots[m.tris[i].mat] }
+            d.parts.push(Piece { name: if name.is_empty() { "part" } else { name.clone() }, group: path.clone(), mesh: m.transform(world) })
+        } else if kind == "instance_node" { d.visit(d.link(d.attr(k, "url"))?, world, path, depth + 1)? } else if kind == "node" { d.visit(k, world, joined_path(path, name.replace("/", "_")), depth + 1)? }
+    }
+}
+
+fn import_dae(b: Vec<u8>, unit: f64) -> Imported fails { Bad } {
+    let x = read_xml(b, "DAE")?
+    if x[0].name != "COLLADA" { fail dae_bad() }
+    let d = Dae { x, ids: Map.new(), mats: [default_material()], mat_of: Map.new(), shapes: Map.new(), symbols: Map.new(), parts: [], visits: 0 }
+    for i in 0..d.x.len() { let id = d.attr(i, "id"); if !id.is_empty() && !d.ids.contains(id) { d.ids.insert(id, i) } }
+    let k: f64 = 1.0
+    let up = "Y_UP"
+    if d.kid(0, "asset") is .Some(a) {
+        if d.kid(a, "unit") is .Some(u) { let t = d.attr(u, "meter"); if !t.is_empty() { k = read_num(t, "DAE")? } }
+        if d.kid(a, "up_axis") is .Some(u) { up = d.x[u].text.trim() }
+    }
+    if !(k > 0.0 && k < 1e9) { fail dae_bad() }
+    k = k / unit
+    let turn = if up == "Z_UP" { Affine.scaling(v3(k, k, k)) } else if up == "X_UP" { Affine { cx: v3(0.0, 0.0, k), cy: v3(-k, 0.0, 0.0), cz: v3(0.0, -k, 0.0), t: Vec3.zero() } } else { Affine { cx: v3(k, 0.0, 0.0), cy: v3(0.0, 0.0, k), cz: v3(0.0, -k, 0.0), t: Vec3.zero() } }
+    let .Some(s) = d.kid(0, "scene") else { fail Bad { msg: "the DAE file has no scene" } }
+    let .Some(v) = d.kid(s, "instance_visual_scene") else { fail Bad { msg: "the DAE file has no scene" } }
+    for n in d.kids(d.link(d.attr(v, "url"))?, "node") { d.visit(n, turn, "", 0)? }
+    let out = assembled(d.parts, d.mats, [])
+    for q in d.x { if q.name == "init_from" && d.kid(0, "library_images").is_some() { out.notes.push("its pictures are separate files and were not read; set them with mat(texture=)"); break } }
+    out
+}
+
+// ---- FBX ----
+
+enum FbxVal { Int { v: i64 }, Num { v: f64 }, Text { s: str }, Nums { v: Vec<f64> }, Raw { b: Vec<u8> } }
+
+struct FbxNode { name: str, vals: Vec<FbxVal>, kids: Vec<u64> }
+
+fn fbx_bad() -> Bad { bad_file("FBX") }
+
+fn i64_at(b: [u8], at: u64) -> i64 { let lo = u32_at(b, at).to_u64(); let hi = u32_at(b, at + 4).to_u64(); if hi >= 2147483648 { -1 - ((4294967295 - hi) * 4294967296 + (4294967295 - lo)).to_i64() } else { (hi * 4294967296 + lo).to_i64() } }
+
+fn i32_at(b: [u8], at: u64) -> i64 { let x = u32_at(b, at).to_i64(); if x >= 2147483648 { x - 4294967296 } else { x } }
+
+struct FbxRead { b: Vec<u8>, n: Vec<FbxNode>, wide: bool, room: u64 }
+
+fn FbxRead.value(mut f: FbxRead, at0: u64, end: u64) -> (FbxVal, u64) fails { Bad } {
+    let at = at0 + 1
+    let kind = if at0 < end { f.b[at0] } else { fail fbx_bad() }
+    // Size of single values: C, Y, I, F, D, L.
+    let size: u64 = if kind == 67u8 || kind == 66u8 { 1 } else if kind == 89u8 { 2 } else if kind == 73u8 || kind == 70u8 { 4 } else if kind == 68u8 || kind == 76u8 { 8 } else { 0 }
+    if size > 0 {
+        if at + size > end { fail fbx_bad() }
+        let v = if kind == 70u8 { FbxVal.Num { v: f32_at(f.b, at) } } else if kind == 68u8 { FbxVal.Num { v: std.f64.from_bits(u32_at(f.b, at).to_u64() | (u32_at(f.b, at + 4).to_u64() << 32)) } } else { FbxVal.Int { v: if size == 1 { f.b[at].to_i64() } else if size == 2 { let x = u16_at(f.b, at).to_i64(); if x >= 32768 { x - 65536 } else { x } } else if size == 4 { i32_at(f.b, at) } else { i64_at(f.b, at) } } }
+        return (v, at + size)
+    }
+    if at + 4 > end { fail fbx_bad() }
+    let n = u32_at(f.b, at).to_u64()
+    if kind == 83u8 || kind == 82u8 {
+        if n > end - at - 4 { fail fbx_bad() }
+        let body = f.b[at + 4..at + 4 + n]
+        return (if kind == 83u8 { FbxVal.Text { s: std.text.from_utf8_lossy(body) } } else { FbxVal.Raw { b: body.to_vec() } }, at + 4 + n)
+    }
+    // Arrays: f, d, l, i, b, c.
+    let one: u64 = if kind == 102u8 || kind == 105u8 { 4 } else if kind == 100u8 || kind == 108u8 { 8 } else if kind == 98u8 || kind == 99u8 { 1 } else { fail fbx_bad() }
+    if at + 12 > end { fail fbx_bad() }
+    let packed = u32_at(f.b, at + 4) != 0u32
+    let len = u32_at(f.b, at + 8).to_u64()
+    if len > end - at - 12 || n * one > f.room { fail fbx_bad() }
+    f.room = f.room - n * one
+    let data = f.b[at + 12..at + 12 + len].to_vec()
+    if packed {
+        if len < 6 { fail fbx_bad() }
+        data = std.compress.deflate.inflate(data[2..len], std.compress.deflate.Options { max_out: n * one + 64 }) catch { _ => fail fbx_bad() }
+    }
+    if data.len() < n * one { fail fbx_bad() }
+    let v = Vec.with_capacity<f64>(n)
+    for i in 0..n { let q = i * one; v.push(if kind == 102u8 { f32_at(data, q) } else if kind == 100u8 { std.f64.from_bits(u32_at(data, q).to_u64() | (u32_at(data, q + 4).to_u64() << 32)) } else if one == 8 { i64_at(data, q).to_f64() } else if one == 4 { i32_at(data, q).to_f64() } else { data[q].to_f64() }) }
+    (FbxVal.Nums { v }, at + 12 + len)
+}
+
+// Records from `at` until the empty one or `end`; returns their indices.
+fn FbxRead.records(mut f: FbxRead, at0: u64, end: u64, depth: u64) -> Vec<u64> fails { Bad } {
+    if depth > 40 { fail fbx_bad() }
+    let head: u64 = if f.wide { 25 } else { 13 }
+    let out: Vec<u64> = []
+    let at = at0
+    while at + head <= end {
+        let next = if f.wide { u32_at(f.b, at).to_u64() | (u32_at(f.b, at + 4).to_u64() << 32) } else { u32_at(f.b, at).to_u64() }
+        if next == 0 { break }
+        let count = if f.wide { u32_at(f.b, at + 8).to_u64() } else { u32_at(f.b, at + 4).to_u64() }
+        let len = if f.wide { u32_at(f.b, at + 16).to_u64() } else { u32_at(f.b, at + 8).to_u64() }
+        let name = f.b[at + head - 1].to_u64()
+        let from = at + head + name
+        if next > end || from + len > next || next <= at || f.n.len() > 4000000 { fail fbx_bad() }
+        let vals: Vec<FbxVal> = []
+        let p = from
+        for _i in 0..count { let (v, q) = f.value(p, from + len)?; vals.push(v); p = q }
+        let id = f.n.len()
+        f.n.push(FbxNode { name: std.text.from_utf8_lossy(f.b[at + head..from]), vals, kids: [] })
+        out.push(id)
+        let kids = f.records(from + len, next, depth + 1)?
+        f.n[id].kids = kids
+        at = next
+    }
+    out
+}
+
+// The text form: "Name: value, value { children }".
+fn FbxRead.lines(mut f: FbxRead, mut at: u64, depth: u64) -> Vec<u64> fails { Bad } {
+    if depth > 40 { fail fbx_bad() }
+    let out: Vec<u64> = []
+    let n = f.b.len()
+    loop {
+        while at < n && (f.b[at] <= 32u8 || f.b[at] == 44u8) { at = at + 1 }
+        if at >= n { if depth > 0 { fail fbx_bad() }; return out }
+        if f.b[at] == 59u8 { at = std.bytes.find_byte(f.b, at, n, 10u8); continue }
+        if f.b[at] == 125u8 { at = at + 1; if depth == 0 { fail fbx_bad() }; return out }
+        let end = std.bytes.find_byte(f.b, at, n, 58u8)
+        if end >= n || end - at > 200 { fail fbx_bad() }
+        let id = f.n.len()
+        f.n.push(FbxNode { name: std.text.from_utf8_lossy(f.b[at..end]).trim(), vals: [], kids: [] })
+        out.push(id)
+        at = end + 1
+        let nums: Vec<f64> = []
+        let vals: Vec<FbxVal> = []
+        // Values go on after a comma, also on the next line.
+        let more = false
+        loop {
+            while at < n && (f.b[at] == 32u8 || f.b[at] == 9u8 || f.b[at] == 13u8 || (more && f.b[at] == 10u8)) { at = at + 1 }
+            if at >= n || f.b[at] == 10u8 || f.b[at] == 125u8 || f.b[at] == 59u8 { break }
+            if f.b[at] == 123u8 { at = at + 1; let kids = f.lines(mut at, depth + 1)?; f.n[id].kids = kids; break }
+            if f.b[at] == 44u8 { at = at + 1; more = true; continue }
+            if f.b[at] == 34u8 {
+                let q = std.bytes.find_byte(f.b, at + 1, n, 34u8)
+                if q >= n { fail fbx_bad() }
+                vals.push(FbxVal.Text { s: std.text.from_utf8_lossy(f.b[at + 1..q]).replace("&quot;", "\"") })
+                at = q + 1
+            } else {
+                let q = at
+                while q < n && f.b[q] > 32u8 && f.b[q] != 44u8 && f.b[q] != 123u8 && f.b[q] != 125u8 { q = q + 1 }
+                let t = std.text.from_utf8_lossy(f.b[at..q])
+                at = q
+                let v = std.num.parse_f64(t) catch { std.Malformed { .. } => { vals.push(FbxVal.Text { s: t }); more = false; continue } }
+                nums.push(v)
+                let whole = std.num.parse_i64(t) catch { std.Malformed { .. } | std.Overflow { .. } => { vals.push(FbxVal.Num { v }); more = false; continue } }
+                vals.push(FbxVal.Int { v: whole })
+            }
+            more = false
+        }
+        // Arrays are written as "*count { a: ... }".
+        let inner: Option<Vec<FbxVal>> = .None
+        for k in f.n[id].kids { if f.n[k].name == "a" { inner = .Some(f.n[k].vals.clone()) } }
+        if inner is .Some(l) { let v: Vec<f64> = []; for q in l { v.push(fbx_num(q)) }; vals = [FbxVal.Nums { v }] }
+        f.n[id].vals = vals
+        if f.n.len() > 4000000 { fail fbx_bad() }
+    }
+}
+
+fn fbx_num(v: FbxVal) -> f64 { match v { .Int { v: x } => x.to_f64(), .Num { v: x } => x, _ => 0.0 } }
+
+struct Fbx3 { n: Vec<FbxNode>, objects: Map<i64, u64>, down: Map<i64, Vec<(i64, str)>>, mats: Vec<Material>, mat_of: Map<i64, u64>, images: Vec<Image>, parts: Vec<Piece>, visits: u64, missing: bool }
+
+fn Fbx3.kid(f: Fbx3, at: u64, name: str) -> Option<u64> {
+    for k in f.n[at].kids { if f.n[k].name == name { return .Some(k) } }
+    .None
+}
+
+fn Fbx3.list(f: Fbx3, at: u64, name: str) -> Vec<f64> {
+    if f.kid(at, name) is .Some(k) {
+        let vals = f.n[k].vals.view_of()
+        if vals.len() == 1 { if vals[0] is .Nums { v } { return v.clone() } }
+        let out: Vec<f64> = []
+        for v in vals { out.push(fbx_num(v)) }
+        return out
+    }
+    []
+}
+
+fn Fbx3.word(f: Fbx3, at: u64, name: str) -> str {
+    if f.kid(at, name) is .Some(k) { if !f.n[k].vals.is_empty() { if f.n[k].vals[0] is .Text { s } { return s.clone() } } }
+    ""
+}
+
+fn Fbx3.id(f: Fbx3, at: u64) -> i64 { if !f.n[at].vals.is_empty() { if f.n[at].vals[0] is .Int { v } { return v } }; 0 }
+
+// Name without its class: "Model::Cube" in text files, "Cube\0\1Model" in binary ones.
+fn Fbx3.title(f: Fbx3, at: u64) -> str {
+    if f.n[at].vals.len() < 2 { return "" }
+    let .Text { s } = f.n[at].vals[1] else { return "" }
+    let b = std.bytes.of_str(s)
+    for i in 0..b.len() { if b[i] == 0u8 { return s[0..i].clone() } }
+    let p = s.split("::")
+    if p.len() > 1 { s[p[0].len() + 2..s.len()].clone() } else { s.clone() }
+}
+
+// Values of an entry of Properties70, or `fallback`.
+fn Fbx3.property(f: Fbx3, at: u64, name: str, fallback: Vec<f64>) -> Vec<f64> {
+    let .Some(p) = f.kid(at, "Properties70") else { return fallback.clone() }
+    for k in f.n[p].kids {
+        let v = f.n[k].vals.view_of()
+        if v.len() < 5 { continue }
+        if v[0] is .Text { s } { if s == name { let out: Vec<f64> = []; for i in 4..v.len() { out.push(fbx_num(v[i])) }; if out.len() >= fallback.len() { return out } } }
+    }
+    fallback.clone()
+}
+
+fn Fbx3.vec(f: Fbx3, at: u64, name: str, d: f64) -> Vec3 { let v = f.property(at, name, [d, d, d]); v3(v[0], v[1], v[2]) }
+
+// Rotation by Euler angles in degrees; the first axis of `order` turns first.
+fn euler(r: Vec3, order: u64) -> Affine {
+    let axes = [[0u64, 1, 2], [0, 2, 1], [1, 2, 0], [1, 0, 2], [2, 0, 1], [2, 1, 0]][std.num.min(order, 5)]
+    let out = SAME_PLACE
+    for k in axes { out = then(Affine.rotation(unit_axis(k), deg_to_rad(r.at(k))), out) }
+    out
+}
+
+fn Fbx3.local(f: Fbx3, at: u64) -> Affine {
+    let order = f.property(at, "RotationOrder", [0.0])[0].to_u64()
+    let list = [shifted_by(f.vec(at, "Lcl Translation", 0.0)), shifted_by(f.vec(at, "RotationOffset", 0.0)), shifted_by(f.vec(at, "RotationPivot", 0.0)), euler(f.vec(at, "PreRotation", 0.0), 0), euler(f.vec(at, "Lcl Rotation", 0.0), order), inverse_frame(euler(f.vec(at, "PostRotation", 0.0), 0)), shifted_by(f.vec(at, "RotationPivot", 0.0).neg()), shifted_by(f.vec(at, "ScalingOffset", 0.0)), shifted_by(f.vec(at, "ScalingPivot", 0.0)), Affine.scaling(f.vec(at, "Lcl Scaling", 1.0)), shifted_by(f.vec(at, "ScalingPivot", 0.0).neg())]
+    let out = SAME_PLACE
+    for a in list { out = then(out, a) }
+    out
+}
+
+// Data of a layer element for a corner of a face.
+struct FbxLayer { how: str, v: Vec<f64>, ix: Vec<f64>, wide: u64 }
+
+fn Fbx3.layer(f: Fbx3, at: u64, name: str, data: str, index: str, wide: u64) -> Option<FbxLayer> {
+    let .Some(k) = f.kid(at, name) else { return .None }
+    let l = FbxLayer { how: f.word(k, "MappingInformationType"), v: f.list(k, data), ix: [], wide }
+    if f.word(k, "ReferenceInformationType") != "Direct" { l.ix = f.list(k, index) }
+    if l.v.is_empty() { .None } else { .Some(l) }
+}
+
+fn FbxLayer.at(l: FbxLayer, corner: u64, vertex: u64, face: u64) -> Option<u64> {
+    let i = if l.how == "ByPolygonVertex" { corner } else if l.how == "ByVertice" || l.how == "ByVertex" { vertex } else if l.how == "ByPolygon" { face } else { 0 }
+    if !l.ix.is_empty() { if i >= l.ix.len() || l.ix[i] < 0.0 { return .None }; i = l.ix[i].to_u64() }
+    if (i + 1) * l.wide > l.v.len() { .None } else { .Some(i * l.wide) }
+}
+
+// Mesh of a geometry; faces hold their material slot.
+fn Fbx3.shape(f: Fbx3, at: u64) -> Mesh fails { Bad } {
+    let m = Mesh.empty()
+    let v = f.list(at, "Vertices")
+    for i in 0..v.len() / 3 { let _ = m.vertex(v3(v[3 * i], v[3 * i + 1], v[3 * i + 2])) }
+    let uv = f.layer(at, "LayerElementUV", "UV", "UVIndex", 2)
+    let hue = f.layer(at, "LayerElementColor", "Colors", "ColorIndex", 4)
+    let slots: Vec<f64> = []
+    let each = false
+    if f.kid(at, "LayerElementMaterial") is .Some(k) { slots = f.list(k, "Materials"); each = f.word(k, "MappingInformationType") == "ByPolygon" }
+    let q = Polygon { ids: [], uvs: [], hues: [], mat: 0 }
+    let face: u64 = 0
+    let list = f.list(at, "PolygonVertexIndex")
+    for c in 0..list.len() {
+        // The last corner of a polygon is stored as its complement.
+        let last = list[c] < 0.0
+        let i = (if last { -1.0 - list[c] } else { list[c] }).to_u64()
+        if i >= m.positions.len() { fail fbx_bad() }
+        q.ids.push(i)
+        if uv is .Some(l) { if l.at(c, i, face) is .Some(j) { q.uvs.push(v2(l.v[j], l.v[j + 1])) } }
+        if hue is .Some(l) { if l.at(c, i, face) is .Some(j) { q.hues.push(pack_color(v3(l.v[j], l.v[j + 1], l.v[j + 2]))) } }
+        if last {
+            let s = if each { face } else { 0 }
+            q.mat = if s < slots.len() && slots[s] > 0.0 { slots[s].to_u64() } else { 0 }
+            if q.ids.len() >= 3 { m.polygon(q) }
+            q = Polygon { ids: [], uvs: [], hues: [], mat: 0 }
+            face = face + 1
+        }
+    }
+    m
+}
+
+fn Fbx3.below(f: Fbx3, id: i64) -> Vec<(i64, str)> { f.down.lookup(id).unwrap_or([]) }
+
+fn Fbx3.picture(mut f: Fbx3, texture: i64) -> u64 fails { Bad } {
+    for c in f.below(texture) {
+        let .Some(v) = f.objects.lookup(c.0) else { continue }
+        if f.n[v].name != "Video" { continue }
+        let name = "${c.0}"
+        for i in 0..f.images.len() { if f.images[i].name == name { return i } }
+        // Pictures outside the file are left out.
+        let .Some(k) = f.kid(v, "Content") else { continue }
+        if f.n[k].vals.is_empty() { continue }
+        // Text files hold them in Base64.
+        if f.n[k].vals[0] is .Text { .. } {
+            let data: Vec<u8> = []
+            for q in f.n[k].vals { if q is .Text { s } { let _ = std.enc.base64_decode(s.replace("\n", "").replace("\r", ""), .Standard, mut data.items) catch { std.Malformed { .. } => fail fbx_bad() } } }
+            f.n[k].vals = [FbxVal.Raw { b: data }]
+        }
+        if f.n[k].vals[0] is .Raw { b } { if b.len() > 8 { f.images.push(decode_image(name, b)?); return f.images.len() - 1 } }
+    }
+    f.missing = true
+    NO_IMAGE
+}
+
+fn Fbx3.material(mut f: Fbx3, id: i64) -> u64 fails { Bad } {
+    if f.mat_of.lookup(id) is .Some(i) { return i }
+    let .Some(at) = f.objects.lookup(id) else { return 0 }
+    let c = f.vec(at, "DiffuseColor", 0.8).scale(std.f64.clamp(f.property(at, "DiffuseFactor", [1.0])[0], 0.0, 1.0))
+    let e = f.vec(at, "EmissiveColor", 0.0)
+    let m = Material { name: f.title(at), color: v3(to_srgb(std.f64.clamp(c.x, 0.0, 1.0)), to_srgb(std.f64.clamp(c.y, 0.0, 1.0)), to_srgb(std.f64.clamp(c.z, 0.0, 1.0))) }
+    m.emissive = v3(to_srgb(std.f64.clamp(e.x, 0.0, 1.0)), to_srgb(std.f64.clamp(e.y, 0.0, 1.0)), to_srgb(std.f64.clamp(e.z, 0.0, 1.0)))
+    m.emissive_strength = std.f64.clamp(f.property(at, "EmissiveFactor", [1.0])[0], 0.0, 1000.0)
+    let shine = f.property(at, "Shininess", f.property(at, "ShininessExponent", [25.0]))[0]
+    m.roughness = std.f64.clamp(1.0 - std.f64.max(shine, 0.0).sqrt() / 10.0, 0.0, 1.0)
+    m.metallic = std.f64.clamp(f.property(at, "ReflectionFactor", [0.0])[0], 0.0, 1.0)
+    m.alpha = std.f64.clamp(f.property(at, "Opacity", [1.0 - f.property(at, "TransparencyFactor", [0.0])[0]])[0], 0.0, 1.0)
+    for k in f.below(id) {
+        if k.1 == "DiffuseColor" { m.texture = f.picture(k.0)?; if m.texture != NO_IMAGE { m.color = v3(1.0, 1.0, 1.0) } }
+        if k.1 == "NormalMap" { m.normal_map = f.picture(k.0)? }
+        if k.1 == "EmissiveColor" { m.emissive_map = f.picture(k.0)?; if m.emissive_map != NO_IMAGE { m.emissive = v3(1.0, 1.0, 1.0) } }
+    }
+    f.mats.push(m)
+    f.mat_of.insert(id, f.mats.len() - 1)
+    f.mats.len() - 1
+}
+
+fn Fbx3.visit(mut f: Fbx3, id: i64, parent: Affine, path: str, depth: u64) fails { Bad } {
+    f.visits = f.visits + 1
+    if depth > 64 || f.visits > 100000 { fail Bad { msg: "the FBX scene is nested too deeply or has too many parts" } }
+    let world = parent
+    let inner = path.clone()
+    if f.objects.lookup(id) is .Some(at) {
+        world = then(parent, f.local(at))
+        let name = f.title(at)
+        inner = joined_path(path, name.replace("/", "_"))
+        let slots: Vec<u64> = []
+        for c in f.below(id) { if f.objects.lookup(c.0) is .Some(k) { if f.n[k].name == "Material" { slots.push(f.material(c.0)?) } } }
+        for c in f.below(id) {
+            let .Some(k) = f.objects.lookup(c.0) else { continue }
+            if f.n[k].name != "Geometry" || f.kid(k, "PolygonVertexIndex").is_none() { continue }
+            let m = f.shape(k)?
+            if m.tris.is_empty() { continue }
+            for i in 0..m.tris.len() { m.tris[i].mat = if m.tris[i].mat < slots.len() { slots[m.tris[i].mat] } else { 0 } }
+            let own = then(then(shifted_by(f.vec(at, "GeometricTranslation", 0.0)), euler(f.vec(at, "GeometricRotation", 0.0), 0)), Affine.scaling(f.vec(at, "GeometricScaling", 1.0)))
+            f.parts.push(Piece { name: if name.is_empty() { "part" } else { name.clone() }, group: path.clone(), mesh: m.transform(then(world, own)) })
+        }
+    }
+    for c in f.below(id) { if f.objects.lookup(c.0) is .Some(k) { if f.n[k].name == "Model" { f.visit(c.0, world, inner, depth + 1)? } } }
+}
+
+fn import_fbx(b: Vec<u8>, unit: f64) -> Imported fails { Bad } {
+    let r = FbxRead { b: b.clone(), n: [], wide: false, room: 1073741824 }
+    let top: Vec<u64> = []
+    if b.len() > 27 && std.bytes.find(b, 0, 18, "Kaydara FBX Binary") == 0 {
+        let version = u32_at(b, 23)
+        if version < 7000u32 { fail Bad { msg: "FBX version ${version} is too old; save the file as FBX 7.4" } }
+        r.wide = version >= 7500u32
+        top = r.records(27, b.len(), 0)?
+    } else {
+        if std.bytes.find(b, 0, b.len(), "FBXHeaderExtension") >= b.len() { fail fbx_bad() }
+        let at: u64 = 0
+        top = r.lines(mut at, 0)?
+    }
+    let f = Fbx3 { n: r.n, objects: Map.new(), down: Map.new(), mats: [default_material()], mat_of: Map.new(), images: [], parts: [], visits: 0, missing: false }
+    let axes: Vec<f64> = [1.0, 1.0, 2.0, 1.0, 0.0, 1.0]
+    let k: f64 = 1.0
+    for t in top {
+        if f.n[t].name == "GlobalSettings" {
+            let names = ["UpAxis", "UpAxisSign", "FrontAxis", "FrontAxisSign", "CoordAxis", "CoordAxisSign"]
+            for i in 0..6 { axes[i] = f.property(t, names[i], [axes[i]])[0] }
+            k = f.property(t, "UnitScaleFactor", [1.0])[0]
+        }
+        if f.n[t].name == "Objects" { for o in f.n[t].kids.clone() { f.objects.insert(f.id(o), o) } }
+        if f.n[t].name == "Connections" {
+            for c in f.n[t].kids.clone() {
+                let v = f.n[c].vals.clone()
+                if v.len() < 3 { continue }
+                let .Int { v: child } = v[1] else { continue }
+                let .Int { v: parent } = v[2] else { continue }
+                let l: Vec<(i64, str)> = f.down.remove(parent).unwrap_or([])
+                l.push((child, if v.len() > 3 && v[3] is .Text { s } { s.clone() } else { "" }))
+                f.down.insert(parent, l)
+            }
+        }
+    }
+    // Centimeters, with the axes of the file, to Z-up scene units.
+    k = k * 0.01 / unit
+    if !(k > 0.0 && k < 1e9) { fail fbx_bad() }
+    let turn = Affine { cx: Vec3.zero(), cy: Vec3.zero(), cz: Vec3.zero(), t: Vec3.zero() }
+    for q in [(axes[4], unit_axis(0).scale(axes[5])), (axes[0], unit_axis(2).scale(axes[1])), (axes[2], unit_axis(1).scale(-axes[3]))] {
+        let a = q.1.scale(k)
+        if q.0 == 0.0 { turn.cx = a } else if q.0 == 1.0 { turn.cy = a } else if q.0 == 2.0 { turn.cz = a }
+    }
+    if turn.cx.cross(turn.cy).dot(turn.cz).abs() < 1e-30 { fail fbx_bad() }
+    f.visit(0, turn, "", 0)?
+    let out = assembled(f.parts, f.mats, f.images)
+    if f.missing { out.notes.push("pictures stored outside it were not read; set them with mat(texture=)") }
+    out
+}
+
+test "text fbx, polygons and transforms" {
+    let t = "; FBX 7.3.0 project file\nFBXHeaderExtension:  {\n\tFBXVersion: 7300\n}\nGlobalSettings:  {\n\tProperties70:  {\n\t\tP: \"UpAxis\", \"int\", \"Integer\", \"\",1\n\t\tP: \"UnitScaleFactor\", \"double\", \"Number\", \"\",100\n\t}\n}\nObjects:  {\n\tGeometry: 10, \"Geometry::\", \"Mesh\" {\n\t\tVertices: *24 {\n\t\t\ta: 0,0,0,1,0,0,1,1,0,0,1,0,\n0,0,1,1,0,1,1,1,1,0,1,1\n\t\t}\n\t\tPolygonVertexIndex: *24 {\n\t\t\ta: 0,3,2,-2,4,5,6,-8,0,1,5,-5,2,3,7,-7,1,2,6,-6,3,0,4,-8\n\t\t}\n\t}\n\tModel: 20, \"Model::Big Box\", \"Mesh\" {\n\t\tProperties70:  {\n\t\t\tP: \"Lcl Translation\", \"Lcl Translation\", \"\", \"A\",0,5,0\n\t\t\tP: \"Lcl Rotation\", \"Lcl Rotation\", \"\", \"A\",0,0,90\n\t\t\tP: \"Lcl Scaling\", \"Lcl Scaling\", \"\", \"A\",2,1,1\n\t\t}\n\t}\n}\nConnections:  {\n\tC: \"OO\",20,0\n\tC: \"OO\",10,20\n}\n"
+    let r = import_file("a.fbx", std.bytes.of_str(t), 1.0)?
+    // Scaled along x, turned to point up, then lifted; y up becomes z up.
+    let b = r.mesh.bounds()
+    assert is_closed_oriented(r.mesh) && (r.mesh.volume() - 2.0).abs() < 1e-9 && r.parts[0].name == "Big Box"
+    assert b.min.dist(v3(-1.0, -1.0, 5.0)) < 1e-9 && b.max.dist(v3(0.0, 0.0, 7.0)) < 1e-9
+    for i in 0..t.len() / 7 { let _ = try import_file("a.fbx", std.bytes.of_str(t[0..7 * i]), 1.0); let odd = std.bytes.of_str(t); odd[7 * i] = 45u8; let _ = try import_file("a.fbx", odd, 1.0) }
+}
+
+test "colors, glow and origins survive a trip through files" {
+    let s = Session.new()
+    s.files.insert("t.png", encode_png(2, 2, Vec.filled<u8>(16, 200u8)))
+    s.run("pivot(\"base\")\na = box(2, 2, 4, at=(5, 0, 2)) | vcolor(ramp=[(0, (1, 0, 0)), (1, (0, 1, 0)), (4, (0, 0, 1))]) | cut(box(1, 1, 9, at=(6, 1, 0)))\nb = box(1) | mat(\"glow\", emissive_map=\"t.png\") | group(\"g\", pivot=(1, 2, 3))\nc = box(1, at=(0, 5, 0)) | decimate(faces=12)")?
+    let scene = s.scene()
+    assert scene.items[0].origin().dist(v3(5.0, 0.0, 0.0)) < 0.6 && scene.group_origin("g").dist(v3(1.0, 2.0, 3.0)) == 0.0
+    for f in ["glb", "fbx", "dae"] {
+        let data = if f == "dae" { std.bytes.of_str(export_dae(scene, "")) } else { export_scene(scene, f)? }
+        let r = import_file("x.${f}", data, 1.0)?
+        assert r.parts.len() == 3 && (r.mesh.volume() - scene.merged().volume()).abs() < 1e-3
+        let painted: u64 = 0
+        let glow = false
+        for p in r.parts {
+            for t in p.mesh.tris {
+                if r.materials[t.mat].emissive_map != NO_IMAGE { glow = true }
+                if !t.painted() { continue }
+                painted = painted + 1
+                // Green sits at height 1, wherever the faces were cut.
+                for v in [t.a, t.b, t.c] { if (p.mesh.positions[v].z - 1.0).abs() < 1e-5 { assert unpack_color(t.tint_of(v)).dist(v3(0.0, 1.0, 0.0)) < 0.02 } }
+            }
+        }
+        assert painted > 20 && (glow || f == "dae")
+    }
+    assert (try s.run("d = box(1) | vcolor()")).is_err() && (try s.run("d = box(1) | pivot(\"top\")")).is_err()
+}
+
+test "cutting at a height keeps solids closed" {
+    for z in [-0.9f64, 0.0, 0.33, 1.0] {
+        let m = sphere_mesh(1.0, 24, 12)
+        let c = split_at(m, 2, z)
+        assert is_closed_oriented(c) && (c.volume() - m.volume()).abs() < 1e-12
+        for t in c.tris { let h = [c.positions[t.a].z - z, c.positions[t.b].z - z, c.positions[t.c].z - z]; for i in 0..3 { assert h[i] * h[(i + 1) % 3] > -1e-9 } }
+    }
+}

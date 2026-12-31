@@ -95,17 +95,17 @@ export async function loadSculta(source) {
   })));
   const text = (request) => new TextDecoder().decode(ask(request));
   return {
-    /** Language reference. */
-    spec: () => text({ output: "spec" }),
+    /** Language reference. Every call takes `dialect: "compact"` for Sculta-DSL scripts. */
+    spec: ({ dialect } = {}) => text({ output: "spec", dialect }),
     /** One line per part: topology, volume, size. Throws on script errors. */
-    inspect: (script, { files } = {}) => text({ script, files, output: "inspect" }),
+    inspect: (script, { files, dialect } = {}) => text({ script, files, dialect, output: "inspect" }),
     /** Findings, one per line; empty when there are none. */
-    lint: (script, { files } = {}) => text({ script, files, output: "lint" }),
+    lint: (script, { files, dialect } = {}) => text({ script, files, dialect, output: "lint" }),
     /** format: glb, usdz, fbx, dae, obj, stl, 3mf, step, ply, off or svg. `all: false` keeps the last part only. */
-    exportMesh: (script, format, { all = true, files } = {}) => ask({ script, files, output: format, all }),
-    /** PNG bytes. Options: width, height, samples, view, all, files. */
+    exportMesh: (script, format, { all = true, files, dialect } = {}) => ask({ script, files, dialect, output: format, all }),
+    /** PNG bytes. Options: width, height, samples, view, all, files, dialect. */
     renderPng: (script, options = {}) => ask({ ...options, script, output: "png" }),
     /** Dimensioned blueprint as SVG text. */
-    drawSvg: (script, { files } = {}) => text({ script, files, output: "svg" }),
+    drawSvg: (script, { files, dialect } = {}) => text({ script, files, dialect, output: "svg" }),
   };
 }

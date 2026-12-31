@@ -73,7 +73,7 @@ pub fn weld_with(m: Mesh, tol: f64) -> Mesh {
         let a = ids[t.a]
         let b = ids[t.b]
         let c = ids[t.c]
-        if a != b && b != c && c != a { tris.push(Tri { a, b, c, mat: t.mat, uv: t.uv, surf: t.surf }) }
+        if a != b && b != c && c != a { tris.push(Tri { a, b, c, mat: t.mat, uv: t.uv, surf: t.surf, tint: t.tint }) }
     }
     compact(Mesh { positions: w.points.clone(), tris, surfs: m.surfs.clone() })
 }
@@ -96,7 +96,7 @@ pub fn compact(m: Mesh) -> Mesh {
         if m.surf_of(t) is .Some(q) { if kept[t.surf] == 0 { kept[t.surf] = out.add_surf(q) } }
         let ids = [t.a, t.b, t.c]
         for i in ids { if map[i] == std.u64.MAX { map[i] = out.vertex(m.positions[i]) } }
-        out.tris.push(Tri { a: map[t.a], b: map[t.b], c: map[t.c], mat: t.mat, uv: t.uv, surf: if t.surf < kept.len() { kept[t.surf] } else { 0 } })
+        out.tris.push(Tri { a: map[t.a], b: map[t.b], c: map[t.c], mat: t.mat, uv: t.uv, surf: if t.surf < kept.len() { kept[t.surf] } else { 0 }, tint: t.tint })
     }
     out
 }
@@ -292,7 +292,7 @@ fn Arr.build(a: Mesh, b: Mesh, eps: f64) -> Arr {
     let tags: Vec<u64> = []
     for q in b.surfs { tags.push(add_surf(mut surfs, q)) }
     let tris = a.tris.clone()
-    for t in b.tris { tris.push(Tri { a: map[t.a], b: map[t.b], c: map[t.c], mat: t.mat, uv: t.uv, surf: if t.surf == 0 || t.surf > tags.len() { 0 } else { tags[t.surf - 1] } }) }
+    for t in b.tris { tris.push(Tri { a: map[t.a], b: map[t.b], c: map[t.c], mat: t.mat, uv: t.uv, surf: if t.surf == 0 || t.surf > tags.len() { 0 } else { tags[t.surf - 1] }, tint: t.tint }) }
     let ids: Map<(u64, u64), u64> = Map.new()
     let edges: Vec<(u64, u64)> = []
     let edge_of: Vec<[u64; 3]> = []
@@ -714,12 +714,7 @@ fn Arr.split_face(s: Arr, f: u64, mut out: Vec<Tri>) -> bool {
         if !patch.constrain(a, b, s.eps) { return false }
     }
     patch.relax()
-    let mapped = t.has_uvs()
-    for q in patch.tris {
-        let sub = Tri { a: patch.ids[q[0]], b: patch.ids[q[1]], c: patch.ids[q[2]], mat: t.mat, surf: t.surf }
-        if mapped { sub.uv = Uvs { a: t.uv_at(s.p, s.p[sub.a]), b: t.uv_at(s.p, s.p[sub.b]), c: t.uv_at(s.p, s.p[sub.c]) } }
-        out.push(sub)
-    }
+    for q in patch.tris { out.push(t.piece(s.p, patch.ids[q[0]], patch.ids[q[1]], patch.ids[q[2]])) }
     true
 }
 
@@ -785,7 +780,7 @@ fn Arr.collect(s: Arr, first: bool, other: Mesh, op: BoolOp, fill_mat: u64, mut 
         if keep.lookup(find_set(mut parent, i)).unwrap_or(false) {
             let t = subs[i]
             let mat = if first || t.mat != 0 { t.mat } else { fill_mat }
-            let k = Tri { a: t.a, b: t.b, c: t.c, mat, uv: t.uv, surf: t.surf }
+            let k = Tri { a: t.a, b: t.b, c: t.c, mat, uv: t.uv, surf: t.surf, tint: t.tint }
             out.push(if !first && op == .Difference { k.turned() } else { k })
         }
     }
@@ -894,16 +889,18 @@ pub fn simplify_flat(m: Mesh, eps: f64) -> Mesh {
                         for w in [t.a, t.b, t.c] { if w != v { fans[w].retain({ (j: u64) -> bool => j != i }) } }
                     } else {
                         let uv = t.uv
-                        if t.has_uvs() {
+                        let tint = t.tint
+                        if t.has_uvs() || t.painted() {
                             // Take it from the one in the same plane, on this side of
                             // a border between materials.
                             let n = tri_normal(m.positions, t).norm()
                             let best: f64 = -2.0
                             let at = v2(0.0, 0.0)
-                            for g in gone { let k = tri_normal(m.positions, g).norm().dot(n) + (if kin(g, t) { 4.0 } else { 0.0 }); if k > best { best = k; at = g.uv_of(u) } }
-                            if t.a == v { uv.a = at } else if t.b == v { uv.b = at } else { uv.c = at }
+                            let hue = 16777215u32
+                            for g in gone { let k = tri_normal(m.positions, g).norm().dot(n) + (if kin(g, t) { 4.0 } else { 0.0 }); if k > best { best = k; at = g.uv_of(u); hue = g.tint_of(u) } }
+                            if t.a == v { uv.a = at; tint.a = hue } else if t.b == v { uv.b = at; tint.b = hue } else { uv.c = at; tint.c = hue }
                         }
-                        tris[i] = Tri { a: if t.a == v { u } else { t.a }, b: if t.b == v { u } else { t.b }, c: if t.c == v { u } else { t.c }, mat: t.mat, uv, surf: t.surf }
+                        tris[i] = Tri { a: if t.a == v { u } else { t.a }, b: if t.b == v { u } else { t.b }, c: if t.c == v { u } else { t.c }, mat: t.mat, uv, surf: t.surf, tint }
                         fans[u].push(i)
                     }
                 }
@@ -923,8 +920,9 @@ fn plane_through(p: Vec<Vec3>, t: Tri, v: u64, n: Vec3, eps: f64) -> bool {
     p[t.a].sub(o).dot(n).abs() <= eps && p[t.b].sub(o).dot(n).abs() <= eps && p[t.c].sub(o).dot(n).abs() <= eps
 }
 
-// Both faces of one plane place the texture identically.
+// Both faces of one plane place the texture and the colors identically.
 fn same_mapping(p: Vec<Vec3>, r: Tri, t: Tri) -> bool {
+    if r.painted() || t.painted() { for v in [t.a, t.b, t.c] { if r.color_at(p, p[v]).sub(unpack_color(t.tint_of(v))).len() > 0.012 { return false } } }
     if !r.has_uvs() && !t.has_uvs() { return true }
     for v in [t.a, t.b, t.c] {
         let x = r.uv_at(p, p[v])

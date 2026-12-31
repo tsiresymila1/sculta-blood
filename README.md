@@ -39,6 +39,16 @@ mur = box(5, 0.5, 2.4)
 
 Modes de `uv_map` : `box`, `planar`, `fit` (image entière sur la pièce), `cylinder`, `sphere` ; `scale` est en répétitions par unité. Sans placement, `box` est utilisé. Les chemins sont relatifs au script et doivent y figurer en clair.
 
+## Dialecte compact
+
+```text
+new plaque box 60 40 5 z0 0
+bev plaque vertical 6 6
+sub plaque cyl 2.5 12 @ 22 12 2 , -22 12 2
+```
+
+Une commande par ligne, sans parenthèses. Utilisez l'extension `.dsl` ou `--dialect compact` ; `sculta_blood spec --dialect compact` donne la liste.
+
 ## Dessins SVG et DXF
 
 ```text
@@ -54,11 +64,13 @@ Un contour fermé devient un profil, un contour intérieur un trou. L'échelle v
 - **Opérations** : booléens francs ou lissés, `bevel` (chanfrein et congé), `shell`, `extrude`, `inset`, `deform`, `subsurf`, `mirror`, `array`, `radial`, `bisect`, `repair`, `remesh`, `decimate`.
 - **Script** : variables, macros `def`, listes en compréhension, unités, `assert`, contrôles de jeu et de collision. Un script en échec laisse la session intacte et indique la ligne et la cause.
 - **Textures** : images PNG et JPEG avec relief (`normal_map`) et rugosité (`rough_map`), placées par `uv_map` ou dépliées par `unwrap`. Elles suivent la pièce à travers les booléens et les déplacements.
+- **Couleurs** : `vcolor` peint les sommets d'une couleur, d'un dégradé (`low=`, `high=`) ou de paliers de hauteur (`ramp=`) ; elles suivent la pièce à travers les booléens. `mat(emissive_map=)` fait briller une image.
+- **Origines** : `pivot("base")`, `pivot("center")` ou `pivot((x, y, z))` fixe l'origine d'une pièce ou d'un groupe dans les exports GLB, USDZ, FBX et DAE.
 - **Rendu CPU** : lancer de rayons multithread. Aperçu sans bruit, ou path tracing avec `--samples` : verre, métaux, émission, éclairage `.hdr` avec `--env`, fond transparent, vues normées et planche 4 vues.
 - **Rendu GPU** : wgpu avec MSAA et ombres, même caméra et mêmes matériaux que le CPU ; fenêtre interactive (`view`) ou image (`gpu`).
 - **Export** : FBX (Blender, Unity, Unreal ; textures incluses), DAE, GLB et USDZ (matériaux, textures, groupes, normales ; USDZ pour Quick Look sur iPhone et Mac), OBJ + MTL + textures, STL, 3MF (couleurs), STEP (surfaces exactes), PLY, OFF, plan coté SVG.
-- **Pièces d'un assemblage** : `load_scene("robot.step")` crée une pièce nommée par solide, avec ses groupes (STEP et GLB). `load` réunit tout en une pièce. En ligne de commande, `--scene` fait de même sur un fichier.
-- **Import** avec `load("…")` : GLB, OBJ, STL, 3MF, STEP, PLY, OFF, et les contours SVG ou DXF comme profils 2D.
+- **Pièces d'un assemblage** : `load_scene("robot.step")` crée une pièce nommée par solide, avec ses groupes (STEP, GLB, FBX, DAE). `load` réunit tout en une pièce. En ligne de commande, `--scene` fait de même sur un fichier.
+- **Import** avec `load("…")` : GLB, FBX, DAE, OBJ, STL, 3MF, STEP, PLY, OFF, et les contours SVG ou DXF comme profils 2D.
 - **Contrôle** : `lint` signale parois fines, chevauchements et pièces flottantes.
 
 ## Construire et tester
@@ -126,7 +138,9 @@ L'export suit la surface exacte de chaque face à travers les booléens, `bevel`
 - `decimate` rend des facettes planes : l'export STEP de la pièce n'a plus de surfaces exactes.
 - L'USDZ s'exporte mais ne s'importe pas ; le verre y devient une transparence.
 - Import STEP : les solides deviennent des maillages, souvent réécrits en facettes à l'export STEP. Quelques types rares (surfaces décalées, courbes composites) et des faces très tourmentées sont refusés, avec le numéro de la face.
-- Absents par rapport à Sculta : couleurs par sommet, texture d'émission, `pivot`, dialecte compact, import DAE/FBX.
+- Couleurs par sommet : perdues en OBJ, STL, 3MF et STEP. Un `mat` ou `color` placé après `vcolor` les efface.
+- Import FBX et DAE : géométrie, hiérarchie, matériaux et couleurs, sans animation ni squelette. Les images rangées à côté du fichier ne sont pas lues, avec un message.
+- Absents par rapport à Sculta : `vcolor(fn=)` et occlusion ambiante cuite, `imprint`, `scatter`, déformations `curve`, `lattice` et `shear`, formats X3D, VRML, AMF et VOX.
 
 ## Licence
 

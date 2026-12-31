@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (root / f"part.{ext}").stat().st_size > 0
 
     # Meshes read back as the same solid.
-    for ext in ("obj", "stl", "glb", "3mf", "step", "ply", "off"):
+    for ext in ("obj", "stl", "glb", "fbx", "dae", "3mf", "step", "ply", "off"):
         assert re.search(r"closed=ok .*holes=1 volume=6 ", run("inspect", root / f"part.{ext}").stdout), ext
 
     assert "newmtl" in (root / "part.mtl").read_text()
@@ -119,6 +119,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len(re.findall(r"closed=ok", run("inspect", root / "two.glb", "--scene").stdout)) == 2
     (root / "two.sculta").write_text('a = box(9)\nload_scene(path="two.step")')
     assert len(re.findall(r"closed=ok", run("inspect", root / "two.sculta").stdout)) == 3
+
+    # The compact dialect: by option, and by file name.
+    assert "volume=6 " in run("inspect", "new a box 2 2 2\nsub a box 1 1 4", "--dialect", "compact").stdout
+    assert re.search(r"plate: closed=ok .*holes=5", run("inspect", examples / "plate.dsl").stdout)
+    assert "line 2: " in run("inspect", "new a box 1 1 1\nfly a", "--dialect", "compact", succeeds=False).stderr
+    assert "bev ID" in run("spec", "--dialect", "compact").stdout
 
     # Every example evaluates, renders and exports.
     for script in sorted(examples.glob("*.sculta")):
