@@ -40,7 +40,7 @@ fn xml_text(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replac
 
 // Closed solid ready for print and CAD formats.
 pub fn prepare_solid(it: Item) -> Mesh fails { Bad } {
-    let m = weld_mesh(it.mesh)
+    let m = weld_closed(it.mesh)
     let why = manifold_error(m)
     if !why.is_empty() { fail Bad { msg: "part '${it.name}' is not a closed solid: ${why}" } }
     if m.volume() <= 0.0 { fail Bad { msg: "part '${it.name}' has no positive volume" } }
@@ -54,7 +54,7 @@ pub fn export_scene(s: Scene, format: str) -> Vec<u8> fails { Bad } {
     if format == "obj" { return std.bytes.of_str(export_obj(s, "")) }
     if format == "stl" { return export_stl(s)? }
     if format == "3mf" { return export_3mf(s)? }
-    if format == "step" || format == "stp" { return std.bytes.of_str(export_step(s)?) }
+    if format == "step" || format == "stp" { return std.bytes.of_str(export_step(s)?.0) }
     if format == "ply" { return export_ply(s) }
     if format == "off" { return std.bytes.of_str(export_off(s)) }
     if format == "svg" { return std.bytes.of_str(draw_svg(s)) }
@@ -65,18 +65,22 @@ pub fn export_obj(s: Scene, mtl: str) -> str {
     let out = "# sculta-blood\n# up: Z\n"
     if !mtl.is_empty() { out.push("mtllib ${mtl}\n") }
     let base: u64 = 1
+    let coords: u64 = 0
     for it in s.items {
         out.push("o ${it.name.replace(" ", "_")}\n")
         for p in it.mesh.positions { out.push("v "); out.push(xyz(p, " ")); out.push("\n") }
         let mat: u64 = 0
         for t in it.mesh.tris {
+            let vt = s.materials[t.mat].textured()
+            if vt { for q in [t.uv.a, t.uv.b, t.uv.c] { out.push("vt ${fmt_f64(q.x)} ${fmt_f64(q.y)}\n") }; coords = coords + 3 }
             if t.mat != mat { mat = t.mat; out.push("usemtl m${mat}\n") }
             out.push("f ")
-            std.text.push_u64(mut out, t.a + base)
-            out.push(" ")
-            std.text.push_u64(mut out, t.b + base)
-            out.push(" ")
-            std.text.push_u64(mut out, t.c + base)
+            let ids = [t.a, t.b, t.c]
+            for k in 0..3 {
+                if k > 0 { out.push(" ") }
+                std.text.push_u64(mut out, ids[k] + base)
+                if vt { out.push("/"); std.text.push_u64(mut out, coords + k - 2) }
+            }
             out.push("\n")
         }
         base = base + it.mesh.positions.len()
@@ -84,11 +88,23 @@ pub fn export_obj(s: Scene, mtl: str) -> str {
     out
 }
 
-pub fn export_mtl(s: Scene) -> str {
+// File name of a texture written next to an OBJ model.
+pub fn texture_file(s: Scene, stem: str, id: u64) -> str { "${stem}_tex${id}.${if s.images[id].mime == "image/jpeg" { "jpg" } else { "png" }}" }
+
+pub fn used_images(s: Scene) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for it in s.items { for t in it.mesh.tris { let m = s.materials[t.mat]; for id in [m.texture, m.normal_map, m.rough_map] { if id != NO_IMAGE && !out.contains(id) { out.push(id) } } } }
+    out
+}
+
+pub fn export_mtl(s: Scene, stem: str) -> str {
     let out = "# sculta-blood\n"
     for i in 0..s.materials.len() {
         let m = s.materials[i]
         out.push("newmtl m${i}\n# ${m.name}\nKd ${xyz(m.color, " ")}\nd ${fmt_f64(m.alpha)}\nPm ${fmt_f64(m.metallic)}\nPr ${fmt_f64(m.roughness)}\nKe ${xyz(m.emissive, " ")}\nNi ${fmt_f64(m.ior)}\n")
+        if m.texture != NO_IMAGE { out.push("map_Kd ${texture_file(s, stem, m.texture)}\n") }
+        if m.normal_map != NO_IMAGE { out.push("norm ${texture_file(s, stem, m.normal_map)}\n") }
+        if m.rough_map != NO_IMAGE { out.push("map_Pr ${texture_file(s, stem, m.rough_map)}\n") }
     }
     out
 }
@@ -156,9 +172,11 @@ fn export_glb(s: Scene) -> Vec<u8> {
         for t in it.mesh.tris { if !mats.contains(t.mat) { mats.push(t.mat) } }
         for mat in mats {
             // Vertices split where normals differ.
-            let ids: Map<(u64, i64, i64, i64), u32> = Map.new()
+            let ids: Map<((u64, i64, i64, i64), (i64, i64)), u32> = Map.new()
             let pos: Vec<u8> = []
             let nor: Vec<u8> = []
+            let tex: Vec<u8> = []
+            let textured = s.materials[mat].textured()
             let idx: Vec<u8> = []
             let box = Aabb.empty()
             let count: u64 = 0
@@ -168,7 +186,8 @@ fn export_glb(s: Scene) -> Vec<u8> {
                 for k in 0..3 {
                     let v = [t.a, t.b, t.c][k]
                     let n = normals[i * 3 + k]
-                    let key = (v, (n.x * 1000.0).round().to_i64(), (n.y * 1000.0).round().to_i64(), (n.z * 1000.0).round().to_i64())
+                    let uv = if textured { [t.uv.a, t.uv.b, t.uv.c][k] } else { v2(0.0, 0.0) }
+                    let key = ((v, (n.x * 1000.0).round().to_i64(), (n.y * 1000.0).round().to_i64(), (n.z * 1000.0).round().to_i64()), ((uv.x * 1e6).round().to_i64(), (uv.y * 1e6).round().to_i64()))
                     let id = ids.lookup(key).unwrap_or(ids.len().to_u32())
                     if id.to_u64() == ids.len() {
                         ids.insert(key, id)
@@ -181,23 +200,26 @@ fn export_glb(s: Scene) -> Vec<u8> {
                         push_f32(mut nor, n.x)
                         push_f32(mut nor, n.z)
                         push_f32(mut nor, 0.0 - n.y)
+                        if textured { push_f32(mut tex, uv.x); push_f32(mut tex, 1.0 - uv.y) }
                     }
                     idx.push_u32_le(id)
                     count = count + 1
                 }
             }
             let at = accessors.len()
-            for part in [pos.view_of(), nor.view_of(), idx.view_of()] {
-                views.push("{\"buffer\":0,\"byteOffset\":${bin.len()},\"byteLength\":${part.len()},\"target\":${if views.len() % 3 == 2 { 34963u64 } else { 34962 }}}")
-                bin.push_bytes(part)
-            }
-            accessors.push("{\"bufferView\":${at},\"componentType\":5126,\"count\":${ids.len()},\"type\":\"VEC3\",\"min\":[${box.min.x},${box.min.y},${box.min.z}],\"max\":[${box.max.x},${box.max.y},${box.max.z}]}")
-            accessors.push("{\"bufferView\":${at + 1},\"componentType\":5126,\"count\":${ids.len()},\"type\":\"VEC3\"}")
-            accessors.push("{\"bufferView\":${at + 2},\"componentType\":5125,\"count\":${count},\"type\":\"SCALAR\"}")
+            let first = views.len()
+            glb_view(mut views, mut bin, pos, 34962)
+            glb_view(mut views, mut bin, nor, 34962)
+            glb_view(mut views, mut bin, idx, 34963)
+            if textured { glb_view(mut views, mut bin, tex, 34962) }
+            accessors.push("{\"bufferView\":${first},\"componentType\":5126,\"count\":${ids.len()},\"type\":\"VEC3\",\"min\":[${box.min.x},${box.min.y},${box.min.z}],\"max\":[${box.max.x},${box.max.y},${box.max.z}]}")
+            accessors.push("{\"bufferView\":${first + 1},\"componentType\":5126,\"count\":${ids.len()},\"type\":\"VEC3\"}")
+            accessors.push("{\"bufferView\":${first + 2},\"componentType\":5125,\"count\":${count},\"type\":\"SCALAR\"}")
+            if textured { accessors.push("{\"bufferView\":${first + 3},\"componentType\":5126,\"count\":${ids.len()},\"type\":\"VEC2\"}") }
             if !used.contains(mat) { used.push(mat) }
             let slot: u64 = 0
             while used[slot] != mat { slot = slot + 1 }
-            prims.push("{\"attributes\":{\"POSITION\":${at},\"NORMAL\":${at + 1}},\"indices\":${at + 2},\"material\":${slot}}")
+            prims.push("{\"attributes\":{\"POSITION\":${at},\"NORMAL\":${at + 1}${if textured { ",\"TEXCOORD_0\":${at + 3}" } else { "" }}},\"indices\":${at + 2},\"material\":${slot}}")
         }
         // Create missing parents along the group path.
         let path = ""
@@ -225,6 +247,19 @@ fn export_glb(s: Scene) -> Vec<u8> {
         nodes.push("{\"name\":${json_text(segs[segs.len() - 1])},\"children\":[${id_list(groups.lookup(p).unwrap_or([]))}]}")
         groups.insert(parent, list)
     }
+    // Pictures in use, embedded once each.
+    let pics: Vec<u64> = []
+    let pic_json: Vec<str> = []
+    let tex_json: Vec<str> = []
+    for i in used {
+        for id in [s.materials[i].texture, s.materials[i].normal_map, s.materials[i].rough_map] {
+            if id == NO_IMAGE || pics.contains(id) { continue }
+            pic_json.push("{\"mimeType\":\"${s.images[id].mime}\",\"bufferView\":${views.len()}}")
+            tex_json.push("{\"source\":${pics.len()},\"sampler\":0}")
+            glb_view(mut views, mut bin, s.images[id].file, 0)
+            pics.push(id)
+        }
+    }
     let mats: Vec<str> = []
     let ext = ""
     for i in used {
@@ -236,9 +271,9 @@ fn export_glb(s: Scene) -> Vec<u8> {
         if m.ior != 1.5 { more.push("\"KHR_materials_ior\":{\"ior\":${m.ior}}") }
         if m.emissive_strength != 1.0 { more.push("\"KHR_materials_emissive_strength\":{\"emissiveStrength\":${m.emissive_strength}}") }
         for x in more { let key = x.split(":")[0].clone(); if !ext.contains(key) { if !ext.is_empty() { ext.push(",") }; ext.push(key) } }
-        mats.push("{\"name\":${json_text(m.name)},\"pbrMetallicRoughness\":{\"baseColorFactor\":[${c.x},${c.y},${c.z},${m.alpha}],\"metallicFactor\":${m.metallic},\"roughnessFactor\":${m.roughness}},\"emissiveFactor\":[${e.x},${e.y},${e.z}],\"doubleSided\":${m.double_sided}${if m.alpha < 1.0 { ",\"alphaMode\":\"BLEND\"" } else { "" }}${if more.is_empty() { "" } else { ",\"extensions\":{${std.text.join(more, ",")}}" }}}")
+        mats.push("{\"name\":${json_text(m.name)},\"pbrMetallicRoughness\":{\"baseColorFactor\":[${c.x},${c.y},${c.z},${m.alpha}],\"metallicFactor\":${m.metallic},\"roughnessFactor\":${m.roughness}${glb_ref("baseColorTexture", m.texture, pics)}${glb_ref("metallicRoughnessTexture", m.rough_map, pics)}}${glb_ref("normalTexture", m.normal_map, pics)},\"emissiveFactor\":[${e.x},${e.y},${e.z}],\"doubleSided\":${m.double_sided}${if m.alpha < 1.0 { ",\"alphaMode\":\"BLEND\"" } else { "" }}${if more.is_empty() { "" } else { ",\"extensions\":{${std.text.join(more, ",")}}" }}}")
     }
-    let json = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"sculta-blood\"},${if ext.is_empty() { "" } else { "\"extensionsUsed\":[${ext}]," }}\"scene\":0,\"scenes\":[{\"nodes\":[${id_list(groups.lookup("").unwrap_or([]))}]}],\"nodes\":[${std.text.join(nodes, ",")}],\"meshes\":[${std.text.join(meshes, ",")}],\"materials\":[${std.text.join(mats, ",")}],\"accessors\":[${std.text.join(accessors, ",")}],\"bufferViews\":[${std.text.join(views, ",")}],\"buffers\":[{\"byteLength\":${bin.len()}}]}"
+    let json = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"sculta-blood\"},${if ext.is_empty() { "" } else { "\"extensionsUsed\":[${ext}]," }}\"scene\":0,\"scenes\":[{\"nodes\":[${id_list(groups.lookup("").unwrap_or([]))}]}],\"nodes\":[${std.text.join(nodes, ",")}],\"meshes\":[${std.text.join(meshes, ",")}],\"materials\":[${std.text.join(mats, ",")}],${if pics.is_empty() { "" } else { "\"samplers\":[{\"magFilter\":9729,\"minFilter\":9987,\"wrapS\":10497,\"wrapT\":10497}],\"images\":[${std.text.join(pic_json, ",")}],\"textures\":[${std.text.join(tex_json, ",")}]," }}\"accessors\":[${std.text.join(accessors, ",")}],\"bufferViews\":[${std.text.join(views, ",")}],\"buffers\":[{\"byteLength\":${bin.len()}}]}"
     while json.len() % 4 != 0 { json.push(" ") }
     let out: Vec<u8> = []
     out.push_bytes("glTF")
@@ -252,6 +287,18 @@ fn export_glb(s: Scene) -> Vec<u8> {
     out.push(0u8)
     out.push_bytes(bin)
     out
+}
+
+// Append one buffer view, aligned to four bytes. Target 0 leaves it out.
+fn glb_view(mut views: Vec<str>, mut bin: Vec<u8>, data: [u8], target: u64) {
+    views.push("{\"buffer\":0,\"byteOffset\":${bin.len()},\"byteLength\":${data.len()}${if target == 0 { "" } else { ",\"target\":${target}" }}}")
+    bin.push_bytes(data)
+    while bin.len() % 4 != 0 { bin.push(0u8) }
+}
+
+fn glb_ref(key: str, id: u64, pics: Vec<u64>) -> str {
+    for i in 0..pics.len() { if pics[i] == id { return ",\"${key}\":{\"index\":${i}}" } }
+    ""
 }
 
 fn id_list(ids: Vec<u64>) -> str {
@@ -340,102 +387,6 @@ fn export_3mf(s: Scene) -> Vec<u8> fails { Bad } {
     ])
 }
 
-fn step_text(s: str) -> str { "'${s.replace("\\", "\\\\").replace("'", "''")}'" }
-
-struct Step { out: str, id: u64 }
-
-fn Step.add(mut s: Step, body: str) -> u64 {
-    s.id = s.id + 1
-    s.out.push("#")
-    std.text.push_u64(mut s.out, s.id)
-    s.out.push("=")
-    s.out.push(body)
-    s.out.push(";\n")
-    s.id
-}
-
-fn refs(ids: Vec<u64>) -> str {
-    let out = ""
-    for i in 0..ids.len() { if i > 0 { out.push(",") }; out.push("#"); std.text.push_u64(mut out, ids[i]) }
-    out
-}
-
-// AP214 faceted B-rep: one solid per outer shell, cavities as voids.
-fn export_step(s: Scene) -> str fails { Bad } {
-    let w = Step { out: "", id: 0 }
-    // Imperial units are written in millimeters.
-    let metric = s.unit == 1.0 || s.unit == 0.001 || s.unit == 0.01 || s.unit == 0.000001
-    let k = if metric { 1.0 } else { s.unit * 1000.0 }
-    let prefix = if s.unit == 1.0 { "$" } else if s.unit == 0.01 { ".CENTI." } else if s.unit == 0.000001 { ".MICRO." } else { ".MILLI." }
-    let app = w.add("APPLICATION_CONTEXT('automotive_design')")
-    let _ = w.add("APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#${app})")
-    let pc = w.add("PRODUCT_CONTEXT('',#${app},'mechanical')")
-    let dc = w.add("PRODUCT_DEFINITION_CONTEXT('part definition',#${app},'design')")
-    let len = w.add("(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(${prefix},.METRE.))")
-    let ang = w.add("(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($$,.RADIAN.))")
-    let sol = w.add("(NAMED_UNIT(*) SOLID_ANGLE_UNIT() SI_UNIT($$,.STERADIAN.))")
-    let tol = w.add("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.000001),#${len},'distance_accuracy_value','')")
-    let ctx = w.add("(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#${tol})) GLOBAL_UNIT_ASSIGNED_CONTEXT((#${len},#${ang},#${sol})) REPRESENTATION_CONTEXT('',''))")
-    let o = w.add("CARTESIAN_POINT('',(0.,0.,0.))")
-    let dz = w.add("DIRECTION('',(0.,0.,1.))")
-    let dx = w.add("DIRECTION('',(1.,0.,0.))")
-    let axes = w.add("AXIS2_PLACEMENT_3D('',#${o},#${dz},#${dx})")
-    for it in s.items {
-        let m = prepare_solid(it)?.scale(k)
-        let points: Vec<u64> = []
-        for p in m.positions { points.push(w.add("CARTESIAN_POINT('',(${xyz(p, ",")}))")) }
-        let (ids, n) = shells(m)
-        let outer: Vec<u64> = []
-        let holes: Vec<(u64, u64)> = []
-        let pieces: Vec<Mesh> = []
-        for _i in 0..n { pieces.push(Mesh { positions: m.positions.clone(), tris: [] }) }
-        for i in 0..m.tris.len() { pieces[ids[i]].tris.push(m.tris[i]) }
-        for i in 0..n {
-            if pieces[i].volume() > 0.0 { outer.push(i); continue }
-            // The smallest enclosing outer shell owns the cavity.
-            let best: f64 = 1e300
-            let owner: u64 = 0
-            for j in 0..n {
-                let v = pieces[j].volume()
-                if v > 0.0 && v < best && winding_number(pieces[j], m.positions[pieces[i].tris[0].a]) > 0.5 { best = v; owner = j }
-            }
-            holes.push((i, owner))
-        }
-        let shell_of = Vec.filled<u64>(n, 0)
-        for i in 0..n {
-            let faces: Vec<u64> = []
-            for t in pieces[i].tris {
-                // Void shells are written facing outward, then reversed.
-                let t2 = if pieces[i].volume() > 0.0 { t } else { Tri { a: t.a, b: t.c, c: t.b, mat: t.mat } }
-                let nrm = m.normal(t2).norm()
-                let tan = m.positions[t2.b].sub(m.positions[t2.a]).norm()
-                let l = w.add("POLY_LOOP('',(#${points[t2.a]},#${points[t2.b]},#${points[t2.c]}))")
-                let b = w.add("FACE_OUTER_BOUND('',#${l},.T.)")
-                let d1 = w.add("DIRECTION('',(${xyz(nrm, ",")}))")
-                let d2 = w.add("DIRECTION('',(${xyz(tan, ",")}))")
-                let ax = w.add("AXIS2_PLACEMENT_3D('',#${points[t2.a]},#${d1},#${d2})")
-                let pl = w.add("PLANE('',#${ax})")
-                faces.push(w.add("FACE_SURFACE('',(#${b}),#${pl},.T.)"))
-            }
-            shell_of[i] = w.add("CLOSED_SHELL('',(${refs(faces)}))")
-        }
-        let solids: Vec<u64> = [axes]
-        for i in outer {
-            let voids: Vec<u64> = []
-            for h in holes { if h.1 == i { voids.push(w.add("ORIENTED_CLOSED_SHELL('',*,#${shell_of[h.0]},.F.)")) } }
-            solids.push(if voids.is_empty() { w.add("FACETED_BREP(${step_text(it.name)},#${shell_of[i]})") } else { w.add("BREP_WITH_VOIDS(${step_text(it.name)},#${shell_of[i]},(${refs(voids)}))") })
-        }
-        let rep = w.add("FACETED_BREP_SHAPE_REPRESENTATION('',(${refs(solids)}),#${ctx})")
-        let pr = w.add("PRODUCT(${step_text(it.name)},${step_text(it.name)},'',(#${pc}))")
-        let _ = w.add("PRODUCT_RELATED_PRODUCT_CATEGORY('part',$$,(#${pr}))")
-        let fm = w.add("PRODUCT_DEFINITION_FORMATION('','',#${pr})")
-        let df = w.add("PRODUCT_DEFINITION('design','',#${fm},#${dc})")
-        let sh = w.add("PRODUCT_DEFINITION_SHAPE('','',#${df})")
-        let _ = w.add("SHAPE_DEFINITION_REPRESENTATION(#${sh},#${rep})")
-    }
-    "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('Faceted solid'),'2;1');\nFILE_NAME('model.step','',(''),(''),'sculta-blood','sculta-blood','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n${w.out}ENDSEC;\nEND-ISO-10303-21;\n"
-}
-
 test "number format" {
     assert fmt_f64(1.5) == "1.5" && fmt_f64(-0.25) == "-0.25" && fmt_f64(2.0) == "2.0" && fmt_f64(0.0000000001) == "0.0"
     assert fmt_f64(0.123456789) == "0.123456789" && fmt_f64(1.9999999999) == "2.0"
@@ -453,8 +404,15 @@ test "every mesh format reads back" {
     assert g.materials.len() == 2 && (g.materials[0].color.x - 0.8).abs() < 1e-3
 }
 
-test "step writes solids and voids" {
-    let s = run_ok("a = box(2) | cut(box(1))\nb = box(1, 1, 1, at=(5, 0, 0))")?.scene()
-    let t = std.text.from_utf8(export_scene(s, "step")?)?
-    assert t.contains("BREP_WITH_VOIDS") && t.contains("FACETED_BREP('b'") && t.contains("ORIENTED_CLOSED_SHELL")
+
+test "textured glb round trip" {
+    let s = Session.new()
+    s.files.insert("t.png", encode_png(2, 2, [255u8, 0u8, 0u8, 255u8, 0u8, 255u8, 0u8, 255u8, 0u8, 0u8, 255u8, 255u8, 9u8, 9u8, 9u8, 255u8]))
+    s.run("a = box(2) | cut(cyl(0.3, 5)) | uv_map(\"box\", scale=0.5) | mat(\"m\", texture=\"t.png\", normal_map=\"t.png\", rough_map=\"t.png\")")?
+    let r = import_file("x.glb", export_scene(s.scene(), "glb")?, 1.0)?
+    // The base picture and the normal map share one file.
+    assert r.images.len() == 2 && r.materials[0].texture == 0 && r.materials[0].normal_map == 0 && r.materials[0].rough_map == 1
+    assert r.images[0].rgba == s.images[0].rgba && is_closed_oriented(r.mesh)
+    for t in r.mesh.tris { assert t.has_uvs() }
+    assert export_obj(s.scene(), "x.mtl").contains("vt ") && export_mtl(s.scene(), "x").contains("map_Kd x_tex0.png")
 }

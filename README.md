@@ -27,14 +27,27 @@ assert section_loops(plaque, 4) == 5, "contour et quatre trous"
 
 L'entrée est un fichier `.sculta`, un maillage, `-` (stdin) ou un script en texte : `"box(2,1,1) | cut(cyl(0.3,2))"`. Comme dans Sculta, la **dernière pièce** est utilisée par défaut ; `--scene` les prend toutes. `./sculta_blood spec` affiche la référence du langage, `help` les options. D'autres scripts sont dans [`examples/`](examples).
 
+## Textures
+
+```text
+mur = box(5, 0.5, 2.4)
+  | uv_map("box", scale=0.8)
+  | mat("briques", texture="bricks.jpg", normal_map="bricks_normal.png", rough_map="bricks_rough.png")
+```
+
+![Textures](docs/textured.png)
+
+Modes de `uv_map` : `box`, `planar`, `fit` (image entière sur la pièce), `cylinder`, `sphere` ; `scale` est en répétitions par unité. Sans placement, `box` est utilisé. Les chemins sont relatifs au script et doivent y figurer en clair.
+
 ## Fonctions
 
 - **Modélisation** : 20 primitives, profils 2D (congés, offset, booléens), lofts, balayages, lathe, filetages, engrenages, texte, enveloppe convexe, Bézier/NURBS.
 - **Opérations** : booléens francs ou lissés, `bevel` (chanfrein et congé), `shell`, `extrude`, `inset`, `deform`, `subsurf`, `mirror`, `array`, `radial`, `bisect`, `repair`, `remesh`.
 - **Script** : variables, macros `def`, listes en compréhension, unités, `assert`, contrôles de jeu et de collision. Un script en échec laisse la session intacte et indique la ligne et la cause.
+- **Textures** : images PNG et JPEG avec relief (`normal_map`) et rugosité (`rough_map`), placées par `uv_map` ou dépliées par `unwrap`. Elles suivent la pièce à travers les booléens et les déplacements.
 - **Rendu CPU** : lancer de rayons multithread. Aperçu sans bruit, ou path tracing avec `--samples` : verre, métaux, émission, éclairage `.hdr` avec `--env`, fond transparent, vues normées et planche 4 vues.
 - **Rendu GPU** : wgpu avec MSAA et ombres, même caméra et mêmes matériaux que le CPU ; fenêtre interactive (`view`) ou image (`gpu`).
-- **Export** : GLB (matériaux, groupes, normales), OBJ + MTL, STL, 3MF (couleurs), STEP, PLY, OFF, plan coté SVG.
+- **Export** : GLB (matériaux, textures, groupes, normales), OBJ + MTL + textures, STL, 3MF (couleurs), STEP (surfaces exactes), PLY, OFF, plan coté SVG.
 - **Import** avec `load("…")` : GLB, OBJ, STL, 3MF, PLY, OFF.
 - **Contrôle** : `lint` signale parois fines, chevauchements et pièces flottantes.
 
@@ -74,7 +87,7 @@ const glb = sculta.exportMesh("a = box(1) | cut(cyl(0.2, 2))", "glb");
 const png = sculta.renderPng("a = box(1)", { width: 640, height: 480 });
 ```
 
-`load()` n'est pas disponible dans le module WASM.
+Les fichiers lus par `load()` ou `texture=` se passent en option : `{ files: { "bois.jpg": octets } }`.
 
 ## Architecture
 
@@ -86,13 +99,18 @@ const png = sculta.renderPng("a = box(1)", { width: 640, height: 480 });
 
 Les booléens créent chaque point d'intersection une seule fois et le partagent par index entre les triangles voisins : le résultat est fermé par construction. Les points plus proches que 10⁻⁸ de la taille du modèle sont confondus. Quand deux solides ne se touchent que par une arête ou un sommet, le second est décalé de quelques millionièmes pour obtenir un solide valide.
 
+## STEP
+
+L'export suit la surface exacte de chaque face à travers les booléens, `bevel`, `shell` et les déplacements, puis écrit de vraies faces et arêtes (cercles, droites, courbes) en millimètres. Un perçage de rayon 4 est donc un cylindre de rayon 4 dans votre logiciel de CAO, et non 32 facettes.
+
 ## Limites
 
-- Les surfaces sont facettées, y compris en STEP (pas de cylindre analytique).
+- Les pièces sont des maillages. À l'export STEP, cylindres, cônes, sphères, tores et congés redeviennent des surfaces exactes si `segs` vaut 16 ou plus. Filetages, engrenages, lofts, tubes et formes déformées restent à facettes planes. Une pièce trop complexe à reconstruire est écrite en facettes, avec un message ; augmenter `segs` aide souvent.
 - Un congé dont le rayon dépasse les détails voisins est refusé. Sur `bevel(all)`, les coins sont l'intersection des congés d'arêtes, pas une sphère.
 - Les booléens lissés et `remesh` passent par une grille de voxels : les arêtes vives s'adoucissent.
 - Fenêtre `view` : macOS seulement. Sur GPU, le verre est une simple transparence.
-- Absents par rapport à Sculta : UV et textures image, `decimate`, `sheet`, `heightfield`, engrenages coniques et à vis, `pivot`, dialecte compact, import STEP/DXF/SVG, export USD/DAE/FBX.
+- JPEG progressif et PNG entrelacé refusés. Les textures ne sont pas écrites en 3MF, PLY ni OFF.
+- Absents par rapport à Sculta : couleurs par sommet, texture d'émission, `decimate`, `sheet`, `heightfield`, engrenages coniques et à vis, `pivot`, dialecte compact, import STEP/DXF/SVG, export USD/DAE/FBX.
 
 ## Licence
 

@@ -38,6 +38,8 @@ pub struct Session {
     history: Vec<State>
     // Files the script may load, by the path written in the script.
     files: Map<str, Vec<u8>>
+    // Decoded textures, kept outside State so that undo does not copy them.
+    images: Vec<Image>
     notes: Vec<str>
     steps: u64
     depth: u64
@@ -46,7 +48,7 @@ pub struct Session {
 pub fn Session.new() -> Session {
     Session {
         st: State { vars: Map.new(), parts: [], macros: Map.new(), materials: [default_material()], camera: .None, sun: .None, unit: 1.0, smooth: 35.0, last: "" }
-        marks: [], history: [], files: Map.new(), notes: [], steps: 0, depth: 0
+        marks: [], history: [], files: Map.new(), images: [], notes: [], steps: 0, depth: 0
     }
 }
 
@@ -93,7 +95,7 @@ pub fn Session.part(s: Session, name: str) -> Option<Item> {
 fn Session.scene_with(s: Session, names: Vec<str>) -> Scene {
     let items: Vec<Item> = []
     for n in names { if s.part(n) is .Some(it) { items.push(it.clone()) } }
-    Scene { items, materials: s.st.materials.clone(), camera: s.st.camera, sun: s.st.sun, unit: s.st.unit }
+    Scene { items, materials: s.st.materials.clone(), images: s.images.clone(), camera: s.st.camera, sun: s.st.sun, unit: s.st.unit }
 }
 
 // Every named part, without `_` helpers.
@@ -106,7 +108,9 @@ pub fn Session.target(s: Session) -> Scene {
     s.scene_with(names)
 }
 
-// Paths used in load("...") calls, to be read by the host.
+const TEXTURE_WORDS: str = " texture map base_color_texture normal_map rough_map "
+
+// Paths used in load("...") and texture="...", to be read by the host.
 pub fn script_files(src: str) -> Vec<str> fails { Bad } {
     let lx = lex(src)?
     let out: Vec<str> = []
@@ -114,6 +118,7 @@ pub fn script_files(src: str) -> Vec<str> fails { Bad } {
         if lx.toks[i] is .Text { s } {
             if lx.toks[i - 1] is .Sym { s: p } {
                 if p == "(" && lx.toks[i - 2] is .Name { s: f } { if f == "load" || f == "import" { out.push(s.clone()) } }
+                if p == "=" && lx.toks[i - 2] is .Name { s: f } { if TEXTURE_WORDS.contains(" ${f} ") { out.push(s.clone()) } }
             }
         }
     }
@@ -583,7 +588,7 @@ fn Session.call(mut s: Session, name: str, move a: Args, subject: Option<Value>)
     fail unknown_function(name)
 }
 
-const FUNCTIONS: str = "box cyl cone sphere ellipsoid capsule icosphere torus revolve arc_tube tube extrude2d pipe gear loft facets thread sweep text3d hull rect2d circle2d ellipse2d slot2d regpoly2d fillet2d chamfer2d offset2d union2d cut2d intersect2d text2d bezier nurbs add cut intersect union smooth_add smooth_cut smooth_intersect bevel shell solidify extrude inset subsurf move rot scale align align_z0 on mirror array radial mat color smooth flat deform bisect repair remesh group inst load camera sun units assert volume surface_area size_x size_y size_z section section_loops section_area clearance grounded connected swing_clear slide_clear checkpoint rollback undo del sin cos tan asin acos atan atan2 sqrt abs floor ceil round min max clamp pow rand len sum range deg rad exp log"
+const FUNCTIONS: str = "box cyl cone sphere ellipsoid capsule icosphere torus revolve arc_tube tube extrude2d pipe gear loft facets thread sweep text3d hull rect2d circle2d ellipse2d slot2d regpoly2d fillet2d chamfer2d offset2d union2d cut2d intersect2d text2d bezier nurbs add cut intersect union smooth_add smooth_cut smooth_intersect bevel shell solidify extrude inset subsurf move rot scale align align_z0 on mirror array radial mat color smooth flat deform bisect repair remesh group inst uv_map box_uv unwrap load camera sun units assert volume surface_area size_x size_y size_z section section_loops section_area clearance grounded connected swing_clear slide_clear checkpoint rollback undo del sin cos tan asin acos atan atan2 sqrt abs floor ceil round min max clamp pow rand len sum range deg rad exp log"
 
 fn unknown_function(name: str) -> Bad {
     let near = ""
@@ -848,14 +853,8 @@ fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fa
     } else if name == "capsule" {
         let b = bind(name, "r|radius h|height|len|length segs|segments", a)?
         let r = b.positive(0)?
-        let half = b.positive(1)? / 2.0 - r
-        if half < 0.0 { fail Bad { msg: "capsule(): 'h' must be at least twice 'r'" } }
-        let n = b.count(2, 32, 4, 512)?
-        let prof: Vec<Vec2> = [v2(0.0, -half - r)]
-        for i in 1..=n / 4 { let t = std.f64.HALF_PI * (i.to_f64() / (n / 4).to_f64() - 1.0); prof.push(v2(r * t.cos(), -half + r * t.sin())) }
-        for i in 0..n / 4 { let t = std.f64.HALF_PI * i.to_f64() / (n / 4).to_f64(); prof.push(v2(r * t.cos(), half + r * t.sin())) }
-        prof.push(v2(0.0, half + r))
-        m = revolve_mesh(prof, n)
+        if b.positive(1)? < 2.0 * r { fail Bad { msg: "capsule(): 'h' must be at least twice 'r'" } }
+        m = capsule_mesh(r, b.positive(1)?, b.count(2, 32, 4, 512)?)
     } else if name == "icosphere" {
         let b = bind(name, "r|radius subdiv|subdivisions|level|levels", a)?
         m = icosphere_mesh(b.positive(0)?, b.count(1, 1, 0, 5)?)
@@ -965,8 +964,18 @@ fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fa
         if b.vals[1].is_some() && !path.ends_with(".glb") && b.flag(1, false)? { got.mesh = got.mesh.rotate(0, 90.0) }
         m = got.mesh
         let ids: Vec<u64> = []
-        for q in got.materials { ids.push(add_material(mut s.st.materials, q)) }
+        let base = s.images.len()
+        if base + got.images.len() > 64 { fail Bad { msg: "a session is limited to 64 textures" } }
+        for q in got.images { let im = q.clone(); im.name = "${path}#${s.images.len() - base}"; s.images.push(im) }
+        for q in got.materials {
+            let k = q.clone()
+            if k.texture != NO_IMAGE { k.texture = k.texture + base }
+            if k.normal_map != NO_IMAGE { k.normal_map = k.normal_map + base }
+            if k.rough_map != NO_IMAGE { k.rough_map = k.rough_map + base }
+            ids.push(add_material(mut s.st.materials, k))
+        }
         for i in 0..m.tris.len() { m.tris[i].mat = ids[m.tris[i].mat] }
+        fill_uvs(mut m, s.st.materials)
     }
     if axis != 2 { m = axis_turn(m, axis) }
     if rot is .Some(r) { m = turn(m, to_vec3(r, "${name}(): 'rot'")?) }
@@ -1023,7 +1032,7 @@ fn Bound.unit_range(b: Bound, i: u64, d: f64) -> f64 fails { Bad } {
 
 // Operators on a solid. The subject keeps its group and shading settings.
 fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Option<Value> fails { Bad } {
-    let known = " add union cut sub diff intersect smooth_add sadd smooth_cut scut smooth_intersect sintersect bevel shell solidify extrude inset subsurf subdiv move translate rot rotate scale align align_z0 on place_on mirror array pattern_linear radial pattern_radial mat material color smooth flat deform bisect repair remesh group inst instance "
+    let known = " add union cut sub diff intersect smooth_add sadd smooth_cut scut smooth_intersect sintersect bevel shell solidify extrude inset subsurf subdiv move translate rot rotate scale align align_z0 on place_on mirror array pattern_linear radial pattern_radial mat material color smooth flat deform bisect repair remesh group inst instance uv_map box_uv unwrap uv "
     if !known.contains(" ${name} ") { return .None }
     let part = s.as_part(sub, "${name}()")?
     let m = part.mesh.clone()
@@ -1115,16 +1124,19 @@ fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Optio
         for k in 0..n { list.push(m.translate(out).rotate(i, 360.0 * k.to_f64() / n.to_f64())) }
         part.mesh = union_all(list)?
     } else if name == "mat" || name == "material" {
-        let b = bind(name, "name color metallic|m roughness|r alpha|opacity|a emissive emissive_strength transmission ior double_sided faces pattern scale", a)?
-        let shade: (Vec3, f64) = if b.vals[1] is .Some(v) { parse_color(v, b.what(1))? } else { (v3(0.78, 0.80, 0.84), 1.0) }
+        let b = bind(name, "name color metallic|m roughness|r alpha|opacity|a emissive emissive_strength transmission ior double_sided faces pattern scale texture|map|base_color_texture normal_map rough_map", a)?
+        let texture = s.image(b, 13, "")?
+        let normal_map = s.image(b, 14, "")?
+        let rough_map = s.image(b, 15, "rough")?
+        let shade: (Vec3, f64) = if b.vals[1] is .Some(v) { parse_color(v, b.what(1))? } else if texture != NO_IMAGE { (v3(1.0, 1.0, 1.0), 1.0) } else { (v3(0.78, 0.80, 0.84), 1.0) }
         let (color, alpha) = shade
         let pattern = b.text(11, "")?
         if !pattern.is_empty() && pattern != "wood" && pattern != "checker" { fail Bad { msg: "mat(): 'pattern' must be \"wood\" or \"checker\"" } }
         let id = add_material(mut s.st.materials, Material {
-            name: b.text(0, "mat")?, color, alpha: b.unit_range(4, alpha)?, metallic: b.unit_range(2, 0.0)?, roughness: b.unit_range(3, 0.5)?
+            name: b.text(0, "mat")?, color, alpha: b.unit_range(4, alpha)?, metallic: b.unit_range(2, 0.0)?, roughness: b.unit_range(3, if rough_map != NO_IMAGE { 1.0 } else { 0.5 })?
             emissive: if b.vals[5] is .Some(v) { parse_color(v, b.what(5))?.0 } else { Vec3.zero() }
             emissive_strength: b.at_least_zero(6, 1.0)?, transmission: b.unit_range(7, 0.0)?, ior: b.num_or(8, 1.5)?, double_sided: b.flag(9, false)?
-            pattern, pattern_scale: if b.vals[12].is_some() { b.positive(12)? } else { 1.0 }
+            texture, normal_map, rough_map, pattern, pattern_scale: if b.vals[12].is_some() { b.positive(12)? } else { 1.0 }
         })
         paint(mut part.mesh, b.text(10, "all")?, id)?
     } else if name == "color" {
@@ -1149,6 +1161,16 @@ fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Optio
         let b = bind(name, "normal offset clear_inner", a)?
         part.mesh = bisect_solid(m, if b.vals[0] is .Some(v) { to_vec3(v, b.what(0))? } else { unit_axis(2) }, b.num_or(1, 0.0)?, b.flag(2, false)?)?
         if part.mesh.tris.is_empty() { fail Bad { msg: "bisect() leaves nothing of the solid" } }
+    } else if name == "uv_map" || name == "box_uv" {
+        let axis = a.pull("axis")
+        let i = if axis is .Some(v) { axis_index(if v is .Text { s: t } { t.clone() } else { "" }, "${name}(): 'axis'")? } else { 2 }
+        let b = bind(name, if name == "box_uv" { "scale|s" } else { "mode scale" }, a)?
+        let k = b.params.len() - 1
+        let scale = if b.vals[k].is_some() { b.positive(k)? } else { 1.0 }
+        map_uvs(mut part.mesh, if name == "box_uv" { "box" } else { b.text(0, "box")? }, i, scale)?
+    } else if name == "unwrap" || name == "uv" {
+        let b = bind(name, "angle margin", a)?
+        unwrap_uvs(mut part.mesh, std.f64.clamp(b.num_or(0, 45.0)?, 1.0, 89.0), std.f64.clamp(b.num_or(1, 0.01)?, 0.0, 0.2))
     } else if name == "repair" {
         let b = bind(name, "weld_tol|tol fill_holes", a)?
         part.mesh = repair_mesh(m, b.at_least_zero(0, 0.0)?, b.flag(1, true)?)
@@ -1166,9 +1188,25 @@ fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Optio
         part.mesh = Mesh.empty()
         for p in placements(b.vals[0].clone(), b.what(0))? { part.mesh.append(one.translate(p)) }
     }
+    fill_uvs(mut part.mesh, s.st.materials)
     if part.mesh.tris.len() > 1000000 { fail Bad { msg: "${name}() creates more than 1000000 faces" } }
     if !valid_coordinates(part.mesh) { fail Bad { msg: "${name}() moves geometry outside the supported range" } }
     .Some(Value.Solid { p: part })
+}
+
+// Image index of a texture argument, decoded once per path and use.
+fn Session.image(mut s: Session, b: Bound, i: u64, role: str) -> u64 fails { Bad } {
+    let path = b.text(i, "")?
+    if path.is_empty() { return NO_IMAGE }
+    let name = "${role}${if role.is_empty() { "" } else { ":" }}${path}"
+    for k in 0..s.images.len() { if s.images[k].name == name { return k } }
+    if s.images.len() >= 64 { fail Bad { msg: "a session is limited to 64 textures" } }
+    let .Some(bytes) = s.files.lookup(path) else { fail Bad { msg: "${b.what(i)}: cannot read '${path}' (texture paths must be plain text in the script)" } }
+    let m = decode_image(path, bytes)?
+    if role == "rough" { m = m.as_roughness() }
+    m.name = name
+    s.images.push(m)
+    s.images.len() - 1
 }
 
 fn paint(mut m: Mesh, sel: str, id: u64) fails { Bad } {

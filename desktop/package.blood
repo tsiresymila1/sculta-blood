@@ -1,6 +1,6 @@
 Package {
     name: "sculta_desktop"
-    version: "0.2.0"
+    version: "0.3.0"
     deps: [
         Dep { name: "sculta_core", source: .Path { path: "../core" } }
     ]
@@ -9,7 +9,7 @@ Package {
             "sculta_sdl_init_video", "sculta_sdl_quit",
             "sculta_create_window", "sculta_destroy_window",
             "sculta_poll_view", "sculta_delay",
-            "sculta_wgpu_init", "sculta_wgpu_set_texture", "sculta_wgpu_render_frame",
+            "sculta_wgpu_init", "sculta_wgpu_set_images", "sculta_wgpu_render_frame",
             "sculta_wgpu_capture", "sculta_wgpu_shutdown"
         ]
         macos: Link {

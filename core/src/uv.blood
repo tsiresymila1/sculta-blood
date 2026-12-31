@@ -1,0 +1,173 @@
+namespace sculta_core
+
+// Texture placement. Coordinates belong to the faces, so they follow later
+// moves and survive booleans.
+
+// Axes of the picture on a face pointing along `n`: upright on walls.
+fn box_axes(n: Vec3) -> (Vec3, Vec3) {
+    let k = n.main_axis()
+    let up = n.at(k) >= 0.0
+    if k == 0 { (v3(0.0, if up { 1.0 } else { -1.0 }, 0.0), v3(0.0, 0.0, 1.0)) } else if k == 1 { (v3(if up { -1.0 } else { 1.0 }, 0.0, 0.0), v3(0.0, 0.0, 1.0)) } else { (v3(1.0, 0.0, 0.0), v3(0.0, if up { 1.0 } else { -1.0 }, 0.0)) }
+}
+
+fn box_uv(m: Mesh, t: Tri, scale: f64) -> Uvs {
+    let (x, y) = box_axes(m.normal(t))
+    Uvs { a: flat_uv(m.positions[t.a], x, y, scale), b: flat_uv(m.positions[t.b], x, y, scale), c: flat_uv(m.positions[t.c], x, y, scale) }
+}
+
+// The offset keeps a face at the origin distinct from "no coordinates".
+fn flat_uv(p: Vec3, x: Vec3, y: Vec3, scale: f64) -> Vec2 { v2(p.dot(x) * scale + 1.0, p.dot(y) * scale + 1.0) }
+
+// Faces of a textured material that have no coordinates get a box mapping.
+pub fn fill_uvs(mut m: Mesh, mats: Vec<Material>) {
+    for i in 0..m.tris.len() {
+        let t = m.tris[i]
+        if mats[t.mat].textured() && !t.has_uvs() { m.tris[i].uv = box_uv(m, t, mats[t.mat].pattern_scale) }
+    }
+}
+
+pub fn map_uvs(mut m: Mesh, mode: str, axis: u64, scale: f64) fails { Bad } {
+    let b = m.bounds()
+    let c = b.center()
+    let dir = unit_axis(axis)
+    let (px, py) = box_axes(if axis == 1 { dir.neg() } else { dir })
+    let size = v2(std.f64.max(b.size().dot(px).abs(), 1e-300), std.f64.max(b.size().dot(py).abs(), 1e-300))
+    let side = unit_axis((axis + 1) % 3)
+    let other = unit_axis((axis + 2) % 3)
+    // Whole repeats around, so the picture closes on itself.
+    let around = b.size().dot(side) * std.f64.PI
+    let turns = if mode == "sphere" { std.f64.max(scale.round(), 1.0) } else { std.f64.max((around * scale).round(), 1.0) }
+    for i in 0..m.tris.len() {
+        let t = m.tris[i]
+        let cap = mode == "cylinder" && m.normal(t).norm().dot(dir).abs() > 0.9
+        if mode == "box" || cap { m.tris[i].uv = box_uv(m, t, scale); continue }
+        let q: Vec<Vec2> = []
+        let mid = m.positions[t.a].add(m.positions[t.b]).add(m.positions[t.c]).scale(1.0 / 3.0).sub(c)
+        let home = std.f64.atan2(mid.dot(other), mid.dot(side)) / std.f64.TAU
+        for v in [t.a, t.b, t.c] {
+            let p = m.positions[v]
+            let d = p.sub(c)
+            if mode == "planar" { q.push(flat_uv(p, px, py, scale)) } else if mode == "fit" {
+                q.push(v2(d.dot(px) / size.x + 0.5, d.dot(py) / size.y + 0.5))
+            } else {
+                let r = v2(d.dot(side), d.dot(other)).len()
+                // Points on the axis take the direction of their face, and the
+                // seam is crossed towards the face centre.
+                let u = if r < 1e-9 * b.size().len() { home } else { std.f64.atan2(d.dot(other), d.dot(side)) / std.f64.TAU }
+                u = u - (u - home).round()
+                let h = if mode == "cylinder" { p.dot(dir) * scale + 1.0 } else if mode == "sphere" { (std.f64.atan2(d.dot(dir), r) / std.f64.PI + 0.5) * turns } else { fail Bad { msg: "unknown mapping '${mode}' (box, planar, fit, cylinder, sphere)" } }
+                q.push(v2((u + 0.5) * turns, h))
+            }
+        }
+        m.tris[i].uv = Uvs { a: q[0], b: q[1], c: q[2] }
+    }
+}
+
+// Flatten the surface into separate charts packed in the unit square.
+pub fn unwrap_uvs(mut m: Mesh, angle: f64, margin: f64) {
+    let lim = deg_to_rad(angle).cos()
+    let normals: Vec<Vec3> = []
+    let order: Vec<u64> = []
+    for i in 0..m.tris.len() { normals.push(m.normal(m.tris[i])); order.push(i) }
+    order.sort_by({ (a: u64, b: u64) -> std.Ordering => order_f64(normals[b].len(), normals[a].len()) })
+    let near: Map<(u64, u64), Vec<u64>> = Map.new()
+    for i in 0..m.tris.len() {
+        let t = m.tris[i]
+        for k in [edge_key(t.a, t.b), edge_key(t.b, t.c), edge_key(t.c, t.a)] {
+            let l: Vec<u64> = near.remove(k).unwrap_or([])
+            l.push(i)
+            near.insert(k, l)
+        }
+    }
+    let chart = Vec.filled<u64>(m.tris.len(), NONE)
+    let boxes: Vec<(Vec2, Vec2)> = []
+    for s in order {
+        if chart[s] != NONE { continue }
+        let id = boxes.len()
+        let n = normals[s].norm()
+        let (bx, _by) = box_axes(n)
+        let y = n.cross(bx).norm()
+        let x = y.cross(n)
+        let lo = v2(1e300, 1e300)
+        let hi = v2(-1e300, -1e300)
+        chart[s] = id
+        let queue: Vec<u64> = [s]
+        let head: u64 = 0
+        while head < queue.len() {
+            let i = queue[head]
+            head = head + 1
+            let t = m.tris[i]
+            let q: Vec<Vec2> = []
+            for v in [t.a, t.b, t.c] {
+                let p = v2(m.positions[v].dot(x), m.positions[v].dot(y))
+                lo = v2(std.f64.min(lo.x, p.x), std.f64.min(lo.y, p.y))
+                hi = v2(std.f64.max(hi.x, p.x), std.f64.max(hi.y, p.y))
+                q.push(p)
+            }
+            m.tris[i].uv = Uvs { a: q[0], b: q[1], c: q[2] }
+            for k in [edge_key(t.a, t.b), edge_key(t.b, t.c), edge_key(t.c, t.a)] {
+                let .Some(l) = near.get_view(k) else { continue }
+                for j in l { if chart[j] == NONE && normals[j].norm().dot(n) >= lim { chart[j] = id; queue.push(j) } }
+            }
+        }
+        boxes.push((lo, hi))
+    }
+    // Shelves of falling height.
+    let area: f64 = 0.0
+    let widest: f64 = 0.0
+    let rank: Vec<u64> = []
+    for i in 0..boxes.len() {
+        let d = boxes[i].1.sub(boxes[i].0)
+        area = area + d.x * d.y
+        widest = std.f64.max(widest, d.x)
+        rank.push(i)
+    }
+    rank.sort_by({ (a: u64, b: u64) -> std.Ordering => order_f64(boxes[b].1.y - boxes[b].0.y, boxes[a].1.y - boxes[a].0.y) })
+    let pad = margin * area.sqrt()
+    let width = std.f64.max(area.sqrt() * 1.15, widest + 2.0 * pad)
+    let at = Vec.filled<Vec2>(boxes.len(), v2(0.0, 0.0))
+    let x = pad
+    let y = pad
+    let tall: f64 = 0.0
+    for i in rank {
+        let d = boxes[i].1.sub(boxes[i].0)
+        if x + d.x + pad > width && x > pad { x = pad; y = y + tall + pad; tall = 0.0 }
+        at[i] = v2(x, y).sub(boxes[i].0)
+        x = x + d.x + pad
+        tall = std.f64.max(tall, d.y)
+    }
+    let k = 1.0 / std.f64.max(width, y + tall + pad)
+    for i in 0..m.tris.len() {
+        let u = m.tris[i].uv
+        let o = at[chart[i]]
+        m.tris[i].uv = Uvs { a: u.a.add(o).scale(k), b: u.b.add(o).scale(k), c: u.c.add(o).scale(k) }
+    }
+}
+
+test "unwrap stays in the unit square without overlap" {
+    let m = box_mesh(1.0, 2.0, 3.0)
+    unwrap_uvs(mut m, 45.0, 0.01)
+    let sum: f64 = 0.0
+    for t in m.tris {
+        for q in [t.uv.a, t.uv.b, t.uv.c] { assert q.x >= 0.0 && q.x <= 1.0 && q.y >= 0.0 && q.y <= 1.0 }
+        let a = orient2(t.uv.a, t.uv.b, t.uv.c)
+        assert a > 0.0
+        sum = sum + a / 2.0
+    }
+    assert sum > 0.4 && sum < 1.0
+}
+
+test "coordinates survive booleans" {
+    let m = box_mesh(2.0, 2.0, 2.0)
+    map_uvs(mut m, "box", 2, 0.5)?
+    let r = boolean(m, cyl_mesh(0.4, 3.0, 24).translate(v3(0.2, 0.1, 0.0)), .Difference)?
+    let seen: u64 = 0
+    for t in r.tris {
+        let n = r.normal(t).norm()
+        if n.x.abs() + n.y.abs() + n.z.abs() > 1.0001 || !t.has_uvs() { continue }
+        let want = box_uv(r, t, 0.5)
+        assert want.a.sub(t.uv.a).len() < 1e-9 && want.b.sub(t.uv.b).len() < 1e-9 && want.c.sub(t.uv.c).len() < 1e-9
+        seen = seen + 1
+    }
+    assert seen > 20
+}

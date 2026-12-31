@@ -73,7 +73,36 @@ pub fn sphere_mesh(r: f64, segs: u64, rings: u64) -> Mesh {
         let a = std.f64.PI * (i.to_f64() / rings.to_f64() - 0.5)
         prof.push(v2(if i == 0 || i == rings { 0.0 } else { r * a.cos() }, r * a.sin()))
     }
-    revolve_mesh(prof, segs)
+    let m = revolve_mesh(prof, segs)
+    one_surf(mut m, turned_surf(.Sphere, Vec3.zero(), r, 0.0, segs), segs)
+    m
+}
+
+// Cylinder of total height h with round ends.
+pub fn capsule_mesh(r: f64, h: f64, segs: u64) -> Mesh {
+    let half = h / 2.0 - r
+    let q = segs / 4
+    let prof: Vec<Vec2> = [v2(0.0, -half - r)]
+    for i in 1..=q { let t = std.f64.HALF_PI * (i.to_f64() / q.to_f64() - 1.0); prof.push(v2(if i == q { r } else { r * t.cos() }, -half + r * t.sin())) }
+    for i in 0..q { let t = std.f64.HALF_PI * i.to_f64() / q.to_f64(); prof.push(v2(if i == 0 { r } else { r * t.cos() }, half + r * t.sin())) }
+    prof.push(v2(0.0, half + r))
+    let m = revolve_mesh(prof, segs)
+    m.forget_surfs()
+    if segs < 16 { return m }
+    for i in 0..m.tris.len() {
+        let t = m.tris[i]
+        let z = (m.positions[t.a].z + m.positions[t.b].z + m.positions[t.c].z) / 3.0
+        m.tris[i].surf = m.add_surf(if z.abs() < half { turned_surf(.Cylinder, Vec3.zero(), r, 0.0, segs) } else { turned_surf(.Sphere, v3(0.0, 0.0, half * std.f64.signum(z)), r, 0.0, segs) })
+    }
+    m
+}
+
+// Replace the bands of a revolved mesh by the smooth surface they follow.
+fn one_surf(mut m: Mesh, s: Surf, segs: u64) {
+    m.forget_surfs()
+    if segs < 16 { return }
+    let tag = m.add_surf(s)
+    for i in 0..m.tris.len() { m.tris[i].surf = tag }
 }
 
 // Lathe a profile of (radius, z) around Z. An open profile closes along the
@@ -104,11 +133,19 @@ pub fn revolve_mesh(profile: Vec<Vec2>, segs: u64) -> Mesh {
         let axis0 = prof[j].x <= 0.0
         let axis1 = prof[k].x <= 0.0
         if axis0 && axis1 { continue }
+        let first = m.tris.len()
         for i in 0..segs {
             let e = (i + 1) % segs
             if axis0 { m.face(start[j], start[k] + e, start[k] + i) }
             else if axis1 { m.face(start[j] + i, start[j] + e, start[k]) }
             else { m.quad(start[j] + i, start[j] + e, start[k] + e, start[k] + i) }
+        }
+        // Few facets mean a deliberately flat-sided solid.
+        let dz = prof[k].y - prof[j].y
+        if segs >= 16 && dz != 0.0 {
+            let slope = (prof[k].x - prof[j].x) / dz
+            let tag = m.add_surf(if prof[k].x == prof[j].x { turned_surf(.Cylinder, Vec3.zero(), prof[j].x, 0.0, segs) } else { turned_surf(.Cone, v3(0.0, 0.0, prof[j].y), prof[j].x, slope, segs) })
+            for i in first..m.tris.len() { m.tris[i].surf = tag }
         }
     }
     if m.volume() < 0.0 { m.flip() }
@@ -127,6 +164,17 @@ pub fn icosphere_mesh(r: f64, levels: u64) -> Mesh {
     m
 }
 
+// Four children of a face, given its edge midpoints.
+fn split_four(t: Tri, q: Vec<u64>, mut out: Mesh) {
+    let x = t.uv.a.add(t.uv.b).scale(0.5)
+    let y = t.uv.b.add(t.uv.c).scale(0.5)
+    let z = t.uv.c.add(t.uv.a).scale(0.5)
+    out.tris.push(Tri { a: t.a, b: q[0], c: q[2], mat: t.mat, uv: Uvs { a: t.uv.a, b: x, c: z } })
+    out.tris.push(Tri { a: q[0], b: t.b, c: q[1], mat: t.mat, uv: Uvs { a: x, b: t.uv.b, c: y } })
+    out.tris.push(Tri { a: q[2], b: q[1], c: t.c, mat: t.mat, uv: Uvs { a: z, b: y, c: t.uv.c } })
+    out.tris.push(Tri { a: q[0], b: q[1], c: q[2], mat: t.mat, uv: Uvs { a: x, b: y, c: z } })
+}
+
 // Split every triangle in four at its edge midpoints.
 pub fn split_midpoints(m: Mesh) -> Mesh {
     let out = Mesh { positions: m.positions.clone(), tris: [] }
@@ -139,10 +187,7 @@ pub fn split_midpoints(m: Mesh) -> Mesh {
             if id == out.positions.len() { out.positions.push(m.positions[e.0].lerp(m.positions[e.1], 0.5)); mid.insert(k, id) }
             q.push(id)
         }
-        out.tris.push(Tri { a: t.a, b: q[0], c: q[2], mat: t.mat })
-        out.tris.push(Tri { a: q[0], b: t.b, c: q[1], mat: t.mat })
-        out.tris.push(Tri { a: q[2], b: q[1], c: t.c, mat: t.mat })
-        out.tris.push(Tri { a: q[0], b: q[1], c: q[2], mat: t.mat })
+        split_four(t, q, mut out)
     }
     out
 }
@@ -150,7 +195,12 @@ pub fn split_midpoints(m: Mesh) -> Mesh {
 pub fn torus_mesh(big: f64, small: f64, segs: u64, rings: u64) -> Mesh {
     let prof = arc_points(v2(big, 0.0), small, 0.0, std.f64.TAU, rings, false)
     prof.push(prof[0])
-    revolve_mesh(prof, segs)
+    let m = revolve_mesh(prof, segs)
+    let s = turned_surf(.Torus, Vec3.zero(), big, small, segs)
+    s.sv = std.f64.TAU / rings.to_f64()
+    s.cv = rings / 2
+    one_surf(mut m, s, if rings < 12 { 0 } else { segs })
+    m
 }
 
 // Sweep a counter-clockwise profile along a path with a parallel-transported

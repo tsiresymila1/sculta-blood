@@ -107,7 +107,7 @@ fn handle(mut s: sculta_core.Session, line: str, root: str) -> str needs { std.s
     let method = get_text(v, "method", "")
     let p = get(v, "params").unwrap_or(std.json.Value.Null)
     let result = if method == "initialize" {
-        "{\"protocolVersion\":${sculta_core.json_text(get_text(p, "protocolVersion", "2024-11-05"))},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"sculta-blood\",\"version\":\"0.2.0\"}}"
+        "{\"protocolVersion\":${sculta_core.json_text(get_text(p, "protocolVersion", "2024-11-05"))},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"sculta-blood\",\"version\":\"0.3.0\"}}"
     } else if method == "ping" { "{}" } else if method == "tools/list" { "{\"tools\":${TOOLS.replace("\n", "")}}" } else if method == "tools/call" {
         let a = get(p, "arguments").unwrap_or(std.json.Value.Null)
         call_tool(mut s, get_text(p, "name", ""), a, root) catch {

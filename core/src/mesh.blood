@@ -3,6 +3,13 @@ namespace sculta_core
 // Failure carried by every modeling operation: a message for the user.
 pub struct Bad { msg: str }
 
+// Texture coordinates of the three corners, v pointing up. All zero means the
+// face has none.
+@derive(Copy)
+pub struct Uvs { a: Vec2, b: Vec2, c: Vec2 }
+
+pub const NO_UVS: Uvs = Uvs { a: Vec2 { x: 0.0, y: 0.0 }, b: Vec2 { x: 0.0, y: 0.0 }, c: Vec2 { x: 0.0, y: 0.0 } }
+
 @derive(Copy)
 pub struct Tri {
     a: u64
@@ -10,11 +17,39 @@ pub struct Tri {
     c: u64
     // Material index in the scene; 0 is the default material.
     mat: u64
+    uv: Uvs = NO_UVS
+    // One plus the index of the exact surface in the mesh; 0 for a flat face.
+    surf: u64 = 0
+}
+
+// The same face seen from behind.
+pub fn Tri.turned(t: Tri) -> Tri { Tri { a: t.a, b: t.c, c: t.b, mat: t.mat, uv: Uvs { a: t.uv.a, b: t.uv.c, c: t.uv.b }, surf: t.surf } }
+
+pub fn Tri.has_uvs(t: Tri) -> bool {
+    let u = t.uv
+    u.a.x != 0.0 || u.a.y != 0.0 || u.b.x != 0.0 || u.b.y != 0.0 || u.c.x != 0.0 || u.c.y != 0.0
+}
+
+// Texture coordinate at a corner given by vertex index.
+pub fn Tri.uv_of(t: Tri, v: u64) -> Vec2 { if t.a == v { t.uv.a } else if t.b == v { t.uv.b } else { t.uv.c } }
+
+// Coordinate at a point in the plane of the face, inside or outside it.
+pub fn Tri.uv_at(t: Tri, p: Vec<Vec3>, x: Vec3) -> Vec2 {
+    let e1 = p[t.b].sub(p[t.a])
+    let e2 = p[t.c].sub(p[t.a])
+    let q = x.sub(p[t.a])
+    let n = e1.cross(e2)
+    let k = n.dot(n)
+    if k <= 0.0 { return t.uv.a }
+    let u = q.cross(e2).dot(n) / k
+    let v = e1.cross(q).dot(n) / k
+    t.uv.a.add(t.uv.b.sub(t.uv.a).scale(u)).add(t.uv.c.sub(t.uv.a).scale(v))
 }
 
 pub struct Mesh {
     positions: Vec<Vec3>
     tris: Vec<Tri>
+    surfs: Vec<Surf> = []
 }
 
 pub fn Mesh.empty() -> Mesh { Mesh { positions: [], tris: [] } }
@@ -77,19 +112,23 @@ pub fn Mesh.transform(m: Mesh, a: Affine) -> Mesh {
     let out = m.clone()
     for i in 0..out.positions.len() { out.positions[i] = a.apply(m.positions[i]) }
     if a.cx.cross(a.cy).dot(a.cz) < 0.0 { out.flip() }
+    let lost: Set<u64> = Set.new()
+    for i in 0..out.surfs.len() { if m.surfs[i].mapped(a) is .Some(s) { out.surfs[i] = s } else { let _ = lost.insert(i + 1) } }
+    if lost.len() > 0 { for i in 0..out.tris.len() { if lost.contains(out.tris[i].surf) { out.tris[i].surf = 0 } } }
     out
 }
 
 pub fn Mesh.flip(mut m: Mesh) {
     for i in 0..m.tris.len() {
         let t = m.tris[i]
-        m.tris[i] = Tri { a: t.a, b: t.c, c: t.b, mat: t.mat }
+        m.tris[i] = t.turned()
     }
 }
 
 pub fn Mesh.translate(m: Mesh, d: Vec3) -> Mesh {
     let out = m.clone()
     for i in 0..out.positions.len() { out.positions[i] = m.positions[i].add(d) }
+    for i in 0..out.surfs.len() { out.surfs[i].o = m.surfs[i].o.add(d) }
     out
 }
 
@@ -102,8 +141,10 @@ pub fn Mesh.rotate(m: Mesh, axis: u64, degrees: f64) -> Mesh {
 // Append another mesh without a boolean union.
 pub fn Mesh.append(mut m: Mesh, other: Mesh) {
     let base = m.positions.len()
+    let first = m.surfs.len()
     for p in other.positions { m.positions.push(p) }
-    for t in other.tris { m.tris.push(Tri { a: t.a + base, b: t.b + base, c: t.c + base, mat: t.mat }) }
+    for s in other.surfs { m.surfs.push(s) }
+    for t in other.tris { m.tris.push(Tri { a: t.a + base, b: t.b + base, c: t.c + base, mat: t.mat, uv: t.uv, surf: shifted(t, first, other.surfs.len()) }) }
 }
 
 pub fn Mesh.set_material(mut m: Mesh, mat: u64) {

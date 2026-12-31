@@ -26,7 +26,6 @@ Options
   --exposure X       Brightness multiplier
   --transparent      Transparent background, no floor
   --no-ground        Hide the floor
-  --texture F.bmp    Texture for view
   --frames N         Close view after N frames
 "
 
@@ -36,7 +35,6 @@ struct Options {
     part: str
     render: sculta_core.RenderOptions
     env: str
-    texture: str
     root: str
     frames: u64
 }
@@ -44,7 +42,7 @@ struct Options {
 fn bad(msg: str) -> sculta_core.Bad { sculta_core.Bad { msg: msg.clone() } }
 
 fn parse_options(args: Vec<str>) -> Options fails { sculta_core.Bad } {
-    let o = Options { words: [], scene: false, part: "", render: sculta_core.RenderOptions {}, env: "", texture: "", root: ".", frames: 0 }
+    let o = Options { words: [], scene: false, part: "", render: sculta_core.RenderOptions {}, env: "", root: ".", frames: 0 }
     let i: u64 = 0
     while i < args.len() {
         let a = args[i].clone()
@@ -56,7 +54,7 @@ fn parse_options(args: Vec<str>) -> Options fails { sculta_core.Bad } {
         if i >= args.len() { fail bad("unknown option or missing value: ${a}") }
         let v = args[i].clone()
         i = i + 1
-        if a == "--part" { o.part = v } else if a == "--view" { o.render.view = v } else if a == "--env" { o.env = v } else if a == "--texture" { o.texture = v } else if a == "--root" { o.root = v } else if a == "--samples" { o.render.samples = count(v, a)? } else if a == "--frames" { o.frames = count(v, a)? } else if a == "--exposure" {
+        if a == "--part" { o.part = v } else if a == "--view" { o.render.view = v } else if a == "--env" { o.env = v } else if a == "--root" { o.root = v } else if a == "--samples" { o.render.samples = count(v, a)? } else if a == "--frames" { o.frames = count(v, a)? } else if a == "--exposure" {
             o.render.exposure = std.num.parse_f64(v) catch { _ => fail bad("--exposure needs a number") }
         } else if a == "--size" {
             let p = v.split("x")
@@ -118,7 +116,7 @@ pub fn pick(s: sculta_core.Session, part: str, all: bool) -> sculta_core.Scene f
 fn run_command(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks, sculta_desktop.gpu.Sdl } fails { std.sys.IoError, sculta_core.Bad } {
     let cmd = if args.is_empty() { "help" } else { args[0].clone() }
     if cmd == "help" || cmd == "--help" || cmd == "-h" { std.sys.Stdio.write_out(HELP)?; return }
-    if cmd == "--version" { std.sys.Stdio.write_out("sculta-blood 0.2.0\n")?; return }
+    if cmd == "--version" { std.sys.Stdio.write_out("sculta-blood 0.3.0\n")?; return }
     if cmd == "spec" { std.sys.Stdio.write_out(sculta_core.language_help())?; return }
     let o = parse_options(args.slice(1, args.len()))?
     if cmd == "mcp" { sculta_desktop.mcp.serve(o.root)?; return }
@@ -145,7 +143,7 @@ fn run_command(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Task
     let hidden = s.scene().items.len() - scene.items.len()
     if hidden > 0 && o.part.is_empty() { std.sys.Stdio.eprintln("note: using part '${scene.items[0].name}'; add --scene to include ${hidden} more") }
     if cmd == "view" {
-        sculta_desktop.gpu.view(scene, o.texture, o.render.view, o.render.ground, o.frames)?
+        sculta_desktop.gpu.view(scene, o.render.view, o.render.ground, o.frames)?
         return
     }
     if o.words.len() < 2 { fail bad("${cmd} needs an output file") }
@@ -158,12 +156,18 @@ fn run_command(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Task
         write_file(path, if cmd == "gpu" { sculta_core.encode_png(r.width, r.height, sculta_desktop.gpu.capture(scene, r)?) } else { sculta_core.render_png(scene, r)? })?
     } else if cmd == "draw" {
         write_file(path, sculta_core.export_scene(scene, "svg")?)?
+    } else if ext == "step" || ext == "stp" {
+        let (text, rough) = sculta_core.export_step(scene)?
+        write_file(path, std.bytes.of_str(text))?
+        for n in rough { std.sys.Stdio.eprintln("note: part '${n}' is written as flat facets: its curved surfaces could not be rebuilt exactly; a higher segs= often helps") }
     } else if ext == "obj" {
         // Colors live in a material file next to the model.
         let mtl = "${path[0..path.len() - 4]}.mtl"
         let name = mtl.split("/")
+        let stem = name[name.len() - 1][0..name[name.len() - 1].len() - 4].clone()
         write_file(path, std.bytes.of_str(sculta_core.export_obj(scene, name[name.len() - 1])))?
-        write_file(mtl, std.bytes.of_str(sculta_core.export_mtl(scene)))?
+        write_file(mtl, std.bytes.of_str(sculta_core.export_mtl(scene, stem)))?
+        for id in sculta_core.used_images(scene) { write_file(std.path.join(std.path.parent(path) ?? "", sculta_core.texture_file(scene, stem, id)), scene.images[id].file)? }
     } else {
         write_file(path, sculta_core.export_scene(scene, ext)?)?
     }

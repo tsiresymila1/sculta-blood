@@ -27,7 +27,7 @@ struct Node3 {
 }
 
 @derive(Copy)
-struct Face { p: Vec3, e1: Vec3, e2: Vec3, n0: Vec3, n1: Vec3, n2: Vec3, mat: u64 }
+struct Face { p: Vec3, e1: Vec3, e2: Vec3, n0: Vec3, n1: Vec3, n2: Vec3, mat: u64, uv: Uvs }
 
 // Corner and edges only, packed for the hot loop.
 @derive(Copy)
@@ -39,20 +39,23 @@ struct World {
     nodes: Vec<Node3>
     mats: Vec<Material>
     colors: Vec<Vec3>
+    images: Vec<Image>
+    // sRGB byte -> linear.
+    lut: Vec<f64>
     sun: Sun
     env: Environment
     floor: f64
     has_floor: bool
     eps: f64
     size: f64
-    // Hemisphere light along +x -x +y -y +z -z.
-    cube: Vec<Vec3>
+    // Hemisphere light by direction: 17 rows of z, 32 steps around.
+    glow: Vec<Vec3>
 }
 
 @derive(Copy)
 struct Hit { t: f64, face: u64, u: f64, v: f64 }
 
-const NONE: u64 = 18446744073709551615
+pub const NONE: u64 = 18446744073709551615
 const FLOOR: u64 = 18446744073709551614
 
 fn build_world(s: Scene, o: RenderOptions) -> World {
@@ -62,7 +65,7 @@ fn build_world(s: Scene, o: RenderOptions) -> World {
         for i in 0..it.mesh.tris.len() {
             let t = it.mesh.tris[i]
             let p = it.mesh.positions[t.a]
-            raw.push(Face { p, e1: it.mesh.positions[t.b].sub(p), e2: it.mesh.positions[t.c].sub(p), n0: n[i * 3], n1: n[i * 3 + 1], n2: n[i * 3 + 2], mat: t.mat })
+            raw.push(Face { p, e1: it.mesh.positions[t.b].sub(p), e2: it.mesh.positions[t.c].sub(p), n0: n[i * 3], n1: n[i * 3 + 1], n2: n[i * 3 + 2], mat: t.mat, uv: t.uv })
         }
     }
     let order: Vec<u64> = []
@@ -75,20 +78,25 @@ fn build_world(s: Scene, o: RenderOptions) -> World {
     for i in order { faces.push(raw[i]); wedges.push(Wedge { p: raw[i].p, e1: raw[i].e1, e2: raw[i].e2 }) }
     let colors: Vec<Vec3> = []
     for m in s.materials { colors.push(m.color.linear()) }
+    let lut: Vec<f64> = []
+    for i in 0..256 { lut.push(to_linear(i.to_f64() / 255.0)) }
     let b = s.bounds()
     let size = if b.is_empty() { 1.0 } else { b.size().len() }
     let w = World {
-        faces, wedges, nodes, mats: s.materials.clone(), colors
+        faces, wedges, nodes, mats: s.materials.clone(), colors, images: s.images.clone(), lut
         sun: s.sun.unwrap_or(default_sun())
-        env: o.env.clone(), floor: if b.is_empty() { 0.0 } else { b.min.z }, has_floor: o.ground, eps: 1e-6 * size, size, cube: []
+        env: o.env.clone(), floor: if b.is_empty() { 0.0 } else { b.min.z }, has_floor: o.ground, eps: 1e-6 * size, size, glow: []
     }
-    w.light_cube()
+    w.light_table()
     w
 }
 
-fn World.light_cube(mut w: World) {
-    w.cube = []
-    for i in 0..3 { for k in [1.0f64, -1.0] { w.cube.push(w.hemisphere(unit_axis(i).scale(k))) } }
+fn World.light_table(mut w: World) {
+    w.glow = []
+    for j in 0..17 {
+        let z = j.to_f64() / 8.0 - 1.0
+        for i in 0..32 { w.glow.push(w.hemisphere(cone_dir(v3(0.0, 0.0, 1.0), z, std.f64.TAU * i.to_f64() / 32.0))) }
+    }
 }
 
 fn split_node(f: Vec<Face>, mids: Vec<Vec3>, mut order: Vec<u64>, mut nodes: Vec<Node3>, lo: u64, hi: u64) {
@@ -201,13 +209,54 @@ fn World.surface(w: World, o: Vec3, d: Vec3, h: Hit) -> Surface {
     // A smooth normal may face away at the silhouette.
     if n.dot(d) > -0.01 { n = n.sub(d.scale(n.dot(d) + 0.01)).norm() }
     let m = w.mats[f.mat]
+    let color = w.colors[f.mat].scale(if m.pattern.is_empty() { 1.0 } else { pattern_at(m, p, geo) })
+    let metal = m.metallic
+    let rough = m.roughness
+    if m.textured() {
+        let uv = f.uv.a.scale(1.0 - h.u - h.v).add(f.uv.b.scale(h.u)).add(f.uv.c.scale(h.v))
+        if m.texture != NO_IMAGE { color = color.mul(w.texel(m.texture, uv, true)) }
+        if m.rough_map != NO_IMAGE { let q = w.texel(m.rough_map, uv, false); rough = rough * q.y; metal = metal * q.z }
+        if m.normal_map != NO_IMAGE {
+            let d1 = f.uv.b.sub(f.uv.a)
+            let d2 = f.uv.c.sub(f.uv.a)
+            let det = d1.cross(d2)
+            if det.abs() > 1e-30 {
+                let x = f.e1.scale(d2.y).sub(f.e2.scale(d1.y)).scale(1.0 / det)
+                let y = f.e2.scale(d1.x).sub(f.e1.scale(d2.x)).scale(1.0 / det)
+                let q = w.texel(m.normal_map, uv, false).scale(2.0).sub(v3(1.0, 1.0, 1.0))
+                let k = x.sub(n.scale(x.dot(n))).norm().scale(q.x).add(y.sub(n.scale(y.dot(n))).norm().scale(q.y)).add(n.scale(std.f64.max(q.z, 0.05))).norm()
+                n = if k.dot(d) > -0.01 { k.sub(d.scale(k.dot(d) + 0.01)).norm() } else { k }
+            }
+        }
+    }
     Surface {
-        p, n, geo, front
-        color: w.colors[f.mat].scale(if m.pattern.is_empty() { 1.0 } else { pattern_at(m, p, geo) })
-        metal: m.metallic, rough: std.f64.max(m.roughness, 0.03)
+        p, n, geo, front, color, metal, rough: std.f64.max(rough, 0.03)
         glass: std.f64.max(m.transmission, 1.0 - m.alpha), ior: m.ior
         glow: m.emissive.linear().scale(m.emissive_strength)
     }
+}
+
+// Bilinear, repeating texture lookup.
+fn World.texel(w: World, id: u64, uv: Vec2, srgb: bool) -> Vec3 {
+    let m = w.images[id]
+    let x = fract(uv.x) * m.width.to_f64() - 0.5 + m.width.to_f64()
+    let y = (1.0 - fract(uv.y)) * m.height.to_f64() - 0.5 + m.height.to_f64()
+    let x0 = x.floor()
+    let y0 = y.floor()
+    let i0 = x0.to_u64()
+    let j0 = y0.to_u64()
+    let sum = Vec3.zero()
+    for k in 0..4 {
+        let i = i0 + k % 2
+        let j = j0 + k / 2
+        let a = (if k % 2 == 1 { x - x0 } else { 1.0 - x + x0 }) * (if k / 2 == 1 { y - y0 } else { 1.0 - y + y0 })
+        let at = (j % m.height * m.width + i % m.width) * 4
+        let r = m.rgba[at].to_u64()
+        let g = m.rgba[at + 1].to_u64()
+        let b = m.rgba[at + 2].to_u64()
+        sum = sum.add((if srgb { v3(w.lut[r], w.lut[g], w.lut[b]) } else { v3(r.to_f64(), g.to_f64(), b.to_f64()).scale(1.0 / 255.0) }).scale(a))
+    }
+    sum
 }
 
 fn Surface.f0(s: Surface) -> Vec3 {
@@ -275,9 +324,18 @@ fn World.hemisphere(w: World, n: Vec3) -> Vec3 {
     sum.add(w.around(n).scale(0.28))
 }
 
-// Ambient light from the six axis values computed once per scene.
+// Ambient light from the table computed once per scene.
 fn World.ambient(w: World, n: Vec3) -> Vec3 {
-    w.cube[if n.x >= 0.0 { 0 } else { 1 }].scale(n.x * n.x).add(w.cube[if n.y >= 0.0 { 2 } else { 3 }].scale(n.y * n.y)).add(w.cube[if n.z >= 0.0 { 4 } else { 5 }].scale(n.z * n.z))
+    // cone_dir() starts at the perpendicular of the axis.
+    let x = v3(0.0, 0.0, 1.0).perp()
+    let y = v3(0.0, 0.0, 1.0).cross(x)
+    let a = fract(std.f64.atan2(n.dot(y), n.dot(x)) / std.f64.TAU) * 32.0
+    let h = std.f64.clamp((n.z + 1.0) * 8.0, 0.0, 15.9999)
+    let i = std.num.min(a.to_u64(), 31)
+    let j = h.to_u64()
+    let k = (i + 1) % 32
+    let u = a - i.to_f64()
+    w.glow[j * 32 + i].lerp(w.glow[j * 32 + k], u).lerp(w.glow[j * 32 + 32 + i].lerp(w.glow[j * 32 + 32 + k], u), h - j.to_f64())
 }
 
 // Surroundings blurred by roughness, for preview reflections.
@@ -448,7 +506,7 @@ pub fn render_rgba(s: Scene, o: RenderOptions) -> Vec<u8> needs { std.tasks.Task
     let cam = camera_for(s, o.view, o.width.to_f64() / o.height.to_f64())?
     let w = build_world(s, o)
     // From below the floor would hide the scene.
-    if cam.eye.z <= w.floor { w.has_floor = false; w.light_cube() }
+    if cam.eye.z <= w.floor { w.has_floor = false; w.light_table() }
     render_view(w, cam, o)
 }
 
@@ -515,7 +573,7 @@ fn render_quad(s: Scene, o: RenderOptions) -> Vec<u8> needs { std.tasks.Tasks } 
     let out = Vec.filled<u8>(o.width * o.height * 4, 255u8)
     let world = build_world(s, o)
     world.has_floor = false
-    world.light_cube()
+    world.light_table()
     let small = o.clone()
     small.width = w
     small.height = h

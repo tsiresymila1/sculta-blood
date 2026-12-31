@@ -1,0 +1,674 @@
+namespace sculta_core
+
+// STEP AP214 writer. Faces of one exact surface are joined into one face with
+// exact edges; a part that cannot be rebuilt that way is written as facets.
+
+fn step_text(s: str) -> str { "'${s.replace("\\", "\\\\").replace("'", "''")}'" }
+
+struct Step { out: str, id: u64 }
+
+fn Step.add(mut s: Step, body: str) -> u64 {
+    s.id = s.id + 1
+    s.out.push("#")
+    std.text.push_u64(mut s.out, s.id)
+    s.out.push("=")
+    s.out.push(body)
+    s.out.push(";\n")
+    s.id
+}
+
+fn Step.point(mut s: Step, p: Vec3) -> u64 { s.add("CARTESIAN_POINT('',(${xyz(p, ",")}))") }
+fn Step.dir(mut s: Step, d: Vec3) -> u64 { s.add("DIRECTION('',(${xyz(d, ",")}))") }
+
+fn Step.frame(mut s: Step, o: Vec3, z: Vec3, x: Vec3) -> u64 {
+    let a = s.point(o)
+    let b = s.dir(z)
+    let c = s.dir(x)
+    s.add("AXIS2_PLACEMENT_3D('',#${a},#${b},#${c})")
+}
+
+fn refs(ids: Vec<u64>) -> str {
+    let out = ""
+    for i in 0..ids.len() { if i > 0 { out.push(",") }; out.push("#"); std.text.push_u64(mut out, ids[i]) }
+    out
+}
+
+// A condition a point must satisfy: on a plane, on a surface, or at a given
+// angle around the tube of a torus.
+enum Rule { Flat { o: Vec3, n: Vec3 }, On { s: Surf }, Tube { s: Surf, a: f64 } }
+
+fn Rule.eval(r: Rule, p: Vec3) -> (f64, Vec3) {
+    match r {
+        .Flat { o, n } => (p.sub(o).dot(n), n)
+        .On { s } => s.eval(p)
+        .Tube { s, a } => {
+            let d = p.sub(s.o)
+            let h = d.dot(s.z)
+            let flat = d.sub(s.z.scale(h))
+            let out = flat.norm()
+            ((flat.len() - s.r) * a.sin() - h * a.cos(), out.scale(a.sin()).sub(s.z.scale(a.cos())))
+        }
+    }
+}
+
+// Rows that pull a point to the line where two surfaces touch: there their
+// directions agree, which the plain distances only show to second order.
+fn contact_rows(a: Rule, b: Rule, p: Vec3, step: f64, mut rows: Vec<(Vec3, f64)>) {
+    let c = a.eval(p).1.cross(b.eval(p).1)
+    let gx = Vec3.zero()
+    let gy = Vec3.zero()
+    let gz = Vec3.zero()
+    for k in 0..3 {
+        let e = unit_axis(k)
+        let hi = p.add(e.scale(step))
+        let lo = p.sub(e.scale(step))
+        let d = a.eval(hi).1.cross(b.eval(hi).1).sub(a.eval(lo).1.cross(b.eval(lo).1)).scale(0.5 / step)
+        gx = gx.add(e.scale(d.x))
+        gy = gy.add(e.scale(d.y))
+        gz = gz.add(e.scale(d.z))
+    }
+    let most = std.f64.max(gx.len(), std.f64.max(gy.len(), gz.len()))
+    let list: Vec<(Vec3, f64)> = [(gx, c.x), (gy, c.y), (gz, c.z)]
+    for q in list { let l = q.0.len(); if l > most * 1e-3 && l > 0.0 { rows.push((q.0.scale(1.0 / l), -q.1 / l)) } }
+}
+
+// Try the plain rules first, then assume that some surfaces only touch.
+fn settle_touching(rules: Vec<Rule>, from: Vec3, tol: f64) -> (Vec3, f64) {
+    let first = settle(rules, from)
+    if first.1 <= tol { return first }
+    let pairs: Vec<(u64, u64)> = []
+    for i in 0..rules.len() { for j in i + 1..rules.len() { if rules[i].eval(from).1.cross(rules[j].eval(from).1).len() < 0.25 && !(rules[i] is .Flat { .. } && rules[j] is .Flat { .. }) { pairs.push((i, j)) } } }
+    if pairs.is_empty() { return first }
+    let p = from
+    for _i in 0..24 {
+        let rows: Vec<(Vec3, f64)> = []
+        for r in rules { let (f, n) = r.eval(p); rows.push((n, -f)) }
+        for q in pairs { contact_rows(rules[q.0], rules[q.1], p, 10.0 * tol, mut rows) }
+        let d = solve_offsets(rows)
+        p = p.add(d)
+        if d.len() < 1e-13 { break }
+    }
+    (p, settle_error(rules, p))
+}
+
+// Nearest point satisfying every rule, and the largest remaining error.
+fn settle(rules: Vec<Rule>, from: Vec3) -> (Vec3, f64) {
+    let p = from
+    let err: f64 = 0.0
+    for _i in 0..24 {
+        let rows: Vec<(Vec3, f64)> = []
+        err = 0.0
+        for r in rules {
+            let (f, n) = r.eval(p)
+            err = std.f64.max(err, f.abs())
+            rows.push((n, -f))
+        }
+        if err < 1e-14 { break }
+        let d = solve_offsets(rows)
+        p = p.add(d)
+        if d.len() < 1e-15 { break }
+    }
+    (p, err)
+}
+
+// One face of the result: a connected patch on one plane or surface.
+struct Patch3 { tag: u64, half: u64, o: Vec3, n: Vec3, outward: bool }
+
+struct Chain3 { verts: Vec<u64>, closed: bool, g: u64, h: u64 }
+
+struct Rebuild {
+    m: Mesh
+    tol: f64
+    group: Vec<u64>
+    patches: Vec<Patch3>
+    he: Map<(u64, u64), u64>
+    p: Vec<Vec3>
+}
+
+fn Rebuild.rule(b: Rebuild, g: u64) -> Rule {
+    let q = b.patches[g]
+    if q.tag == 0 { Rule.Flat { o: q.o, n: q.n } } else { Rule.On { s: b.m.surfs[q.tag - 1] } }
+}
+
+// Rules along the border of patches g and h near point p. Two sectors of
+// one surface meet on the cut between them.
+fn Rebuild.border(b: Rebuild, g: u64, h: u64, p: Vec3) -> Vec<Rule> {
+    let a = b.patches[g]
+    let c = b.patches[h]
+    let out: Vec<Rule> = [b.rule(g)]
+    if a.tag == 0 || a.tag != c.tag { out.push(b.rule(h)); return out }
+    let s = b.m.surfs[a.tag - 1]
+    if a.half % 4 != c.half % 4 {
+        let u = s.angle_u(p)
+        let w: f64 = 0.0
+        let best = std.f64.min(u, std.f64.TAU - u)
+        for cut in s.cuts() { if (u - cut).abs() < best { best = (u - cut).abs(); w = cut } }
+        out.push(Rule.Flat { o: s.o, n: s.y.scale(w.cos()).sub(s.x.scale(w.sin())) })
+    }
+    if a.half / 4 != c.half / 4 {
+        let v = s.angle_v(p)
+        let cut = s.cv.to_f64() * s.sv
+        let d = (v - cut).abs()
+        out.push(Rule.Tube { s, a: if d < std.f64.min(v, std.f64.TAU - v) { cut } else { 0.0 } })
+    }
+    out
+}
+
+fn Rebuild.new(m: Mesh) -> Option<Rebuild> {
+    let .Some(he) = half_edges(m) else { return .None }
+    let tol = 1e-7 * m.diag()
+    let b = Rebuild { m: m.clone(), tol, group: Vec.filled<u64>(m.tris.len(), NONE), patches: [], he, p: [] }
+    let half: Vec<u64> = []
+    let area: Vec<f64> = []
+    let order: Vec<u64> = []
+    for i in 0..m.tris.len() {
+        let t = m.tris[i]
+        let c = m.positions[t.a].add(m.positions[t.b]).add(m.positions[t.c]).scale(1.0 / 3.0)
+        half.push(if m.surf_of(t) is .Some(s) { s.sector(c) } else { 0 })
+        area.push(m.normal(t).len())
+        order.push(i)
+    }
+    order.sort_by({ (x: u64, y: u64) -> std.Ordering => order_f64(area[y], area[x]) })
+    for s in order {
+        if b.group[s] != NONE { continue }
+        let t = m.tris[s]
+        let id = b.patches.len()
+        let tag = if m.surf_of(t).is_some() { t.surf } else { 0 }
+        let n = m.normal(t).norm()
+        let o = m.positions[t.a]
+        let outward = true
+        if m.surf_of(t) is .Some(q) { outward = q.eval(m.positions[t.a].add(m.positions[t.b]).add(m.positions[t.c]).scale(1.0 / 3.0)).1.dot(n) > 0.0 }
+        b.patches.push(Patch3 { tag, half: half[s], o, n, outward })
+        b.group[s] = id
+        let queue: Vec<u64> = [s]
+        let head: u64 = 0
+        while head < queue.len() {
+            let u = m.tris[queue[head]]
+            head = head + 1
+            for e in [(u.b, u.a), (u.c, u.b), (u.a, u.c)] {
+                let j = b.he.lookup(e).unwrap_or(s)
+                if b.group[j] != NONE { continue }
+                let k = m.tris[j]
+                let same = if tag != 0 { k.surf == tag && half[j] == half[s] } else {
+                    m.surf_of(k).is_none() && m.normal(k).dot(n) >= 0.0 && m.positions[k.a].sub(o).dot(n).abs() < tol && m.positions[k.b].sub(o).dot(n).abs() < tol && m.positions[k.c].sub(o).dot(n).abs() < tol
+                }
+                if same { b.group[j] = id; queue.push(j) }
+            }
+        }
+    }
+    .Some(b)
+}
+
+// Move border vertices onto the exact surfaces that meet there.
+fn Rebuild.settle_all(mut b: Rebuild) -> bool {
+    let around: Vec<Vec<Rule>> = []
+    let seen: Vec<Vec<u64>> = []
+    for _p in b.m.positions { around.push([]); seen.push([]) }
+    for i in 0..b.m.tris.len() {
+        let t = b.m.tris[i]
+        for v in [t.a, t.b, t.c] { if !seen[v].contains(b.group[i]) { seen[v].push(b.group[i]); around[v].push(b.rule(b.group[i])) } }
+        for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] {
+            let g = b.group[i]
+            let h = b.group[b.he.lookup((e.1, e.0)).unwrap_or(i)]
+            if g < h && b.patches[g].tag != 0 && b.patches[g].tag == b.patches[h].tag {
+                let r = b.border(g, h, b.m.positions[e.0].lerp(b.m.positions[e.1], 0.5))
+                for k in 1..r.len() { around[e.0].push(r[k].clone()); around[e.1].push(r[k].clone()) }
+            }
+        }
+    }
+    b.p = b.m.positions.clone()
+    let far = 0.03 * b.m.diag()
+    for v in 0..b.p.len() {
+        if seen[v].len() < 2 { continue }
+        let (q, err) = settle_touching(around[v], b.p[v], b.tol)
+        if err > b.tol || !q.is_finite() || q.dist(b.p[v]) > far { return false }
+        b.p[v] = q
+    }
+    true
+}
+
+enum Curve { Line, Circle { c: Vec3, n: Vec3, r: f64 }, Spline { p: Vec<Vec3>, d: Vec<Vec3> } }
+
+fn tangent(rules: Vec<Rule>, p: Vec3, along: Vec3) -> Option<Vec3> {
+    let best = Vec3.zero()
+    for i in 0..rules.len() {
+        for j in i + 1..rules.len() {
+            let c = rules[i].eval(p).1.cross(rules[j].eval(p).1)
+            if c.len() > best.len() { best = c }
+        }
+    }
+    // Surfaces that touch without crossing give no direction.
+    if best.len() < 1e-3 { return .None }
+    let d = best.norm()
+    .Some(if d.dot(along) < 0.0 { d.neg() } else { d })
+}
+
+fn handle(p: Vec3, q: Vec3, a: Vec3, b: Vec3) -> f64 {
+    let t = std.f64.clamp(a.dot(b), -1.0, 1.0).acos()
+    let c = (t / 4.0).cos()
+    p.dist(q) / (3.0 * c * c)
+}
+
+// Middle of the cubic piece between two points.
+fn piece_middle(p: Vec3, q: Vec3, a: Vec3, b: Vec3) -> Vec3 {
+    p.add(q).scale(0.5).add(a.sub(b).scale(handle(p, q, a, b) * 0.375))
+}
+
+// Centre, axis and radius of the circle through all points, if there is one.
+fn circle_of(p: Vec<Vec3>, tol: f64) -> Option<(Vec3, Vec3, f64)> {
+    let k = p.len()
+    let u = p[k / 3].sub(p[0])
+    let v = p[2 * k / 3].sub(p[0])
+    let w = u.cross(v)
+    if k < 4 || w.dot(w) <= 1e-24 * u.dot(u) * v.dot(v) { return .None }
+    let o = p[0].add(w.cross(u).scale(v.dot(v)).add(v.cross(w).scale(u.dot(u))).scale(1.0 / (2.0 * w.dot(w))))
+    let r = o.dist(p[0])
+    let axis = w.norm()
+    for q in p { if (q.dist(o) - r).abs() > tol || q.sub(o).dot(axis).abs() > tol { return .None } }
+    .Some((o, axis, r))
+}
+
+// Exact curve through a chain of border vertices, and points along it.
+fn Rebuild.curve(b: Rebuild, c: Chain3) -> Option<(Curve, Vec<Vec3>)> {
+    let pts: Vec<Vec3> = []
+    for v in c.verts { pts.push(b.p[v]) }
+    if c.closed { pts.push(pts[0]) }
+    let n = pts.len()
+    let mid = b.m.positions[c.verts[0]].lerp(b.m.positions[c.verts[1 % c.verts.len()]], 0.5)
+    let rules = b.border(c.g, c.h, mid)
+    let total: f64 = 0.0
+    for i in 1..n { total = total + pts[i].dist(pts[i - 1]) }
+    if total < b.tol { return .None }
+    if !c.closed {
+        let d = pts[n - 1].sub(pts[0])
+        let straight = d.len() > b.tol
+        for p in pts { let q = p.sub(pts[0]); if straight && q.sub(d.scale(q.dot(d) / d.dot(d))).len() > b.tol { straight = false } }
+        if straight && settle_error(rules, pts[0].lerp(pts[n - 1], 0.5)) < b.tol && settle_error(rules, pts[0].lerp(pts[n - 1], 0.23)) < b.tol { return .Some((Curve.Line, [pts[0], pts[n - 1]])) }
+    }
+    // Drop crowded points, then refine where the curve turns.
+    let keep: Vec<Vec3> = [pts[0]]
+    for i in 1..n - 1 { if pts[i].dist(keep[keep.len() - 1]) > total * 0.02 && pts[i].dist(pts[n - 1]) > total * 0.02 { keep.push(pts[i]) } }
+    keep.push(pts[n - 1])
+    let dirs: Vec<Vec3> = []
+    for level in 0..11 {
+        dirs = []
+        let k = keep.len()
+        let known: Vec<bool> = []
+        for i in 0..k {
+            let prev = if i > 0 { keep[i - 1] } else if c.closed { keep[k - 2] } else { keep[0] }
+            let next = if i + 1 < k { keep[i + 1] } else if c.closed { keep[1] } else { keep[k - 1] }
+            let d = tangent(rules, keep[i], next.sub(prev))
+            known.push(d.is_some())
+            dirs.push(d.unwrap_or(next.sub(prev).norm()))
+        }
+        // At an end without a direction, mirror the neighbour's in the chord.
+        if !c.closed && k > 2 {
+            for q in [(0u64, 1u64), (k - 1, k - 2)] {
+                if known[q.0] || !known[q.1] { continue }
+                let d = keep[q.1].sub(keep[q.0]).norm()
+                dirs[q.0] = d.scale(2.0 * d.dot(dirs[q.1])).sub(dirs[q.1])
+            }
+        }
+        let round = circle_of(keep, b.tol).is_some()
+        let more: Vec<Vec3> = [keep[0]]
+        for i in 1..k {
+            let sharp = dirs[i].dot(dirs[i - 1]) < 0.985 || keep[i].dist(keep[i - 1]) > total * 0.26 || (!round && settle_error(rules, piece_middle(keep[i - 1], keep[i], dirs[i - 1], dirs[i])) > 5.0 * b.tol)
+            if sharp {
+                let (q, err) = settle_touching(rules, keep[i].lerp(keep[i - 1], 0.5), b.tol)
+                if err > b.tol { return .None }
+                more.push(q)
+            }
+            more.push(keep[i])
+        }
+        if more.len() == k { break }
+        if level == 10 || more.len() > 4000 { return .None }
+        keep = more
+    }
+    if circle_of(keep, b.tol) is .Some(q) { return .Some((Curve.Circle { c: q.0, n: q.1, r: q.2 }, keep.clone())) }
+    let path = keep.clone()
+    .Some((Curve.Spline { p: keep, d: dirs }, path))
+}
+
+fn settle_error(rules: Vec<Rule>, p: Vec3) -> f64 {
+    let e: f64 = 0.0
+    for r in rules { e = std.f64.max(e, r.eval(p).0.abs()) }
+    e
+}
+
+fn write_curve(mut w: Step, c: Curve, a: Vec3, b: Vec3) -> u64 {
+    match c {
+        .Line => {
+            let d = b.sub(a)
+            let p = w.point(a)
+            let q = w.dir(d.norm())
+            let v = w.add("VECTOR('',#${q},1.)")
+            w.add("LINE('',#${p},#${v})")
+        }
+        .Circle { c: o, n, r } => {
+            let f = w.frame(o, n, a.sub(o).norm())
+            w.add("CIRCLE('',#${f},${fmt_f64(r)})")
+        }
+        .Spline { p, d } => {
+            // Cubic pieces joined with a common tangent.
+            let ids: Vec<u64> = [w.point(p[0])]
+            let mult: Vec<str> = ["4"]
+            let knots: Vec<str> = ["0.0"]
+            for i in 1..p.len() {
+                let h = handle(p[i - 1], p[i], d[i - 1], d[i])
+                ids.push(w.point(p[i - 1].add(d[i - 1].scale(h))))
+                ids.push(w.point(p[i].sub(d[i].scale(h))))
+                ids.push(w.point(p[i]))
+                mult.push(if i + 1 == p.len() { "4" } else { "3" })
+                knots.push("${i}.0")
+            }
+            w.add("B_SPLINE_CURVE_WITH_KNOTS('',3,(${refs(ids)}),.UNSPECIFIED.,.F.,.F.,(${std.text.join(mult, ",")}),(${std.text.join(knots, ",")}),.UNSPECIFIED.)")
+        }
+    }
+}
+
+// Turn the frame so that the seam, and the poles of a sphere, lie away from the
+// face around point p.
+fn facing_away(s: Surf, p: Vec3) -> Surf {
+    let d = p.sub(s.o)
+    let out = s
+    if s.kind == .Sphere {
+        let c = d.norm()
+        let side = c.cross(s.z)
+        out.z = if side.len() < 1e-6 { c.perp() } else { side.norm() }
+        out.x = c.neg()
+    } else {
+        let flat = d.sub(s.z.scale(d.dot(s.z)))
+        if flat.len() > 1e-9 * (s.r + d.len()) { out.x = flat.norm().neg() }
+    }
+    out.y = out.z.cross(out.x)
+    out
+}
+
+// Position of a border point on the unrolled face.
+fn unrolled(q: Patch3, s: Option<Surf>, p: Vec3) -> Vec2 {
+    let .Some(f) = s else { return project2(p.sub(q.o), q.n) }
+    // The seam faces away, so angles run without a jump.
+    let u = f.angle_u(p)
+    let d = p.sub(f.o)
+    if f.kind == .Sphere { return v2(u, d.norm().dot(f.z)) }
+    if f.kind == .Torus {
+        let v = f.angle_v(p)
+        // Halves of the tube end exactly on the jump.
+        return v2(u, if q.half >= 4 && v < 0.1 { v + std.f64.TAU } else if q.half < 4 && v > std.f64.TAU - 0.1 { v - std.f64.TAU } else { v })
+    }
+    v2(u, d.dot(f.z) )
+}
+
+// The final border curves of a face must not cross each other.
+fn borders_cross(b: Rebuild, frames: Vec<Option<Surf>>, chains: Vec<Chain3>, paths: Vec<Vec<Vec3>>) -> bool {
+    for g in 0..b.patches.len() {
+        let p: Vec<(Vec3, Vec3)> = []
+        let q: Vec<(Vec2, Vec2)> = []
+        for i in 0..chains.len() {
+            if chains[i].g != g && chains[i].h != g { continue }
+            for k in 1..paths[i].len() {
+                p.push((paths[i][k - 1], paths[i][k]))
+                q.push((unrolled(b.patches[g], frames[g], paths[i][k - 1]), unrolled(b.patches[g], frames[g], paths[i][k])))
+            }
+        }
+        for i in 0..p.len() {
+            for j in i + 1..p.len() {
+                if !crosses(q[i].0, q[i].1, q[j].0, q[j].1) { continue }
+                let near = std.f64.min(std.f64.min(p[i].0.dist(p[j].0), p[i].0.dist(p[j].1)), std.f64.min(p[i].1.dist(p[j].0), p[i].1.dist(p[j].1)))
+                if near > b.tol { return true }
+            }
+        }
+    }
+    false
+}
+
+fn write_surface(mut w: Step, s: Surf) -> u64 {
+    if s.kind == .Cylinder { let f = w.frame(s.o, s.z, s.x); return w.add("CYLINDRICAL_SURFACE('',#${f},${fmt_f64(s.r)})") }
+    if s.kind == .Sphere { let f = w.frame(s.o, s.z, s.x); return w.add("SPHERICAL_SURFACE('',#${f},${fmt_f64(s.r)})") }
+    if s.kind == .Torus { let f = w.frame(s.o, s.z, s.x); return w.add("TOROIDAL_SURFACE('',#${f},${fmt_f64(s.r)},${fmt_f64(s.k)})") }
+    // The half angle must be positive: point the axis to the wide end.
+    let f = w.frame(s.o, if s.k < 0.0 { s.z.neg() } else { s.z }, s.x)
+    w.add("CONICAL_SURFACE('',#${f},${fmt_f64(std.f64.max(s.r, 0.0))},${fmt_f64(s.k.abs().atan())})")
+}
+
+// Closed shell with exact faces, or nothing when the part resists.
+fn exact_shell(mut w: Step, m: Mesh) -> Option<u64> {
+    let .Some(b) = Rebuild.new(m) else { return .None }
+    if !b.settle_all() { return .None }
+    // Area-weighted middle of each patch.
+    let middle = Vec.filled<Vec3>(b.patches.len(), Vec3.zero())
+    let weight = Vec.filled<f64>(b.patches.len(), 0.0)
+    for i in 0..m.tris.len() {
+        let t = m.tris[i]
+        let g = b.group[i]
+        let k = m.normal(t).len() / 3.0
+        middle[g] = middle[g].add(m.positions[t.a].add(m.positions[t.b]).add(m.positions[t.c]).scale(k))
+        weight[g] = weight[g] + 3.0 * k
+    }
+    for g in 0..middle.len() { middle[g] = middle[g].scale(1.0 / std.f64.max(weight[g], 1e-300)) }
+    let frames: Vec<Option<Surf>> = []
+    for g in 0..b.patches.len() { frames.push(if b.patches[g].tag == 0 { .None } else { .Some(facing_away(m.surfs[b.patches[g].tag - 1], middle[g])) }) }
+    // Border edges, from the lower to the higher vertex.
+    let near: Map<u64, Vec<u64>> = Map.new()
+    let pairs: Map<(u64, u64), (u64, u64)> = Map.new()
+    let edges: Vec<(u64, u64)> = []
+    for i in 0..m.tris.len() {
+        let t = m.tris[i]
+        for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] {
+            if e.0 > e.1 { continue }
+            let g = b.group[i]
+            let h = b.group[b.he.lookup((e.1, e.0)).unwrap_or(i)]
+            if g == h { continue }
+            pairs.insert(e, edge_key(g, h))
+            edges.push(e)
+            for q in [e, (e.1, e.0)] { let l: Vec<u64> = near.remove(q.0).unwrap_or([]); l.push(q.1); near.insert(q.0, l) }
+        }
+    }
+    let used: Set<(u64, u64)> = Set.new()
+    let chains: Vec<Chain3> = []
+    // Directed edge -> chain and whether the chain runs that way.
+    let owner: Map<(u64, u64), (u64, bool)> = Map.new()
+    let corner = Vec.filled<bool>(m.positions.len(), false)
+    for v in near.keys_view() {
+        let .Some(l) = near.get_view(v) else { continue }
+        // Readers need a vertex where the border passes the tip of a cone or a
+        // pole of a sphere.
+        let g = pairs.lookup(edge_key(v, l[0])).unwrap_or((0, 0))
+        let tip = false
+        if b.patches[g.0].tag != 0 {
+            let q = m.surfs[b.patches[g.0].tag - 1]
+            let d = b.p[v].sub(q.o)
+            tip = (q.kind == .Cone || q.kind == .Sphere) && d.sub(q.z.scale(d.dot(q.z))).len() < b.tol
+        }
+        corner[v] = tip || l.len() != 2 || pairs.lookup(edge_key(v, l[0])).unwrap_or((0, 0)) != pairs.lookup(edge_key(v, l[1])).unwrap_or((0, 0))
+    }
+    for pass in 0..2 {
+        for e0 in edges {
+            for e in [e0, (e0.1, e0.0)] {
+                if used.contains(edge_key(e.0, e.1)) || (pass == 0 && !corner[e.0]) { continue }
+                let c = Chain3 { verts: [e.0], closed: false, g: 0, h: 0 }
+                let pr = pairs.lookup(edge_key(e.0, e.1)).unwrap_or((0, 0))
+                c.g = pr.0
+                c.h = pr.1
+                let a = e.0
+                let v = e.1
+                loop {
+                    let _ = used.insert(edge_key(a, v))
+                    owner.insert((a, v), (chains.len(), true))
+                    owner.insert((v, a), (chains.len(), false))
+                    if v == c.verts[0] { c.closed = true; break }
+                    c.verts.push(v)
+                    if corner[v] { break }
+                    let .Some(l) = near.get_view(v) else { return .None }
+                    let next = if l[0] == a { l[1] } else { l[0] }
+                    a = v
+                    v = next
+                }
+                // A chain that returns to a corner still starts and ends there.
+                chains.push(c)
+            }
+        }
+    }
+    let curves: Vec<Curve> = []
+    let paths: Vec<Vec<Vec3>> = []
+    for c in chains { if b.curve(c) is .Some(q) { curves.push(q.0.clone()); paths.push(q.1.clone()) } else { return .None } }
+    if borders_cross(b, frames, chains, paths) { return .None }
+    // Everything fits: write it.
+    let vert: Map<u64, u64> = Map.new()
+    let edge_id: Vec<u64> = []
+    for i in 0..chains.len() {
+        let c = chains[i]
+        let ends: Vec<u64> = []
+        for v in [c.verts[0], if c.closed { c.verts[0] } else { c.verts[c.verts.len() - 1] }] {
+            if !vert.contains(v) { let p = w.point(b.p[v]); vert.insert(v, w.add("VERTEX_POINT('',#${p})")) }
+            ends.push(vert.lookup(v).unwrap_or(0))
+        }
+        let q = write_curve(mut w, curves[i], b.p[c.verts[0]], b.p[if c.closed { c.verts[0] } else { c.verts[c.verts.len() - 1] }])
+        edge_id.push(w.add("EDGE_CURVE('',#${ends[0]},#${ends[1]},#${q},.T.)"))
+    }
+    let loops: Vec<Vec<(u64, f64)>> = []
+    for _p in b.patches { loops.push([]) }
+    let done: Set<(u64, u64)> = Set.new()
+    for i in 0..m.tris.len() {
+        let t = m.tris[i]
+        let g = b.group[i]
+        for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] {
+            let .Some(o) = owner.lookup(e) else { continue }
+            // Begin where a chain begins, in the direction of travel.
+            let c = chains[o.0]
+            let begin = if o.1 { c.verts[0] } else if c.closed { c.verts[0] } else { c.verts[c.verts.len() - 1] }
+            if e.0 != begin || done.contains(e) { continue }
+            let parts: Vec<u64> = []
+            let area = Vec3.zero()
+            let cur = e
+            while done.insert(cur) {
+                let .Some(k) = owner.lookup(cur) else { return .None }
+                let d = chains[k.0]
+                let head = if k.1 || d.closed { d.verts[0] } else { d.verts[d.verts.len() - 1] }
+                if cur.0 == head { parts.push(w.add("ORIENTED_EDGE('',*,*,#${edge_id[k.0]},${if k.1 { ".T." } else { ".F." }})")) }
+                area = area.add(b.p[cur.0].cross(b.p[cur.1]))
+                // Turn around the end vertex inside the patch to its next border.
+                let at = b.he.lookup(cur).unwrap_or(i)
+                loop {
+                    let q = m.tris[at]
+                    let next = if q.a == cur.1 { q.b } else if q.b == cur.1 { q.c } else { q.a }
+                    let other = b.he.lookup((next, cur.1)).unwrap_or(at)
+                    if b.group[other] != g { cur = (cur.1, next); break }
+                    at = other
+                }
+            }
+            loops[g].push((w.add("EDGE_LOOP('',(${refs(parts)}))"), area.dot(b.patches[g].n)))
+        }
+    }
+    let faces: Vec<u64> = []
+    for g in 0..b.patches.len() {
+        let q = b.patches[g]
+        if loops[g].is_empty() { return .None }
+        let big: u64 = 0
+        for i in 0..loops[g].len() { if loops[g][i].1 > loops[g][big].1 { big = i } }
+        let bounds: Vec<u64> = []
+        for i in 0..loops[g].len() { bounds.push(w.add("${if i == big && q.tag == 0 { "FACE_OUTER_BOUND" } else { "FACE_BOUND" }}('',#${loops[g][i].0},.T.)")) }
+        let s = if frames[g] is .Some(k) { write_surface(mut w, k) } else { let f = w.frame(q.o, q.n, q.n.perp()); w.add("PLANE('',#${f})") }
+        faces.push(w.add("ADVANCED_FACE('',(${refs(bounds)}),#${s},${if q.outward { ".T." } else { ".F." }})"))
+    }
+    .Some(w.add("CLOSED_SHELL('',(${refs(faces)}))"))
+}
+
+fn facet_shell(mut w: Step, m: Mesh) -> u64 {
+    let points: Vec<u64> = []
+    for p in m.positions { points.push(w.point(p)) }
+    let faces: Vec<u64> = []
+    for t in m.tris {
+        let l = w.add("POLY_LOOP('',(#${points[t.a]},#${points[t.b]},#${points[t.c]}))")
+        let b = w.add("FACE_OUTER_BOUND('',#${l},.T.)")
+        let f = w.frame(m.positions[t.a], m.normal(t).norm(), m.positions[t.b].sub(m.positions[t.a]).norm())
+        let pl = w.add("PLANE('',#${f})")
+        faces.push(w.add("FACE_SURFACE('',(#${b}),#${pl},.T.)"))
+    }
+    w.add("CLOSED_SHELL('',(${refs(faces)}))")
+}
+
+// The file in millimeters, and the names of parts written as facets.
+pub fn export_step(s: Scene) -> (str, Vec<str>) fails { Bad } {
+    let w = Step { out: "", id: 0 }
+    let rough: Vec<str> = []
+    let k = s.unit * 1000.0
+    let app = w.add("APPLICATION_CONTEXT('automotive_design')")
+    let _ = w.add("APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#${app})")
+    let pc = w.add("PRODUCT_CONTEXT('',#${app},'mechanical')")
+    let dc = w.add("PRODUCT_DEFINITION_CONTEXT('part definition',#${app},'design')")
+    let len = w.add("(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.))")
+    let ang = w.add("(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($$,.RADIAN.))")
+    let sol = w.add("(NAMED_UNIT(*) SOLID_ANGLE_UNIT() SI_UNIT($$,.STERADIAN.))")
+    let tol = w.add("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(${fmt_f64(std.f64.max(1e-6 * s.bounds().size().len() * k, 0.000001))}),#${len},'distance_accuracy_value','')")
+    let ctx = w.add("(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#${tol})) GLOBAL_UNIT_ASSIGNED_CONTEXT((#${len},#${ang},#${sol})) REPRESENTATION_CONTEXT('',''))")
+    let axes = w.frame(Vec3.zero(), unit_axis(2), unit_axis(0))
+    for it in s.items {
+        let m = prepare_solid(it)?.scale(k)
+        let (ids, n) = shells(m)
+        let pieces: Vec<Mesh> = []
+        for _i in 0..n { pieces.push(Mesh { positions: m.positions.clone(), tris: [], surfs: m.surfs.clone() }) }
+        for i in 0..m.tris.len() { pieces[ids[i]].tris.push(m.tris[i]) }
+        let exact = true
+        let outer: Vec<u64> = []
+        let holes: Vec<(u64, u64)> = []
+        let shell_of: Vec<u64> = []
+        let start = w.out.len()
+        let start_id = w.id
+        for i in 0..n {
+            let q = compact(pieces[i])
+            // Void shells are written facing outward, then reversed.
+            if q.volume() < 0.0 { q.flip() }
+            if exact { if exact_shell(mut w, q) is .Some(id) { shell_of.push(id) } else { exact = false; break } }
+        }
+        if !exact {
+            // One representation holds either exact or faceted solids.
+            rough.push(it.name.clone())
+            w.out = w.out[0..start].clone()
+            w.id = start_id
+            shell_of = []
+            for i in 0..n { let q = compact(pieces[i]); if q.volume() < 0.0 { q.flip() }; shell_of.push(facet_shell(mut w, q)) }
+        }
+        for i in 0..n {
+            if pieces[i].volume() > 0.0 { outer.push(i); continue }
+            // The smallest enclosing outer shell owns the cavity.
+            let best: f64 = 1e300
+            let owner: u64 = 0
+            for j in 0..n {
+                let v = pieces[j].volume()
+                if v > 0.0 && v < best && winding_number(pieces[j], m.positions[pieces[i].tris[0].a]) > 0.5 { best = v; owner = j }
+            }
+            holes.push((i, owner))
+        }
+        let solids: Vec<u64> = [axes]
+        for i in outer {
+            let voids: Vec<u64> = []
+            for h in holes { if h.1 == i { voids.push(w.add("ORIENTED_CLOSED_SHELL('',*,#${shell_of[h.0]},.F.)")) } }
+            solids.push(if !voids.is_empty() { w.add("BREP_WITH_VOIDS(${step_text(it.name)},#${shell_of[i]},(${refs(voids)}))") } else { w.add("${if exact { "MANIFOLD_SOLID_BREP" } else { "FACETED_BREP" }}(${step_text(it.name)},#${shell_of[i]})") })
+        }
+        let rep = w.add("${if exact { "ADVANCED_BREP_SHAPE_REPRESENTATION" } else { "FACETED_BREP_SHAPE_REPRESENTATION" }}('',(${refs(solids)}),#${ctx})")
+        let pr = w.add("PRODUCT(${step_text(it.name)},${step_text(it.name)},'',(#${pc}))")
+        let _ = w.add("PRODUCT_RELATED_PRODUCT_CATEGORY('part',$$,(#${pr}))")
+        let fm = w.add("PRODUCT_DEFINITION_FORMATION('','',#${pr})")
+        let df = w.add("PRODUCT_DEFINITION('design','',#${fm},#${dc})")
+        let sh = w.add("PRODUCT_DEFINITION_SHAPE('','',#${df})")
+        let _ = w.add("SHAPE_DEFINITION_REPRESENTATION(#${sh},#${rep})")
+    }
+    ("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('sculta-blood solids'),'2;1');\nFILE_NAME('model.step','',(''),(''),'sculta-blood','sculta-blood','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n${w.out}ENDSEC;\nEND-ISO-10303-21;\n", rough)
+}
+
+test "step rebuilds exact surfaces" {
+    let s = run_ok("a = box(4, 4, 1) | cut(cyl(0.5, 3)) | add(cyl(0.8, 1, at=(1, 1, 0.8)))\nb = sphere(1, at=(9, 0, 0)) | cut(box(1, 1, 1, at=(9, 0, 1)))\nc = torus(2, 0.5) | rot(20, 0, 0) | move(0, 9, 0)\nd = box(2) | cut(box(1)) | move(9, 9, 0)")?.scene()
+    let (t, rough) = export_step(s)?
+    assert rough.is_empty()
+    assert t.contains("CYLINDRICAL_SURFACE") && t.contains("SPHERICAL_SURFACE") && t.contains("TOROIDAL_SURFACE") && t.contains("CIRCLE(")
+    assert t.contains("BREP_WITH_VOIDS") && t.contains("ORIENTED_CLOSED_SHELL") && !t.contains("POLY_LOOP")
+}
+
+test "arcs are found in outlines" {
+    let r = round_corners(Sketch { loops: [rect_loop(4.0, 2.0)] }, 0.5, 8)
+    let a = find_arcs(r.loops[0])
+    assert a.len() == 4
+    for q in a { assert (q.r - 0.5).abs() < 1e-9 && q.count == 8 }
+    assert find_arcs(circle_points(1.0, 32)).len() == 1 && find_arcs(circle_points(1.0, 6)).is_empty()
+}

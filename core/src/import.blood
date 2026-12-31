@@ -1,6 +1,6 @@
 namespace sculta_core
 
-pub struct Imported { mesh: Mesh, materials: Vec<Material> }
+pub struct Imported { mesh: Mesh, materials: Vec<Material>, images: Vec<Image> = [] }
 
 pub const IMPORT_FORMATS: str = "glb, obj, stl, 3mf, ply, off"
 
@@ -213,6 +213,24 @@ fn Glb.accessor(g: Glb, id: u64, width: u64) -> (u64, u64, u64, u64) fails { Bad
     (at, stride, n, kind)
 }
 
+// Embedded picture behind a texture reference; other storage is ignored.
+fn Glb.picture(g: Glb, owner: std.json.Value, key: str, mut images: Vec<Image>) -> u64 fails { Bad } {
+    let .Some(r) = owner.get_view(key) else { return NO_IMAGE }
+    let t = g.item("textures", json_u64(r, "index", 0))?
+    if t.get_view("source").is_none() || json_u64(r, "texCoord", 0) != 0 { return NO_IMAGE }
+    let id = json_u64(t, "source", 0)
+    let name = "${id}"
+    for k in 0..images.len() { if images[k].name == name { return k } }
+    let im = g.item("images", id)?
+    if im.get_view("bufferView").is_none() { return NO_IMAGE }
+    let v = g.item("bufferViews", json_u64(im, "bufferView", 0))?
+    let at = json_u64(v, "byteOffset", 0)
+    let n = json_u64(v, "byteLength", 0)
+    if at > g.bin.len() || n > g.bin.len() - at { fail bad_file("GLB") }
+    images.push(decode_image(name, g.bin[at..at + n].to_vec())?)
+    images.len() - 1
+}
+
 fn then(a: Affine, b: Affine) -> Affine {
     let z = a.t
     Affine { cx: a.apply(b.cx).sub(z), cy: a.apply(b.cy).sub(z), cz: a.apply(b.cz).sub(z), t: a.apply(b.t) }
@@ -244,6 +262,11 @@ fn Glb.visit(mut g: Glb, id: u64, parent: Affine, depth: u64) fails { Bad } {
                 let (at, stride, count, kind) = g.accessor(json_u64(attrs, "POSITION", std.u64.MAX), 3)?
                 if kind != 5126 { fail bad_file("GLB") }
                 let base = out.positions.len()
+                let uvs: Vec<Vec2> = []
+                if attrs.get_view("TEXCOORD_0").is_some() {
+                    let (ta, ts, tn, tk) = g.accessor(json_u64(attrs, "TEXCOORD_0", 0), 2)?
+                    if tk == 5126 && tn == count { for k in 0..tn { uvs.push(v2(f32_at(g.bin, ta + k * ts), 1.0 - f32_at(g.bin, ta + k * ts + 4))) } }
+                }
                 for k in 0..count { let _ = out.vertex(vec_at(g.bin, at + k * stride)) }
                 // Material 0 of the result is the default material.
                 let mat = if p.get_view("material").is_some() { json_u64(p, "material", 0) + 1 } else { 0 }
@@ -252,7 +275,11 @@ fn Glb.visit(mut g: Glb, id: u64, parent: Affine, depth: u64) fails { Bad } {
                     let (ia, is_, ic, ik) = g.accessor(json_u64(p, "indices", 0), 1)?
                     for k in 0..ic { let q = ia + k * is_; ids.push(base + (if ik == 5125 { u32_at(g.bin, q) } else if ik == 5123 { u16_at(g.bin, q) } else { g.bin[q].to_u32() }).to_u64()) }
                 } else { for k in 0..count { ids.push(base + k) } }
-                for k in 0..ids.len() / 3 { out.tris.push(Tri { a: ids[k * 3], b: ids[k * 3 + 1], c: ids[k * 3 + 2], mat }) }
+                for k in 0..ids.len() / 3 { out.tris.push(Tri { a: ids[k * 3], b: ids[k * 3 + 1], c: ids[k * 3 + 2], mat, uv: if uvs.is_empty() { NO_UVS } else {
+                    let far = ids[k * 3] - base >= uvs.len() || ids[k * 3 + 1] - base >= uvs.len() || ids[k * 3 + 2] - base >= uvs.len()
+                    if far { fail bad_file("GLB") }
+                    Uvs { a: uvs[ids[k * 3] - base], b: uvs[ids[k * 3 + 1] - base], c: uvs[ids[k * 3 + 2] - base] }
+                } }) }
             }
         }
         if !valid_coordinates(out) { fail bad_file("GLB") }
@@ -275,6 +302,7 @@ fn import_glb(b: Vec<u8>, unit: f64) -> Imported fails { Bad } {
     let roots = json_list(g.item("scenes", json_u64(g.json, "scene", 0))?, "nodes")
     for r in roots { g.visit(r.to_u64(), up, 0)? }
     let mats: Vec<Material> = [default_material()]
+    let images: Vec<Image> = []
     if g.json.get_view("materials") is .Some(l) {
         for i in 0..l.len() {
             let .Some(v) = l.at_view(i) else { continue }
@@ -283,9 +311,12 @@ fn import_glb(b: Vec<u8>, unit: f64) -> Imported fails { Bad } {
             if v.get_view("pbrMetallicRoughness") is .Some(p) {
                 let c = json_list(p, "baseColorFactor")
                 if c.len() == 4 { m.color = v3(to_srgb(c[0]), to_srgb(c[1]), to_srgb(c[2])); m.alpha = c[3] }
+                m.texture = g.picture(p, "baseColorTexture", mut images)?
+                m.rough_map = g.picture(p, "metallicRoughnessTexture", mut images)?
                 m.metallic = json_f64(p, "metallicFactor", 1.0)
                 m.roughness = json_f64(p, "roughnessFactor", 1.0)
             }
+            m.normal_map = g.picture(v, "normalTexture", mut images)?
             let e = json_list(v, "emissiveFactor")
             if e.len() == 3 { m.emissive = v3(to_srgb(e[0]), to_srgb(e[1]), to_srgb(e[2])) }
             if v.get_view("extensions") is .Some(x) {
@@ -305,7 +336,7 @@ fn import_glb(b: Vec<u8>, unit: f64) -> Imported fails { Bad } {
         if !map.contains(id) { map.insert(id, used.len()); used.push(mats[id].clone()) }
         g.mesh.tris[i].mat = map.lookup(id).unwrap_or(0)
     }
-    Imported { mesh: g.mesh.clone(), materials: used }
+    Imported { mesh: g.mesh.clone(), materials: used, images }
 }
 
 // Content of the first ZIP entry whose name ends with `suffix`.

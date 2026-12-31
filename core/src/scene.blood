@@ -15,7 +15,13 @@ pub struct Material {
     // Procedural pattern: "", "wood" or "checker", in repeats per unit.
     pattern: str = ""
     pattern_scale: f64 = 1.0
+    // Indices into the images of the scene, or NO_IMAGE.
+    texture: u64 = NO_IMAGE
+    normal_map: u64 = NO_IMAGE
+    rough_map: u64 = NO_IMAGE
 }
+
+pub fn Material.textured(m: Material) -> bool { m.texture != NO_IMAGE || m.normal_map != NO_IMAGE || m.rough_map != NO_IMAGE }
 
 pub fn default_material() -> Material { Material { name: "default", color: v3(0.78, 0.80, 0.84) } }
 
@@ -38,6 +44,7 @@ pub fn default_sun() -> Sun { Sun { dir: v3(-0.48, -0.55, 0.78).norm(), color: v
 pub struct Scene {
     items: Vec<Item>
     materials: Vec<Material>
+    images: Vec<Image> = []
     camera: Option<Camera> = .None
     sun: Option<Sun> = .None
     // Meters per scene unit.
@@ -67,7 +74,8 @@ fn same_material(a: Material, b: Material) -> bool {
     a.name == b.name && same_vec(a.color, b.color) && a.alpha == b.alpha && a.metallic == b.metallic &&
         a.roughness == b.roughness && same_vec(a.emissive, b.emissive) && a.emissive_strength == b.emissive_strength &&
         a.transmission == b.transmission && a.ior == b.ior && a.double_sided == b.double_sided &&
-        a.pattern == b.pattern && a.pattern_scale == b.pattern_scale
+        a.pattern == b.pattern && a.pattern_scale == b.pattern_scale &&
+        a.texture == b.texture && a.normal_map == b.normal_map && a.rough_map == b.rough_map
 }
 
 pub fn Scene.merged(s: Scene) -> Mesh {

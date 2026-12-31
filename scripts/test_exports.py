@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory() as tmp:
     step = (root / "part.step").read_text()
     ids = re.findall(r"^#(\d+)=", step, re.M)
     assert len(ids) == len(set(ids)) and set(re.findall(r"#(\d+)", step)) <= set(ids)
-    assert "FACETED_BREP(" in step and "FACE_SURFACE(" in step
+    assert "MANIFOLD_SOLID_BREP(" in step and "ADVANCED_FACE(" in step
     glb = (root / "part.glb").read_bytes()
     magic, version, size, json_len, kind = struct.unpack_from("<4sIIII", glb)
     assert (magic, version, size, kind) == (b"glTF", 2, len(glb), 0x4E4F534A)
@@ -66,6 +66,10 @@ with tempfile.TemporaryDirectory() as tmp:
 
     run("export", "box(2,2,2) | cut(box(1,1,1))", root / "cavity.step")
     assert "BREP_WITH_VOIDS" in (root / "cavity.step").read_text()
+
+    note = run("export", "box(20,20,5) | cut(cyl(4,9)) | bevel(vertical,3,segs=6)", root / "exact.step").stderr
+    exact = (root / "exact.step").read_text()
+    assert not note and exact.count("CYLINDRICAL_SURFACE(") == 6 and "POLY_LOOP" not in exact
 
     # Every example evaluates, renders and exports.
     for script in sorted(examples.glob("*.sculta")):

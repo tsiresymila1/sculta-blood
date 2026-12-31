@@ -7,7 +7,7 @@ fn short3(p: Vec3) -> str { "(${short(p.x)}, ${short(p.y)}, ${short(p.z)})" }
 pub fn inspect_scene(s: Scene) -> str {
     let out = ""
     for it in s.items {
-        let m = weld_mesh(it.mesh)
+        let m = weld_closed(it.mesh)
         let why = manifold_error(m)
         let b = m.bounds()
         let (_ids, n) = shells(m)
@@ -32,9 +32,9 @@ pub fn lint_scene(s: Scene) -> Vec<str> {
     let tol = 1e-4 * std.f64.max(s.bounds().size().len(), 1e-300)
     for i in 0..s.items.len() {
         let it = s.items[i]
-        let why = manifold_error(weld_mesh(it.mesh))
+        let why = manifold_error(weld_closed(it.mesh))
         if !why.is_empty() { out.push("${it.name}: not a closed solid: ${why}"); continue }
-        if has_self_intersections(weld_mesh(it.mesh)) { out.push("${it.name}: surfaces cross each other") }
+        if has_self_intersections(weld_closed(it.mesh)) { out.push("${it.name}: surfaces cross each other") }
         let n = outer_shells(it.mesh)
         if n > 1 { out.push("${it.name}: made of ${n} separate bodies") }
         let wall = thinnest_wall(it.mesh)
@@ -85,8 +85,10 @@ Solids
   on(base, gap=0)  mirror(axis)  array(n, (dx, dy, dz))  radial(n, r=0, axis=z)
   deform(\"twist\"|\"bend\"|\"taper\", axis=z, angle=, factor=)  bisect(normal, offset)
   repair()  remesh(voxel_size)  inst(at=, rot=, scale=)  group(\"path\")  smooth(angle)  flat()
+  uv_map(\"box\"|\"planar\"|\"fit\"|\"cylinder\"|\"sphere\", scale=1, axis=z)  unwrap(angle=45, margin=0.01)
   mat(name, color=(r,g,b), metallic=0, roughness=0.5, alpha=1, emissive=, transmission=0,
-      ior=1.5, faces=, pattern=\"wood\"|\"checker\", scale=1)  color(r, g, b)
+      ior=1.5, faces=, pattern=\"wood\"|\"checker\", scale=1,
+      texture=\"a.png\", normal_map=, rough_map=)  color(r, g, b)
 Edges: vertical horizontal top_rim bottom_rim outer_rim sharp sharp:40 seam between(a, b) on(face) all
 Faces: top bottom front back left right sides all
 Checks and settings
