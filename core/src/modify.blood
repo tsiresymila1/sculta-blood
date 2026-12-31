@@ -290,7 +290,10 @@ fn bevel_surf(m: Mesh, edge: Edge, w: f64, segs: u64) -> Option<Surf> {
     .Some(out)
 }
 
-fn bevel_tool(m: Mesh, c: Chain, w: f64, segs: u64) -> Mesh {
+fn bevel_tool(m: Mesh, c: Chain, w: f64, segs: u64, shape: f64) -> Mesh {
+    let round = (shape - 0.5).abs() < 1e-9
+    // Exponent of the superellipse through the middle of the profile.
+    let power = -(2.0f64).ln() / shape.sqrt().ln()
     let convex = c.edges[0].angle > 0.0
     let s = if convex { 1.0 } else { -1.0 }
     let rings: Vec<Vec<Vec3>> = []
@@ -338,6 +341,12 @@ fn bevel_tool(m: Mesh, c: Chain, w: f64, segs: u64) -> Mesh {
             let b0 = (1.0 - u) * (1.0 - u)
             let b1 = 2.0 * u * (1.0 - u) * k
             let b2 = u * u
+            if !round && segs > 1 {
+                let a = u * std.f64.HALF_PI
+                let (x, y) = (if j == segs { 0.0 } else { a.cos().pow(2.0 / power) }, if j == 0 { 0.0 } else { a.sin().pow(2.0 / power) })
+                ring.push(pv.add(p1.sub(pv).scale(1.0 - y)).add(p2.sub(pv).scale(1.0 - x)))
+                continue
+            }
             ring.push(p1.scale(b0).add(pv.scale(if segs == 1 { 0.0 } else { b1 })).add(p2.scale(b2)).scale(1.0 / (b0 + (if segs == 1 { 0.0 } else { b1 }) + b2)))
         }
         ring.push(p2.add(e.n2.add(f.n2).norm().scale(h)))
@@ -351,6 +360,7 @@ fn bevel_tool(m: Mesh, c: Chain, w: f64, segs: u64) -> Mesh {
     let tool = skin(rings, c.closed)
     let width = rings[0].len()
     for j in 0..ne {
+        if !round && segs > 1 { break }
         if bevel_surf(m, c.edges[j], w, segs) is .Some(q) {
             let tag = tool.add_surf(q)
             for i in 0..segs { for k in 0..2 { tool.tris[(j * width + i) * 2 + k].surf = tag } }
@@ -369,7 +379,10 @@ fn drop_short_end(m: Mesh, c: Chain) -> Chain {
     Chain { verts: c.verts.slice(lo, lo + n), edges: c.edges.slice(lo, lo + n - 1), closed: false }
 }
 
-pub fn bevel_solid(input: Mesh, sel: str, w: f64, segs: u64) -> Mesh fails { Bad } {
+pub fn bevel_solid(input: Mesh, sel: str, w: f64, segs: u64) -> Mesh fails { Bad } { bevel_shaped(input, sel, w, segs, 0.5)? }
+
+// `shape` is 0.5 for round edges, 0.25 for flat ones, more to stay full.
+pub fn bevel_shaped(input: Mesh, sel: str, w: f64, segs: u64, shape: f64) -> Mesh fails { Bad } {
     if w <= 0.0 { fail Bad { msg: "bevel width must be positive" } }
     let m = simplify_flat(weld_mesh(input), 1e-8 * input.diag())
     let box = m.bounds()
@@ -378,12 +391,12 @@ pub fn bevel_solid(input: Mesh, sel: str, w: f64, segs: u64) -> Mesh fails { Bad
     if picked.is_empty() { fail Bad { msg: "edge selector '${sel}' matches no sharp edge" } }
     let out = m.clone()
     for c in build_chains(m, picked) {
-        let tool = bevel_tool(m, c, w, segs)
+        let tool = bevel_tool(m, c, w, segs, shape)
         // Short end pieces around a corner make the tool cross itself.
         let part = c.clone()
         while !c.closed && part.edges.len() > 1 && has_self_intersections(tool) {
             part = drop_short_end(m, part)
-            tool = bevel_tool(m, part, w, segs)
+            tool = bevel_tool(m, part, w, segs, shape)
         }
         let v = m.positions[c.verts[0]]
         if !is_closed_oriented(tool) || tool.volume() <= 0.0 || has_self_intersections(tool) { fail Bad { msg: "bevel width ${w} is too large for the edge at ${short3(v)}" } }
@@ -518,81 +531,194 @@ pub fn deform_mesh(m: Mesh, mode: str, axis: u64, degrees: f64, factor: f64, sub
         let base = c.add(dir.scale(p.at(axis) - c.at(axis)))
         let off = p.sub(base)
         out.positions[i] = if mode == "twist" {
-            base.add(off.rotate(dir, rad * f))
+            base.add(off.rotate(dir, rad * (f - 0.5)))
         } else if mode == "taper" {
-            base.add(off.scale(1.0 + (factor - 1.0) * f))
+            base.add(off.scale(std.f64.max(1.0 + factor * f, 0.05)))
         } else if mode == "bend" {
             if rad.abs() < 1e-9 { p } else {
                 let r = len / rad
-                let a = rad * f
+                let a = rad * (f - 0.5)
                 let s = off.dot(side)
                 let other = off.sub(side.scale(s))
-                let foot = c.add(dir.scale(lo - c.at(axis)))
-                foot.add(other).add(dir.scale((r - s) * a.sin())).add(side.scale(r - (r - s) * a.cos()))
+                c.add(other).add(dir.scale((r - s) * a.sin())).add(side.scale(r - (r - s) * a.cos()))
             }
         } else { fail Bad { msg: "unknown deform '${mode}' (bend, twist, taper)" } }
     }
     out
 }
 
-// Loop subdivision. Creased mode keeps edges sharper than 30 degrees.
-pub fn subdivide(input: Mesh, levels: u64, crease: bool) -> Mesh {
+// One face of a subdivision cage, with what its corners carry.
+struct Cell { v: Vec<u64>, uv: Vec<Vec2>, hue: Vec<Vec3>, mat: u64, mapped: bool, painted: bool }
+
+// Join pairs of triangles that form a flat convex quad, longest diagonals
+// first: these are the faces the shape was made of.
+fn quad_cells(m: Mesh) -> Vec<Cell> {
+    let flat: Vec<(f64, u64, u64, u64)> = []
+    let at: Map<(u64, u64), (u64, u64)> = Map.new()
+    for i in 0..m.tris.len() { let t = m.tris[i]; at.insert((t.a, t.b), (i, 0)); at.insert((t.b, t.c), (i, 1)); at.insert((t.c, t.a), (i, 2)) }
+    for i in 0..m.tris.len() {
+        let t = m.tris[i]
+        let v = [t.a, t.b, t.c]
+        for k in 0..3 {
+            let (a, b, c) = (v[k], v[(k + 1) % 3], v[(k + 2) % 3])
+            let .Some(o) = at.lookup((b, a)) else { continue }
+            if o.0 <= i { continue }
+            let u = m.tris[o.0]
+            let n = m.normal(t).norm()
+            if u.mat != t.mat || u.has_uvs() != t.has_uvs() || u.painted() != t.painted() || n.dot(m.normal(u).norm()) < 0.9999985 { continue }
+            let d = [u.c, u.a, u.b][o.1]
+            let pt = [m.positions[a], m.positions[d], m.positions[b], m.positions[c]]
+            let ok = true
+            for q in 0..4 { if pt[(q + 1) % 4].sub(pt[q]).norm().cross(pt[(q + 2) % 4].sub(pt[(q + 1) % 4]).norm()).dot(n) < 1e-6 { ok = false } }
+            if ok { flat.push((m.positions[a].dist(m.positions[b]), i, o.0, k)) }
+        }
+    }
+    flat.sort_by({ (a: (f64, u64, u64, u64), b: (f64, u64, u64, u64)) -> std.Ordering => if a.0 == b.0 { if a.1 < b.1 { .Less } else if a.1 > b.1 { .Greater } else { .Equal } } else { order_f64(b.0, a.0) } })
+    let used = Vec.filled<bool>(m.tris.len(), false)
+    let out: Vec<Cell> = []
+    for q in flat {
+        if used[q.1] || used[q.2] { continue }
+        used[q.1] = true
+        used[q.2] = true
+        let t = m.tris[q.1]
+        let u = m.tris[q.2]
+        let v = [t.a, t.b, t.c]
+        let (a, b, c) = (v[q.3], v[(q.3 + 1) % 3], v[(q.3 + 2) % 3])
+        let d = if u.a != a && u.a != b { u.a } else if u.b != a && u.b != b { u.b } else { u.c }
+        out.push(Cell { v: [a, d, b, c], uv: [t.uv_of(a), u.uv_of(d), t.uv_of(b), t.uv_of(c)], hue: [unpack_color(t.tint_of(a)), unpack_color(u.tint_of(d)), unpack_color(t.tint_of(b)), unpack_color(t.tint_of(c))], mat: t.mat, mapped: t.has_uvs(), painted: t.painted() })
+    }
+    for i in 0..m.tris.len() {
+        let t = m.tris[i]
+        if !used[i] { out.push(Cell { v: [t.a, t.b, t.c], uv: [t.uv.a, t.uv.b, t.uv.c], hue: [unpack_color(t.tint.a), unpack_color(t.tint.b), unpack_color(t.tint.c)], mat: t.mat, mapped: t.has_uvs(), painted: t.painted() }) }
+    }
+    out
+}
+
+// Catmull-Clark subdivision. Edges sharper than `crease` degrees stay sharp;
+// 0 rounds everything.
+pub fn subdivide(input: Mesh, levels: u64, crease: f64) -> Mesh {
     let m = weld_mesh(input)
+    if levels == 0 { return m }
     let sharp: Set<(u64, u64)> = Set.new()
-    if crease { for e in mesh_edges(m) { if e.angle.abs() >= 30.0 { let _ = sharp.insert(edge_key(e.a, e.b)) } } }
+    if crease > 0.0 { for e in mesh_edges(m) { if e.angle.abs() >= crease { let _ = sharp.insert(edge_key(e.a, e.b)) } } }
+    let p = m.positions.clone()
+    let cells = quad_cells(m)
     for _l in 0..levels {
-        let n = m.positions.len()
-        let sum = Vec.filled<Vec3>(n, Vec3.zero())
+        let n = p.len()
+        let mids: Vec<Vec3> = []
+        // Sums around each vertex: face points, edge middles, counts.
+        let fsum = Vec.filled<Vec3>(n, Vec3.zero())
+        let esum = Vec.filled<Vec3>(n, Vec3.zero())
         let deg = Vec.filled<u64>(n, 0)
         let csum = Vec.filled<Vec3>(n, Vec3.zero())
         let cdeg = Vec.filled<u64>(n, 0)
-        let opposite: Map<(u64, u64), Vec3> = Map.new()
-        for t in m.tris {
-            for q in [[t.a, t.b, t.c], [t.b, t.c, t.a], [t.c, t.a, t.b]] {
-                sum[q[0]] = sum[q[0]].add(m.positions[q[1]])
-                deg[q[0]] = deg[q[0]] + 1
-                let k = edge_key(q[0], q[1])
-                opposite.insert(k, opposite.lookup(k).unwrap_or(Vec3.zero()).add(m.positions[q[2]]))
+        let edge: Map<(u64, u64), Vec3> = Map.new()
+        for c in cells {
+            let k = c.v.len()
+            let f = Vec3.zero()
+            for v in c.v { f = f.add(p[v]) }
+            f = f.scale(1.0 / k.to_f64())
+            mids.push(f)
+            for i in 0..k {
+                let (a, b) = (c.v[i], c.v[(i + 1) % k])
+                fsum[a] = fsum[a].add(f)
+                deg[a] = deg[a] + 1
+                esum[a] = esum[a].add(p[a].lerp(p[b], 0.5))
+                edge.insert(edge_key(a, b), edge.lookup(edge_key(a, b)).unwrap_or(Vec3.zero()).add(f))
             }
         }
         for k in sharp.items_view() {
-            csum[k.0] = csum[k.0].add(m.positions[k.1])
-            csum[k.1] = csum[k.1].add(m.positions[k.0])
+            csum[k.0] = csum[k.0].add(p[k.1])
+            csum[k.1] = csum[k.1].add(p[k.0])
             cdeg[k.0] = cdeg[k.0] + 1
             cdeg[k.1] = cdeg[k.1] + 1
         }
-        let out = Mesh.empty()
+        let q: Vec<Vec3> = []
         for v in 0..n {
-            let p = m.positions[v]
             let k = deg[v].to_f64()
-            let q = if cdeg[v] > 2 || deg[v] == 0 { p } else if cdeg[v] == 2 { p.scale(0.75).add(csum[v].scale(0.125)) } else {
-                let w = 0.375 + 0.25 * (std.f64.TAU / k).cos()
-                let beta = (0.625 - w * w) / k
-                p.scale(1.0 - k * beta).add(sum[v].scale(beta))
-            }
-            let _ = out.vertex(q)
+            q.push(if cdeg[v] > 2 || deg[v] == 0 { p[v] } else if cdeg[v] == 2 { p[v].scale(0.75).add(csum[v].scale(0.125)) } else {
+                // Each edge at v was met once, from the face to its left.
+                fsum[v].scale(1.0 / (k * k)).add(esum[v].scale(2.0 / (k * k))).add(p[v].scale((k - 3.0) / k))
+            })
         }
-        let mid: Map<(u64, u64), u64> = Map.new()
+        let id: Map<(u64, u64), u64> = Map.new()
         let next: Set<(u64, u64)> = Set.new()
-        for t in m.tris {
-            let q: Vec<u64> = []
-            for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] {
-                let k = edge_key(e.0, e.1)
-                let id = mid.lookup(k).unwrap_or(out.positions.len())
-                if id == out.positions.len() {
-                    let half = m.positions[k.0].lerp(m.positions[k.1], 0.5)
-                    let hard = sharp.contains(k)
-                    let p = if hard { half } else { half.scale(0.75).add(opposite.lookup(k).unwrap_or(half.scale(2.0)).scale(0.125)) }
-                    out.positions.push(p)
-                    mid.insert(k, id)
-                    if hard { let _ = next.insert(edge_key(k.0, id)); let _ = next.insert(edge_key(k.1, id)) }
+        let fine: Vec<Cell> = []
+        for i in 0..cells.len() {
+            let c = cells[i].clone()
+            let k = c.v.len()
+            let mid = q.len()
+            q.push(mids[i])
+            let ring: Vec<u64> = []
+            for j in 0..k {
+                let e = edge_key(c.v[j], c.v[(j + 1) % k])
+                let at = id.lookup(e).unwrap_or(q.len())
+                if at == q.len() {
+                    let half = p[e.0].lerp(p[e.1], 0.5)
+                    let hard = sharp.contains(e)
+                    q.push(if hard { half } else { half.scale(0.5).add(edge.lookup(e).unwrap_or(Vec3.zero()).scale(0.25)) })
+                    id.insert(e, at)
+                    if hard { let _ = next.insert(edge_key(e.0, at)); let _ = next.insert(edge_key(e.1, at)) }
                 }
-                q.push(id)
+                ring.push(at)
             }
-            split_four(t, q, mut out)
+            let uv = v2(0.0, 0.0)
+            let hue = Vec3.zero()
+            for j in 0..k { uv = uv.add(c.uv[j].scale(1.0 / k.to_f64())); hue = hue.add(c.hue[j].scale(1.0 / k.to_f64())) }
+            for j in 0..k {
+                let (b, a) = ((j + 1) % k, (j + k - 1) % k)
+                fine.push(Cell { v: [c.v[j], ring[j], mid, ring[a]], uv: [c.uv[j], c.uv[j].add(c.uv[b]).scale(0.5), uv, c.uv[j].add(c.uv[a]).scale(0.5)], hue: [c.hue[j], c.hue[j].lerp(c.hue[b], 0.5), hue, c.hue[j].lerp(c.hue[a], 0.5)], mat: c.mat, mapped: c.mapped, painted: c.painted })
+            }
         }
-        m = out
+        p = q
+        cells = fine
         sharp = next
+    }
+    let out = Mesh { positions: p, tris: [] }
+    for c in cells {
+        for q in [[0u64, 1, 2], [0, 2, 3]] {
+            let t = Tri { a: c.v[q[0]], b: c.v[q[1]], c: c.v[q[2]], mat: c.mat }
+            if c.mapped { t.uv = Uvs { a: c.uv[q[0]], b: c.uv[q[1]], c: c.uv[q[2]] } }
+            if c.painted { t.tint = Tint { a: pack_color(c.hue[q[0]]), b: pack_color(c.hue[q[1]]), c: pack_color(c.hue[q[2]]) } }
+            out.tris.push(t)
+        }
+    }
+    out
+}
+
+// Swap diagonals inside flat areas until triangles are as round as they can
+// be, without changing the shape.
+pub fn even_out(input: Mesh) -> Mesh {
+    let m = input.clone()
+    let at: Map<(u64, u64), u64> = Map.new()
+    let todo: Vec<(u64, u64)> = []
+    for i in 0..m.tris.len() { let t = m.tris[i]; for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] { at.insert(e, i); if e.0 < e.1 { todo.push(e) } } }
+    let left = 20 * todo.len()
+    while !todo.is_empty() && left > 0 {
+        left = left - 1
+        let (a, b) = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        let .Some(i) = at.lookup((a, b)) else { continue }
+        let .Some(j) = at.lookup((b, a)) else { continue }
+        let t = m.tris[i]
+        let u = m.tris[j]
+        let c = if t.a != a && t.a != b { t.a } else if t.b != a && t.b != b { t.b } else { t.c }
+        let d = if u.a != a && u.a != b { u.a } else if u.b != a && u.b != b { u.b } else { u.c }
+        if t.mat != u.mat || t.surf != u.surf || t.has_uvs() || u.has_uvs() || t.painted() || u.painted() || at.contains((c, d)) || at.contains((d, c)) { continue }
+        let n = m.normal(t).add(m.normal(u)).norm()
+        let (pa, pb, pc, pd) = (project2(m.positions[a], n), project2(m.positions[b], n), project2(m.positions[c], n), project2(m.positions[d], n))
+        let l = pb.sub(pa).len()
+        let deep = 1e-9 * l
+        if m.positions[c].sub(m.positions[a]).dot(m.normal(u).norm()).abs() > deep || m.positions[d].sub(m.positions[a]).dot(m.normal(t).norm()).abs() > deep { continue }
+        if !(orient2(pd, pc, pa) > 1e-12 * l * l && orient2(pc, pd, pb) > 1e-12 * l * l) { continue }
+        if in_circle(pa, pb, pc, pd) <= 1e-9 * l * l * l * l { continue }
+        let _ = at.remove((a, b))
+        let _ = at.remove((b, a))
+        m.tris[i] = Tri { a: c, b: a, c: d, mat: t.mat, surf: t.surf }
+        m.tris[j] = Tri { a: d, b, c, mat: t.mat, surf: t.surf }
+        for e in [(c, a), (a, d), (d, c)] { at.insert(e, i) }
+        for e in [(d, b), (b, c), (c, d)] { at.insert(e, j) }
+        for e in [(c, a), (a, d), (d, b), (b, c)] { todo.push(e) }
     }
     m
 }
@@ -719,7 +845,7 @@ test "deform, subdivide, bisect, repair" {
     assert is_closed_oriented(t) && (t.volume() - 4.0).abs() < 0.2
     let k = solid_or_empty(try deform_mesh(b, "bend", 2, 60.0, 1.0, 16))
     assert is_closed_oriented(k) && (k.volume() - 4.0).abs() < 0.1
-    let s = subdivide(box_mesh(2.0, 2.0, 2.0), 3, false)
+    let s = subdivide(box_mesh(2.0, 2.0, 2.0), 3, 0.0)
     assert is_closed_oriented(s) && s.volume() < 8.0 && s.volume() > 2.0
     let h = solid_or_empty(try bisect_solid(b, v3(0.0, 0.0, 1.0), 1.0, false))
     assert (h.volume() - 3.0).abs() < 1e-6

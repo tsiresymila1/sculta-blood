@@ -1,0 +1,325 @@
+namespace sculta_core
+
+// Relief on existing faces: insets, bar grids, and details laid on a curved
+// target. Also walls grown from open surfaces.
+
+// Directed border loops of a set of faces, as vertex ids.
+fn border_loops(m: Mesh, faces: Vec<u64>) -> Vec<Vec<u64>> fails { Bad } {
+    let edges: Set<(u64, u64)> = Set.new()
+    for i in faces { let t = m.tris[i]; for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] { let _ = edges.insert(e) } }
+    let next: Map<u64, u64> = Map.new()
+    let starts: Vec<u64> = []
+    for i in faces {
+        let t = m.tris[i]
+        for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] {
+            if edges.contains((e.1, e.0)) { continue }
+            if next.contains(e.0) { fail Bad { msg: "the selected face touches itself at ${short3(m.positions[e.0])}" } }
+            next.insert(e.0, e.1)
+            starts.push(e.0)
+        }
+    }
+    let out: Vec<Vec<u64>> = []
+    let done: Set<u64> = Set.new()
+    for s in starts {
+        if done.contains(s) { continue }
+        let l: Vec<u64> = []
+        let v = s
+        while done.insert(v) { l.push(v); let .Some(w) = next.lookup(v) else { fail Bad { msg: "the selected face has an open border" } }; v = w }
+        out.push(l)
+    }
+    out
+}
+
+// Shrink each flat patch of the selection by `w` and move it by `d`: the
+// strip around it becomes slanted walls.
+pub fn inset_faces(input: Mesh, picked: Vec<u64>, w: f64, d: f64) -> Mesh fails { Bad } {
+    let m = input.clone()
+    if w <= 0.0 && d == 0.0 { return m }
+    let tol = 1e-6 * m.diag()
+    let gone: Set<u64> = Set.new()
+    let extra: Vec<Tri> = []
+    for s in picked {
+        if gone.contains(s) { continue }
+        let n = input.normal(input.tris[s]).norm()
+        let o = input.positions[input.tris[s].a]
+        let patch: Vec<u64> = []
+        for i in picked {
+            let t = input.tris[i]
+            if !gone.contains(i) && input.normal(t).norm().dot(n) > 0.99999 && input.positions[t.a].sub(o).dot(n).abs() < tol { patch.push(i) }
+        }
+        for i in patch { let _ = gone.insert(i) }
+        let x = n.perp()
+        let y = n.cross(x)
+        let flat: Vec<Vec<Vec2>> = []
+        let ids: Vec<u64> = []
+        let like = input.tris[s]
+        like.surf = 0
+        for l in border_loops(input, patch)? {
+            let k = l.len()
+            let first = m.positions.len()
+            let ring: Vec<Vec2> = []
+            for i in 0..k {
+                let p = input.positions[l[i]]
+                let u = p.sub(input.positions[l[(i + k - 1) % k]]).norm()
+                let v = input.positions[l[(i + 1) % k]].sub(p).norm()
+                let q = p.add(solve_offsets([(n.cross(u), w), (n.cross(v), w), (n, 0.0)]))
+                ring.push(v2(q.sub(o).dot(x), q.sub(o).dot(y)))
+                ids.push(m.vertex(q.add(n.scale(d))))
+            }
+            for i in 0..k {
+                let e = (i + 1) % k
+                let along = input.positions[l[e]].sub(input.positions[l[i]])
+                if m.positions[first + e].sub(m.positions[first + i]).dot(along) <= 0.0 { fail Bad { msg: "inset ${trim_num(w)} is too wide for the face at ${short3(input.positions[l[i]])}" } }
+                extra.push(like.piece(m.positions, l[i], l[e], first + e))
+                extra.push(like.piece(m.positions, l[i], first + e, first + i))
+            }
+            flat.push(ring)
+        }
+        if first_crossing(flat).is_some() { fail Bad { msg: "inset ${trim_num(w)} is too wide for the selected face" } }
+        for t in triangulate(flat) { extra.push(like.piece(m.positions, ids[t[0]], ids[t[1]], ids[t[2]])) }
+    }
+    let kept: Vec<Tri> = []
+    for i in 0..input.tris.len() { if !gone.contains(i) { kept.push(input.tris[i]) } }
+    for t in extra { kept.push(t) }
+    m.tris = kept
+    if has_self_intersections(m) { fail Bad { msg: "inset() makes the surface cross itself; use a smaller amount or depth" } }
+    m
+}
+
+// Bars along two directions over the selected flat faces, clipped to their
+// outline. `offset` puts them on the face (1), halfway in (0) or below (-1).
+pub fn grid_mesh(input: Mesh, picked: Vec<u64>, du: f64, dv: f64, w: f64, d: f64, origin: Vec3, offset: f64) -> Mesh fails { Bad } {
+    let m = weld_mesh(input)
+    let list: Vec<Mesh> = []
+    for r in face_regions(m, picked) {
+        let n = r.1.cz
+        let (ax, _ay) = box_axes(n)
+        let u = ax.sub(n.scale(ax.dot(n))).norm()
+        let v = n.cross(u)
+        let area = r.0.clone()
+        for i in 0..area.loops.len() { for j in 0..area.loops[i].len() { let p = r.1.apply(v3(r.0.loops[i][j].x, r.0.loops[i][j].y, 0.0)).sub(origin); area.loops[i][j] = v2(p.dot(u), p.dot(v)) } }
+        let box = Aabb.empty()
+        for l in area.loops { box = box.join(loop_box(l)) }
+        let bars = Sketch { loops: [] }
+        for k in 0..2 {
+            let step = if k == 0 { du } else { dv }
+            if step <= 0.0 { continue }
+            if w >= step { fail Bad { msg: "grid_on(): 'w' must be smaller than the spacing" } }
+            let (lo, hi) = (box.min.at(k), box.max.at(k))
+            let (from, to) = (box.min.at(1 - k) - w, box.max.at(1 - k) + w)
+            let set = Sketch { loops: [] }
+            let i = ((lo - w / 2.0) / step).ceil()
+            if (hi - lo) / step > 100000.0 { fail Bad { msg: "grid_on() is limited to 100000 bars" } }
+            while i * step - w / 2.0 < hi {
+                let c = i * step
+                set.loops.push(if k == 0 { [v2(c - w / 2.0, from), v2(c + w / 2.0, from), v2(c + w / 2.0, to), v2(c - w / 2.0, to)] } else { [v2(from, c - w / 2.0), v2(to, c - w / 2.0), v2(to, c + w / 2.0), v2(from, c + w / 2.0)] })
+                i = i + 1.0
+            }
+            if !set.loops.is_empty() { bars = sketch_boolean(bars, set, .Union)? }
+        }
+        if bars.loops.is_empty() { continue }
+        let cut = sketch_boolean(bars, area, .Intersection)?
+        if cut.loops.is_empty() { continue }
+        let at = r.1.t.dot(n)
+        let base = n.scale(at).add(u.scale(origin.dot(u))).add(v.scale(origin.dot(v)))
+        list.push(extrude_mesh(cut, (offset - 1.0) / 2.0 * d, (offset + 1.0) / 2.0 * d)?.transform(Affine { cx: u, cy: v, cz: n, t: base }))
+    }
+    if list.is_empty() { fail Bad { msg: "grid_on(): no bar meets the selected faces" } }
+    union_all(list)?
+}
+
+// Give an open surface a wall: from (offset - 1) / 2 to (offset + 1) / 2 times
+// `t` along its normals, mitred where faces meet.
+pub fn thicken(input: Mesh, t: f64, offset: f64, what: str) -> Mesh fails { Bad } {
+    let n = input.positions.len()
+    let rows = Vec.filled<Vec<(Vec3, f64)>>(n, [])
+    for q in input.tris {
+        let k = input.normal(q).norm()
+        for v in [q.a, q.b, q.c] {
+            let known = false
+            for r in rows[v] { if r.0.dot(k) > 0.999999 { known = true; break } }
+            if !known { rows[v].push((k, 1.0)) }
+        }
+    }
+    let m = Mesh.empty()
+    let steps: Vec<Vec3> = []
+    for v in 0..n {
+        let d = solve_offsets(rows[v])
+        for r in rows[v] { if d.dot(r.0) < 0.1 { fail Bad { msg: "${what} folds back on itself near ${short3(input.positions[v])}" } } }
+        steps.push(d)
+    }
+    for k in [(offset + 1.0) / 2.0 * t, (offset - 1.0) / 2.0 * t] { for v in 0..n { let _ = m.vertex(input.positions[v].add(steps[v].scale(k))) } }
+    let edges: Set<(u64, u64)> = Set.new()
+    for q in input.tris { for e in [(q.a, q.b), (q.b, q.c), (q.c, q.a)] { if !edges.insert(e) { fail Bad { msg: "${what}: two faces run the same way along the edge at ${short3(input.positions[e.0])}" } } } }
+    for q in input.tris {
+        m.tris.push(Tri { a: q.a, b: q.b, c: q.c, mat: q.mat })
+        m.tris.push(Tri { a: q.a + n, b: q.c + n, c: q.b + n, mat: q.mat })
+        for e in [(q.a, q.b), (q.b, q.c), (q.c, q.a)] {
+            if edges.contains((e.1, e.0)) { continue }
+            m.tris.push(Tri { a: e.0, b: e.0 + n, c: e.1 + n, mat: q.mat })
+            m.tris.push(Tri { a: e.0, b: e.1 + n, c: e.1, mat: q.mat })
+        }
+    }
+    let out = compact(m)
+    let why = manifold_error(out)
+    if !why.is_empty() { fail Bad { msg: "${what}: the wall is not a closed solid (${why})" } }
+    if has_self_intersections(out) { fail Bad { msg: "${what}: a thickness of ${trim_num(t)} makes the two sides cross; use a thinner wall" } }
+    out
+}
+
+// Open tube through sections, with a wall of width t inside the outlines.
+pub fn loft_wall(rings: Vec<Vec<Vec3>>, t: f64) -> Mesh fails { Bad } {
+    let k = rings[0].len()
+    let n = rings.len()
+    let m = Mesh.empty()
+    for r in rings { for p in r { let _ = m.vertex(p) } }
+    for r in rings {
+        for i in 0..k {
+            let u = r[i].sub(r[(i + k - 1) % k]).norm()
+            let v = r[(i + 1) % k].sub(r[i]).norm()
+            let z = unit_axis(2)
+            let _ = m.vertex(r[i].add(solve_offsets([(z.cross(u), t), (z.cross(v), t), (z, 0.0)])))
+        }
+    }
+    let far = n * k
+    for j in 0..n - 1 { for i in 0..k { let e = (i + 1) % k; m.quad(j * k + i, j * k + e, (j + 1) * k + e, (j + 1) * k + i); m.quad(far + j * k + i, far + (j + 1) * k + i, far + (j + 1) * k + e, far + j * k + e) } }
+    let top = (n - 1) * k
+    for i in 0..k { let e = (i + 1) % k; m.quad(i, far + i, far + e, e); m.quad(top + i, top + e, far + top + e, far + top + i) }
+    if m.volume() <= 0.0 || has_self_intersections(m) { fail Bad { msg: "loft(): 't' is too thick for these sections" } }
+    m
+}
+
+// Nearest surface along a ray, with its smooth normal.
+fn World.touch(w: World, from: Vec3, dir: Vec3) -> Option<(Vec3, Vec3)> {
+    let h = w.trace(from, dir, 1e30, false)
+    if h.face == NONE { return .None }
+    let f = w.faces[h.face]
+    .Some((from.add(dir.scale(h.t)), f.n0.scale(1.0 - h.u - h.v).add(f.n1.scale(h.u)).add(f.n2.scale(h.v)).norm()))
+}
+
+pub struct Wrap { mode: str, dir: Vec3, axis: u64, offset: f64, anchor: str, angle: f64, span: f64, subdivs: u64 }
+
+// Lay a flat detail on a target. "project" drops it along `dir` where it
+// stands, "wrap" rolls its x around the axis of the target with y along it,
+// and "radial" spreads it from the centre of the target towards `dir`.
+pub fn map_onto(input: Mesh, target: Mesh, o: Wrap) -> Mesh fails { Bad } {
+    let w = build_world(Scene.of_mesh(target), RenderOptions { ground: false })
+    let box = target.bounds()
+    let c = box.center()
+    let far = 2.0 * target.diag() + 2.0 * input.diag() + c.dist(input.bounds().center())
+    let m = even_out(simplify_flat(input, 1e-9 * input.diag()))
+    let size = input.bounds().size()
+    // Details lie in the xy plane, except for "project".
+    let up = if o.mode == "project" { o.dir } else { unit_axis(2) }
+    let limit = if o.subdivs > 0 { std.f64.max(size.x, std.f64.max(size.y, size.z)) / o.subdivs.to_f64() } else { 0.04 * target.diag() }
+    for k in 0..3 { if up.at(k).abs() < 0.99 { m = refine(m, k, limit) } }
+    let low: f64 = 1e300
+    let high: f64 = -1e300
+    for p in m.positions { low = std.f64.min(low, p.dot(up)); high = std.f64.max(high, p.dot(up)) }
+    let zero = (if o.anchor == "top" { high } else if o.anchor == "center" { (low + high) / 2.0 } else { low }) - o.offset
+    let (kx, ky) = (unit_axis((o.axis + 1) % 3), unit_axis((o.axis + 2) % 3))
+    let axis = unit_axis(o.axis)
+    let mid = input.bounds().center()
+    let to: Vec<Vec3> = []
+    // Radius of the target at the middle of the detail, for lengths to angles.
+    let reach: f64 = 1.0
+    if o.mode == "wrap" {
+        let out = kx.rotate(axis, deg_to_rad(o.angle))
+        let a = c.add(axis.scale(mid.y))
+        let .Some(h) = w.touch(a.add(out.scale(far)), out.neg()) else { fail Bad { msg: "map_surface(): the detail does not reach the target" } }
+        reach = h.0.sub(a).dot(out)
+    } else if o.mode == "radial" {
+        let .Some(h) = w.touch(c.add(o.dir.scale(far)), o.dir.neg()) else { fail Bad { msg: "map_surface(): 'dir' misses the target" } }
+        reach = h.0.sub(c).dot(o.dir)
+    }
+    if reach <= 0.0 { fail Bad { msg: "map_surface(): the target must surround its axis" } }
+    let (rx, ry) = box_axes(o.dir)
+    rx = rx.sub(o.dir.scale(rx.dot(o.dir))).norm()
+    ry = o.dir.cross(rx)
+    for p in m.positions {
+        let from = p.add(o.dir.scale(far + c.sub(p).dot(o.dir)))
+        let dir = o.dir.neg()
+        if o.mode == "wrap" {
+            let a = if o.span > 0.0 { deg_to_rad(o.span) * (p.x - mid.x) / size.x } else { p.x / reach }
+            let out = kx.scale(1.0).rotate(axis, a + deg_to_rad(o.angle))
+            from = c.add(axis.scale(p.y)).add(out.scale(far))
+            dir = out.neg()
+        } else if o.mode == "radial" {
+            let l = v2(p.x, p.y).rotated(deg_to_rad(o.angle))
+            let a = l.len() / reach
+            if a >= std.f64.PI { fail Bad { msg: "map_surface(): the detail is larger than the target" } }
+            let side = if a > 0.0 { rx.scale(l.x).add(ry.scale(l.y)).norm() } else { rx }
+            let out = o.dir.scale(a.cos()).add(side.scale(a.sin()))
+            from = c.add(out.scale(far))
+            dir = out.neg()
+        }
+        let .Some(h) = w.touch(from, dir) else { fail Bad { msg: "map_surface(): the detail reaches past the target at ${short3(p)}" } }
+        to.push(h.0.add(h.1.scale(p.dot(up) - zero)))
+    }
+    let _ = ky
+    m.positions = to
+    m.forget_surfs()
+    if m.volume() < 0.0 { m.flip() }
+    if m.volume() <= 0.0 || has_self_intersections(m) { fail Bad { msg: "map_surface() makes the detail cross itself; use a smaller or thinner detail" } }
+    m
+}
+
+fn Vec2.rotated(p: Vec2, a: f64) -> Vec2 { v2(p.x * a.cos() - p.y * a.sin(), p.x * a.sin() + p.y * a.cos()) }
+
+// Dimensions a machinist would ask for: planes, bores, bosses, symmetry.
+pub fn describe(input: Mesh) -> str {
+    let m = simplify_flat(weld_mesh(input), 1e-8 * input.diag())
+    let b = m.bounds()
+    let tol = 1e-6 * m.diag()
+    let sym = ""
+    let w = Welder.new(tol)
+    for p in m.positions { let _ = w.insert(p) }
+    for k in 0..3 {
+        let ok = true
+        for p in m.positions { if w.find(p.add(unit_axis(k).scale(2.0 * (b.center().at(k) - p.at(k))))).is_none() { ok = false; break } }
+        if ok { sym.push(["x", "y", "z"][k]) }
+    }
+    let out = "size=${short3(b.size())} center=${short3(b.center())} symmetry=${if sym.is_empty() { "none" } else { sym }} thinnest_wall=${short(thinnest_wall(m))}"
+    // Normal, distance, area, box.
+    let planes: Vec<(Vec3, f64, f64, Aabb)> = []
+    let rounds: Vec<(u64, bool, Aabb, f64)> = []
+    for t in m.tris {
+        let n = m.normal(t)
+        let a = n.len() / 2.0
+        n = n.norm()
+        let box = tri_box(m.positions, t)
+        if m.surf_of(t) is .Some(f) {
+            if f.kind != .Cylinder { continue }
+            let mid = m.positions[t.a].add(m.positions[t.b]).add(m.positions[t.c]).scale(1.0 / 3.0)
+            let hollow = f.eval(mid).1.dot(n) < 0.0
+            let at: u64 = 0
+            while at < rounds.len() && !(rounds[at].0 == t.surf && rounds[at].1 == hollow) { at = at + 1 }
+            if at == rounds.len() { rounds.push((t.surf, hollow, Aabb.empty(), 0.0)) }
+            rounds[at].2 = rounds[at].2.join(box)
+            rounds[at].3 = rounds[at].3 + a
+            continue
+        }
+        let d = n.dot(m.positions[t.a])
+        let at: u64 = 0
+        while at < planes.len() && !(planes[at].0.dot(n) > 0.99999 && (planes[at].1 - d).abs() < 10.0 * tol) { at = at + 1 }
+        if at == planes.len() { planes.push((n, d, 0.0, Aabb.empty())) }
+        planes[at].2 = planes[at].2 + a
+        planes[at].3 = planes[at].3.join(box)
+    }
+    planes.sort_by({ (a: (Vec3, f64, f64, Aabb), b: (Vec3, f64, f64, Aabb)) -> std.Ordering => order_f64(b.2, a.2) })
+    out.push("\n  planes: ${planes.len()}")
+    for i in 0..std.num.min(planes.len(), 8) { let q = planes[i]; out.push("\n    normal=${short3(q.0)} distance=${short(q.1)} area=${short(q.2)} span=${short3(q.3.size())}") }
+    if planes.len() > 8 { out.push("\n    and ${planes.len() - 8} smaller ones") }
+    out.push("\n  cylinders: ${rounds.len()}")
+    for q in rounds {
+        let f = m.surfs[q.0 - 1]
+        let long: f64 = 0.0
+        let mid = q.2.center()
+        // Extent along the axis, from the corners of the box when it is square to it.
+        for k in 0..3 { if f.z.at(k).abs() > 0.99999 { long = q.2.size().at(k) } }
+        let foot = f.o.add(f.z.scale(mid.sub(f.o).dot(f.z)))
+        out.push("\n    ${if q.1 { "bore" } else { "boss" }} radius=${short(f.r)} axis=${short3(f.z)} center=${short3(foot)}")
+        if long > 0.0 { out.push(" length=${short(long)} arc=${(std.f64.min(q.3 / (f.r * long), std.f64.TAU) * 180.0 / std.f64.PI).round().to_u64()}deg") }
+    }
+    out
+}

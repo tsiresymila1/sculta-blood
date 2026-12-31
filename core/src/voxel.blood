@@ -159,10 +159,12 @@ fn smooth_min(a: f64, b: f64, r: f64) -> f64 {
 
 // Boolean blended over radius r. The result is resampled on a voxel grid, so
 // sharp edges elsewhere soften to about one voxel.
-pub fn smooth_boolean(a: Mesh, b: Mesh, op: BoolOp, r: f64, res: u64) -> Mesh fails { Bad } {
-    if r <= 0.0 { return boolean(a, b, op)? }
+pub fn smooth_boolean(a: Mesh, b: Mesh, op: BoolOp, radius: f64, res: u64) -> Mesh fails { Bad } {
+    if radius <= 0.0 { return boolean(a, b, op)? }
     check_operand(a, "first solid")?
     check_operand(b, "second solid")?
+    // The blend reaches twice as far as the fillet it leaves.
+    let r = 2.0 * radius
     let whole = if op == .Union { a.bounds().join(b.bounds()) } else { a.bounds() }
     let s = whole.size()
     let h = std.f64.max(s.x, std.f64.max(s.y, s.z)) / res.to_f64()

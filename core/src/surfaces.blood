@@ -14,35 +14,7 @@ pub fn sheet_mesh(rows: Vec<Vec<Vec3>>, thickness: f64, wrap: bool) -> Mesh fail
     for r in rows { for p in r { let _ = m.vertex(p) } }
     let cols = if wrap { nu } else { nu - 1 }
     for j in 0..nv - 1 { for i in 0..cols { let e = (i + 1) % nu; m.quad(j * nu + i, j * nu + e, (j + 1) * nu + e, (j + 1) * nu + i) } }
-    // Offset against the area-weighted normals, keeping the wall thickness on
-    // slanted neighbours.
-    let n = nu * nv
-    let around = Vec.filled<Vec<Vec3>>(n, [])
-    for t in m.tris { let k = m.normal(t).norm(); for v in [t.a, t.b, t.c] { around[v].push(k) } }
-    let sum = Vec.filled<Vec3>(n, Vec3.zero())
-    for t in m.tris { for v in [t.a, t.b, t.c] { sum[v] = sum[v].add(m.normal(t)) } }
-    for v in 0..n {
-        let d = sum[v].norm()
-        let least: f64 = 1.0
-        for k in around[v] { least = std.f64.min(least, k.dot(d)) }
-        if d.len() < 0.5 || least < 0.1 { fail Bad { msg: "sheet() folds back on itself at row ${v / nu}, point ${v % nu}" } }
-        let _ = m.vertex(m.positions[v].sub(d.scale(thickness / least)))
-    }
-    let faces = m.tris.len()
-    for i in 0..faces { let t = m.tris[i]; m.face(t.a + n, t.c + n, t.b + n) }
-    // Walls along the open borders.
-    for i in 0..cols {
-        let e = (i + 1) % nu
-        m.quad(i, i + n, e + n, e)
-        let top = (nv - 1) * nu
-        m.quad(top + e, top + e + n, top + i + n, top + i)
-    }
-    if !wrap { for j in 0..nv - 1 { m.quad((j + 1) * nu, (j + 1) * nu + n, j * nu + n, j * nu); let k = nu - 1; m.quad(j * nu + k, j * nu + k + n, (j + 1) * nu + k + n, (j + 1) * nu + k) } }
-    let why = manifold_error(m)
-    if !why.is_empty() { fail Bad { msg: "sheet(): points repeat (${why})" } }
-    if has_self_intersections(m) { fail Bad { msg: "sheet(): a thickness of ${trim_num(thickness)} makes the two sides cross; use a thinner sheet or a smoother grid" } }
-    if m.volume() < 0.0 { m.flip() }
-    m
+    thicken(m, thickness, 0.0, "sheet()")?
 }
 
 // Rows of heights from north to south.
@@ -239,8 +211,8 @@ test "sheets and terrain" {
     let pipe: Vec<Vec<Vec3>> = []
     for j in 0..5 { let r: Vec<Vec3> = []; for p in circle_points(2.0, 48) { r.push(v3(p.x, p.y, j.to_f64())) }; pipe.push(r) }
     let w = sheet_mesh(pipe, 0.5, true)?
-    assert is_closed_oriented(w) && (w.volume() - std.f64.PI * 4.0 * (4.0 - 2.25)).abs() < 0.2
-    assert (try sheet_mesh(rows, 5.0, false)).is_err() && (try sheet_mesh([rows[0].clone()], 0.1, false)).is_err()
+    assert is_closed_oriented(w) && (w.volume() - std.f64.PI * 4.0 * (2.25 * 2.25 - 1.75 * 1.75)).abs() < 0.2
+    assert (try sheet_mesh(rows, 12.0, false)).is_err() && (try sheet_mesh([rows[0].clone()], 0.1, false)).is_err()
     let h = Heights { rows: [[1.0, 1.0, 1.0], [1.0, 4.0, 1.0], [1.0, 1.0, 1.0]], cell: 1.0, missing: 0 }
     let t = heightfield_mesh(h, 2.0, false, 0.0, 1.0)?
     assert is_closed_oriented(t) && t.volume() > 16.0 && t.bounds().max.z == 4.0 && t.bounds().size().x == 4.0

@@ -53,6 +53,13 @@ pub fn Pivot.point(v: Pivot, b: Aabb) -> Vec3 {
 
 pub fn default_material() -> Material { Material { name: "default", color: v3(0.78, 0.80, 0.84) } }
 
+// A place for a sticker, written into GLB files.
+pub struct Decal { name: str, mode: str, at: Vec3, normal: Vec3, up: Vec3, size: Vec3 }
+
+// How to write tangents: along the texture, or around an axis.
+@derive(Copy)
+pub struct Tangents { radial: bool, origin: Vec3, axis: Vec3 }
+
 pub struct Item {
     name: str
     mesh: Mesh
@@ -60,6 +67,9 @@ pub struct Item {
     // Faces meeting below this angle in degrees are shaded smooth.
     smooth: f64 = 35.0
     pivot: Pivot = .Origin
+    decals: Vec<Decal> = []
+    tangents: Option<Tangents> = .None
+    intent: str = ""
 }
 
 pub fn Item.origin(it: Item) -> Vec3 { it.pivot.point(it.mesh.bounds()) }
