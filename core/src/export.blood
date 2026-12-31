@@ -1,6 +1,6 @@
 namespace sculta_core
 
-pub const EXPORT_FORMATS: str = "glb, obj, stl, 3mf, step, ply, off, svg"
+pub const EXPORT_FORMATS: str = "glb, usdz, obj, stl, 3mf, step, ply, off, svg"
 
 // Fixed notation with nine decimals: accepted by every text format, STEP too.
 pub fn fmt_f64(x: f64) -> str {
@@ -51,6 +51,7 @@ pub fn export_scene(s: Scene, format: str) -> Vec<u8> fails { Bad } {
     if s.items.is_empty() { fail Bad { msg: "nothing to export: the script defines no part" } }
     for it in s.items { if !valid_coordinates(it.mesh) { fail Bad { msg: "part '${it.name}' has invalid coordinates" } } }
     if format == "glb" { return export_glb(s) }
+    if format == "usdz" { return export_usdz(s) }
     if format == "obj" { return std.bytes.of_str(export_obj(s, "")) }
     if format == "stl" { return export_stl(s)? }
     if format == "3mf" { return export_3mf(s)? }
@@ -329,8 +330,8 @@ fn id_list(ids: Vec<u64>) -> str {
 
 pub struct ZipFile { name: str, data: Vec<u8> }
 
-// Uncompressed ZIP archive.
-pub fn zip_store(files: Vec<ZipFile>) -> Vec<u8> {
+// Uncompressed ZIP archive. File contents start on multiples of `align`.
+pub fn zip_store(files: Vec<ZipFile>, align: u64) -> Vec<u8> {
     let out: Vec<u8> = []
     let dir: Vec<u8> = []
     for f in files {
@@ -345,15 +346,23 @@ pub fn zip_store(files: Vec<ZipFile>) -> Vec<u8> {
         common.push_u32_le(f.data.len().to_u32())
         common.push_u32_le(f.data.len().to_u32())
         common.push_u16_le(f.name.len().to_u16())
-        common.push_u16_le(0u16)
         out.push_u32_le(67324752u32)
         out.push_bytes(common)
+        // Padding goes in an extra field, whose header takes four bytes.
+        let pad = (align - (out.len() + 2 + f.name.len()) % align) % align
+        if pad > 0 && pad < 4 { pad = pad + align }
+        out.push_u16_le(pad.to_u16())
         out.push_bytes(f.name)
+        if pad > 0 {
+            out.push_u16_le(6534u16)
+            out.push_u16_le((pad - 4).to_u16())
+            for _i in 4..pad { out.push(0u8) }
+        }
         out.push_bytes(f.data)
         dir.push_u32_le(33639248u32)
         dir.push_u16_le(20u16)
         dir.push_bytes(common)
-        for _i in 0..5 { dir.push_u16_le(0u16) }
+        for _i in 0..6 { dir.push_u16_le(0u16) }
         dir.push_u32_le(at)
         dir.push_bytes(f.name)
     }
@@ -404,7 +413,7 @@ fn export_3mf(s: Scene) -> Vec<u8> fails { Bad } {
         ZipFile { name: "[Content_Types].xml", data: std.bytes.of_str(types) },
         ZipFile { name: "_rels/.rels", data: std.bytes.of_str(rels) },
         ZipFile { name: "3D/3dmodel.model", data: std.bytes.of_str(x) }
-    ])
+    ], 1)
 }
 
 test "number format" {

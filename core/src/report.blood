@@ -75,6 +75,7 @@ Profiles
   rect2d(w, h, r=0)  circle2d(r)  ellipse2d(rx, ry)  slot2d(length, width)  regpoly2d(n, r)
   text2d(\"TEXT\", size)  fillet2d(r)  chamfer2d(d)  offset2d(d, join=\"miter\")
   union2d(b)  cut2d(b)  intersect2d(b)  extrude2d(z0, z1, holes=, plane=\"xy\"|\"xz\"|\"yz\")
+  load(\"logo.svg\", segs=32)  load(\"plate.dxf\", segs=32)    closed outlines; inner ones are holes
 Paths
   bezier(points, segs=24)  nurbs(points, degree=3, segs=32, weights=)
 Solids
@@ -84,7 +85,7 @@ Solids
   move(x, y, z)  rot(x, y, z)  scale(x, y, z)  align(axis, min|center|max, value)  align_z0(z)
   on(base, gap=0)  mirror(axis)  array(n, (dx, dy, dz))  radial(n, r=0, axis=z)
   deform(\"twist\"|\"bend\"|\"taper\", axis=z, angle=, factor=)  bisect(normal, offset)
-  repair()  remesh(voxel_size)  inst(at=, rot=, scale=)  group(\"path\")  smooth(angle)  flat()
+  repair()  remesh(voxel_size)  decimate(ratio=0.5, faces=)  inst(at=, rot=, scale=)  group(\"path\")  smooth(angle)  flat()
   uv_map(\"box\"|\"planar\"|\"fit\"|\"cylinder\"|\"sphere\", scale=1, axis=z)  unwrap(angle=45, margin=0.01)
   mat(name, color=(r,g,b), metallic=0, roughness=0.5, alpha=1, emissive=, transmission=0,
       ior=1.5, faces=, pattern=\"wood\"|\"checker\", scale=1,

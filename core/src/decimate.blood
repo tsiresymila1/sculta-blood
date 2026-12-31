@@ -1,0 +1,231 @@
+namespace sculta_core
+
+// Fewer faces with the least change of shape: edges are collapsed in order of
+// their distance to the original planes (quadric error).
+
+// Sum of squared distances to planes: p.A.p + 2 b.p + c, A given by its rows.
+@derive(Copy)
+struct Quadric { x: Vec3, y: Vec3, z: Vec3, b: Vec3, c: f64 }
+
+fn Quadric.plane(n: Vec3, at: Vec3, w: f64) -> Quadric {
+    let d = 0.0 - n.dot(at)
+    Quadric { x: n.scale(n.x * w), y: n.scale(n.y * w), z: n.scale(n.z * w), b: n.scale(d * w), c: d * d * w }
+}
+
+fn Quadric.add(a: Quadric, b: Quadric) -> Quadric {
+    Quadric { x: a.x.add(b.x), y: a.y.add(b.y), z: a.z.add(b.z), b: a.b.add(b.b), c: a.c + b.c }
+}
+
+fn Quadric.error(q: Quadric, p: Vec3) -> f64 {
+    std.f64.max(p.dot(v3(q.x.dot(p), q.y.dot(p), q.z.dot(p))) + 2.0 * q.b.dot(p) + q.c, 0.0)
+}
+
+// Point of least error, unless the planes leave it free to slide.
+fn Quadric.lowest(q: Quadric) -> Option<Vec3> {
+    let det = q.x.dot(q.y.cross(q.z))
+    let size = (q.x.x + q.y.y + q.z.z) / 3.0
+    if det <= 1e-4 * size * size * size { return .None }
+    let r = q.b.neg()
+    .Some(v3(r.dot(q.y.cross(q.z)), q.x.dot(r.cross(q.z)), q.x.dot(q.y.cross(r))).scale(1.0 / det))
+}
+
+// Candidate collapse; stale once either end has changed.
+@derive(Copy)
+struct Collapse { cost: f64, a: u64, b: u64, sa: u64, sb: u64, to: Vec3 }
+
+fn heap_push(mut h: Vec<Collapse>, c: Collapse) {
+    let i = h.len()
+    h.push(c)
+    while i > 0 {
+        let up = (i - 1) / 2
+        if h[up].cost <= c.cost { break }
+        h[i] = h[up]
+        i = up
+    }
+    h[i] = c
+}
+
+fn heap_pop(mut h: Vec<Collapse>) -> Option<Collapse> {
+    if h.is_empty() { return .None }
+    let top = h[0]
+    let last = h[h.len() - 1]
+    h.truncate(h.len() - 1)
+    let n = h.len()
+    if n == 0 { return .Some(top) }
+    let i: u64 = 0
+    while 2 * i + 1 < n {
+        let k = 2 * i + 1
+        if k + 1 < n && h[k + 1].cost < h[k].cost { k = k + 1 }
+        if h[k].cost >= last.cost { break }
+        h[i] = h[k]
+        i = k
+    }
+    h[i] = last
+    .Some(top)
+}
+
+struct Reducer {
+    m: Mesh
+    alive: Vec<bool>
+    faces: Vec<Vec<u64>>
+    quads: Vec<Quadric>
+    stamp: Vec<u64>
+    count: u64
+}
+
+fn Tri.has(t: Tri, v: u64) -> bool { t.a == v || t.b == v || t.c == v }
+
+fn Reducer.neighbours(r: Reducer, v: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for f in r.faces[v] {
+        let t = r.m.tris[f]
+        for q in [t.a, t.b, t.c] { if q != v && !out.contains(q) { out.push(q) } }
+    }
+    out
+}
+
+fn Reducer.candidate(r: Reducer, a: u64, b: u64) -> Collapse {
+    let q = r.quads[a].add(r.quads[b])
+    let p = r.m.positions[a]
+    let e = r.m.positions[b]
+    let mid = p.lerp(e, 0.5)
+    let len = p.dist(e)
+    let to = p
+    let best = q.error(p)
+    let options: Vec<Vec3> = [e, mid]
+    if q.lowest() is .Some(x) { if x.dist(mid) <= len { options.push(x) } }
+    for o in options { let c = q.error(o); if c < best { best = c; to = o } }
+    // On flat areas every collapse is free: short edges go first.
+    Collapse { cost: best + 1e-12 * len * len, a, b, sa: r.stamp[a], sb: r.stamp[b], to }
+}
+
+// Faces around `v` that stay must neither turn over nor become slivers.
+fn Reducer.keeps_shape(r: Reducer, v: u64, other: u64, to: Vec3) -> bool {
+    for f in r.faces[v] {
+        let t = r.m.tris[f]
+        if t.has(other) { continue }
+        let p = [r.m.positions[t.a], r.m.positions[t.b], r.m.positions[t.c]]
+        let before = p[1].sub(p[0]).cross(p[2].sub(p[0]))
+        if t.a == v { p[0] = to } else if t.b == v { p[1] = to } else { p[2] = to }
+        let after = p[1].sub(p[0]).cross(p[2].sub(p[0]))
+        let long = std.f64.max(p[0].dist(p[1]), std.f64.max(p[1].dist(p[2]), p[2].dist(p[0])))
+        if after.len() < 1e-4 * long * long && after.len() < before.len() { return false }
+        if before.len() > 0.0 && after.dot(before) < 0.2 * after.len() * before.len() { return false }
+    }
+    true
+}
+
+fn Reducer.collapse(mut r: Reducer, c: Collapse) -> bool {
+    let near = r.neighbours(c.b)
+    let shared: Vec<u64> = []
+    for v in r.neighbours(c.a) { if near.contains(v) { shared.push(v) } }
+    // More shared neighbours would pinch the surface; three faces around one
+    // of them would fold it flat.
+    if shared.len() != 2 || r.faces[shared[0]].len() < 4 || r.faces[shared[1]].len() < 4 { return false }
+    if !r.keeps_shape(c.a, c.b, c.to) || !r.keeps_shape(c.b, c.a, c.to) { return false }
+    let kept: Vec<u64> = []
+    for v in [c.a, c.b] {
+        for f in r.faces[v].clone() {
+            if !r.alive[f] { continue }
+            let t = r.m.tris[f]
+            if t.has(c.a) && t.has(c.b) {
+                r.alive[f] = false
+                r.count = r.count - 1
+                for s in shared { r.faces[s].retain({ (x: u64) -> bool => x != f }) }
+                continue
+            }
+            let uv = t.uv_at(r.m.positions, c.to)
+            if t.a == v { t.a = c.a; t.uv.a = uv } else if t.b == v { t.b = c.a; t.uv.b = uv } else { t.c = c.a; t.uv.c = uv }
+            r.m.tris[f] = t
+            kept.push(f)
+        }
+    }
+    r.m.positions[c.a] = c.to
+    r.faces[c.a] = kept
+    r.faces[c.b] = []
+    r.quads[c.a] = r.quads[c.a].add(r.quads[c.b])
+    r.stamp[c.a] = r.stamp[c.a] + 1
+    r.stamp[c.b] = r.stamp[c.b] + 1
+    true
+}
+
+// Collapse edges until at most `target` faces are left, or no edge can go.
+pub fn decimate_mesh(input: Mesh, target: u64) -> Mesh fails { Bad } {
+    let m = weld_closed(input)
+    let why = manifold_error(m)
+    if !why.is_empty() { fail Bad { msg: "decimate() needs a closed solid (${why}); try repair() first" } }
+    if m.tris.len() <= target { return input.clone() }
+    m.forget_surfs()
+    // Unit size keeps the weights independent of the scale of the part.
+    let box = m.bounds()
+    let size = m.diag()
+    for i in 0..m.positions.len() { m.positions[i] = m.positions[i].sub(box.center()).scale(1.0 / size) }
+    let n = m.positions.len()
+    let count = m.tris.len()
+    let r = Reducer { m, alive: Vec.filled<bool>(count, true), faces: Vec.filled<Vec<u64>>(n, []), quads: Vec.filled<Quadric>(n, Quadric.plane(Vec3.zero(), Vec3.zero(), 0.0)), stamp: Vec.filled<u64>(n, 0), count }
+    let owner: Map<(u64, u64), u64> = Map.new()
+    for i in 0..count {
+        let t = r.m.tris[i]
+        let area = r.m.normal(t)
+        let q = Quadric.plane(area.norm(), r.m.positions[t.a], area.len())
+        for v in [t.a, t.b, t.c] { r.faces[v].push(i); r.quads[v] = r.quads[v].add(q) }
+        for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] { owner.insert(e, i) }
+    }
+    // Borders between materials or texture charts hold their line.
+    for i in 0..count {
+        let t = r.m.tris[i]
+        for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] {
+            let u = r.m.tris[owner.lookup((e.1, e.0)).unwrap_or(i)]
+            let seam = t.uv_of(e.0).sub(u.uv_of(e.0)).len() + t.uv_of(e.1).sub(u.uv_of(e.1)).len() > 1e-6
+            if t.mat == u.mat && !seam { continue }
+            let p = r.m.positions[e.0]
+            let along = r.m.positions[e.1].sub(p)
+            let q = Quadric.plane(along.cross(r.m.normal(t)).norm(), p, along.dot(along))
+            for v in [e.0, e.1] { r.quads[v] = r.quads[v].add(q) }
+        }
+    }
+    // A refused edge may become possible later: start over while it helps.
+    let before = r.count + 1
+    while r.count > target && r.count < before {
+        before = r.count
+        let heap: Vec<Collapse> = []
+        for i in 0..count {
+            if !r.alive[i] { continue }
+            let t = r.m.tris[i]
+            for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] { if e.0 < e.1 { heap_push(mut heap, r.candidate(e.0, e.1)) } }
+        }
+        while r.count > target {
+            let .Some(c) = heap_pop(mut heap) else { break }
+            if r.stamp[c.a] != c.sa || r.stamp[c.b] != c.sb { continue }
+            if !r.collapse(c) { continue }
+            for v in r.neighbours(c.a) { heap_push(mut heap, r.candidate(c.a, v)) }
+        }
+    }
+    let out = Mesh { positions: r.m.positions.clone(), tris: [] }
+    for i in 0..out.positions.len() { out.positions[i] = r.m.positions[i].scale(size).add(box.center()) }
+    for i in 0..count { if r.alive[i] { out.tris.push(r.m.tris[i]) } }
+    out = compact(out)
+    let bad = manifold_error(out)
+    if !bad.is_empty() { fail Bad { msg: "decimate() cannot simplify this solid (${bad})" } }
+    out
+}
+
+test "decimate keeps shape, flat faces and materials" {
+    let s = decimate_mesh(sphere_mesh(1.0, 96, 48), 1000)?
+    assert is_closed_oriented(s) && s.tris.len() <= 1000 && (s.volume() - 4.18).abs() < 0.04
+    assert !has_self_intersections(s)
+    // Extra faces of a flat box cost nothing.
+    let b = split_midpoints(split_midpoints(split_midpoints(box_mesh(2.0, 3.0, 4.0))))
+    let d = decimate_mesh(b, 12)?
+    assert d.tris.len() == 12 && is_closed_oriented(d) && (d.volume() - 24.0).abs() < 1e-9
+    // Two materials meet at x = 0, on flat faces.
+    let painted = split_midpoints(split_midpoints(split_midpoints(box_mesh(2.0, 2.0, 2.0))))
+    for i in 0..painted.tris.len() {
+        let t = painted.tris[i]
+        if painted.positions[t.a].x + painted.positions[t.b].x + painted.positions[t.c].x > 0.0 { painted.tris[i].mat = 1 }
+    }
+    let p = decimate_mesh(painted, 60)?
+    let area: f64 = 0.0
+    for t in p.tris { if t.mat == 1 { area = area + p.normal(t).len() / 2.0 } }
+    assert is_closed_oriented(p) && p.tris.len() <= 60 && (area - 12.0).abs() < 1e-6
+}

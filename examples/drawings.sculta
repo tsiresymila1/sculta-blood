@@ -1,0 +1,11 @@
+# Parts cut from drawings: a DXF plate and an SVG badge, plus a lighter copy.
+units("mm")
+plate = load("drawings/plate.dxf", segs=64) | extrude2d(0, 4)
+  | mat("steel", color=(0.62, 0.66, 0.72), metallic=1, roughness=0.35)
+badge = load("drawings/badge.svg", segs=64) | extrude2d(0, 5)
+  | mat("coral", color=(0.90, 0.32, 0.22), roughness=0.4) | move(95, -5, 0)
+_knob = sphere(14, segs=96) | cut(box(40, 40, 20, at=(0, 0, -14)))
+  | mat("ink", color=(0.12, 0.25, 0.45), roughness=0.45) | align_z0()
+knob = _knob | move(20, -30, 0)
+knob_light = _knob | decimate(0.03) | flat() | move(60, -30, 0)
+assert volume(knob_light) > 0.95 * volume(knob), "decimate keeps the shape"
