@@ -74,22 +74,22 @@ Un contour fermé devient un profil, un contour intérieur un trou. L'échelle v
 - **Opérations** : booléens francs ou lissés, `bevel` (chanfrein, congé, profil réglable), `shell`, `offset`, `extrude`, `inset`, `subsurf` (Catmull-Clark), `mirror`, `array`, `radial`, `inst`, `bisect`, `repair`, `remesh`, `decimate`.
 - **Déformations et relief** : `deform` (torsion, courbure, fuselage, cisaillement, chemin, cage, bruit), `map_surface` (détails enroulés ou projetés sur une surface), `grid_on`, `imprint`, `conform`, `scatter`.
 - **Script** : variables, macros `def` et `(p, n) -> …`, `include`, données `load_csv` et `load_json`, bibliothèque de pièces mécaniques (`spec --topic stdlib`), listes en compréhension, unités, `assert`, contrôles de jeu et de collision. Un script en échec laisse la session intacte et indique la ligne et la cause.
-- **Textures** : images PNG, JPEG, BMP et TGA avec relief (`normal_map`) et rugosité (`rough_map`), placées par `uv_map` ou dépliées par `unwrap`. Elles suivent la pièce à travers les booléens et les déplacements.
+- **Textures** : images PNG, JPEG, WebP, BMP et TGA avec relief (`normal_map`) et rugosité (`rough_map`), placées par `uv_map` ou dépliées par `unwrap`. Elles suivent la pièce à travers les booléens et les déplacements.
 - **Couleurs** : `vcolor` peint les sommets d'une couleur, d'un dégradé (`low=`, `high=`) de paliers de hauteur (`ramp=`) ou d'une formule (`fn=`), avec lumière et occlusion ambiante cuites (`sun=`, `ao=`) ; elles suivent la pièce à travers les booléens. `mat(emissive_map=)` fait briller une image.
 - **Origines** : `pivot("base")`, `pivot("center")` ou `pivot((x, y, z))` fixe l'origine d'une pièce ou d'un groupe dans les exports GLB, glTF, USD, FBX, DAE, X3D et VRML.
 - **Rendu CPU** : lancer de rayons multithread. Aperçu sans bruit, ou path tracing avec `--samples` : verre, métaux, émission, éclairage `.hdr` avec `--env`, fond transparent, vues normées, planche 4 vues, arêtes (`--mode wire`) et coupe (`--mode section`).
-- **Rendu GPU** : wgpu avec MSAA et ombres, même caméra et mêmes matériaux que le CPU ; fenêtre interactive (`view`) ou image (`gpu`).
-- **Fichiers** : voir le tableau ci-dessous. `load` réunit un modèle en une pièce ; `load_scene("robot.step")` crée une pièce nommée par solide, avec ses groupes. En ligne de commande, `--scene` fait de même. Les fichiers liés (MTL, images, `.bin`) sont lus à côté du modèle.
+- **Rendu GPU** : wgpu avec MSAA, ombres et verre à réfraction ; même caméra, mêmes matériaux et mêmes options que le CPU (`--env`, `--mode`, `--transparent`, `--exposure`, 4 vues) ; fenêtre interactive (`view`) ou image (`gpu`).
+- **Fichiers** : voir le tableau ci-dessous. `load` réunit un modèle en une pièce ; `load_scene("robot.step")` crée une pièce nommée par solide, avec ses groupes ; `frames=true` garde aussi la position et les axes des groupes glTF. En ligne de commande, `--scene` fait de même. Les fichiers liés (MTL, images, `.bin`) sont lus à côté du modèle. `load("renard.glb", time=1.2, animation="Walk")` fige un modèle glTF animé à un instant : squelette, cibles de déformation et mouvements.
 - **Contrôle** : `lint` signale parois fines, chevauchements et pièces flottantes.
 
 ## Formats
 
 | Format | Lecture | Écriture | Conserve |
 |---|---|---|---|
-| GLB, glTF | oui | oui | matériaux, textures, couleurs, groupes, tangentes |
-| USDZ, USDA | oui (texte) | oui | matériaux, textures, couleurs, groupes |
+| GLB, glTF | oui, aussi Draco et meshopt | oui | matériaux, textures, couleurs, groupes, tangentes |
+| USDZ, USDA, USDC | oui | oui (texte) | matériaux, textures, couleurs, groupes |
 | FBX, DAE | oui | oui | matériaux, textures, couleurs, groupes |
-| X3D, VRML 2 | oui | oui | matériaux, texture, couleurs, groupes |
+| X3D, VRML 1 et 2 | oui | oui (VRML 2) | matériaux, texture, couleurs, groupes |
 | OBJ + MTL | oui | oui | matériaux, textures, couleurs par sommet |
 | 3MF | oui | oui | matériaux, texture, couleurs, composants |
 | AMF | oui | oui | matériaux, une couleur par face |
@@ -154,7 +154,7 @@ Les booléens créent chaque point d'intersection une seule fois et le partagent
 
 L'export suit la surface exacte de chaque face à travers les booléens, `bevel`, `shell` et les déplacements, puis écrit de vraies faces et arêtes (cercles, droites, courbes) en millimètres. Un perçage de rayon 4 est donc un cylindre de rayon 4 dans votre logiciel de CAO, et non 32 facettes.
 
-`load("piece.step", segs=48)` relit un fichier STEP (AP203, AP214, AP242) : assemblages, unités, couleurs, surfaces planes, coniques, sphériques, toriques, extrudées, de révolution et NURBS. `segs` règle la finesse.
+`load("piece.step", segs=48)` relit un fichier STEP (AP203, AP214, AP242) : assemblages, unités, couleurs, surfaces planes, coniques, sphériques, toriques, extrudées, de révolution, NURBS et décalées, courbes composites. `segs` règle la finesse.
 
 ## Limites
 
@@ -163,13 +163,13 @@ Les plafonds sont des garde-fous contre la saturation de la mémoire : 50 millio
 - Les pièces sont des maillages. À l'export STEP, cylindres, cônes, sphères, tores et congés redeviennent des surfaces exactes si `segs` vaut 16 ou plus. Filetages, engrenages, lofts, balayages et formes déformées ou décimées restent à facettes. Une pièce trop complexe à reconstruire est écrite en facettes, avec un message.
 - Un congé dont le rayon dépasse les détails voisins est refusé. Sur `bevel(all)`, les coins sont l'intersection des congés d'arêtes, pas une sphère.
 - Les booléens lissés et `remesh` passent par une grille de voxels : les arêtes vives s'adoucissent.
-- Fenêtre `view` : macOS seulement. Sur GPU, le verre est une simple transparence.
-- Non lus : USD binaire (`.usdc`, fréquent dans les USDZ d'Apple), glTF compressé (Draco, meshopt), images WebP et KTX, polices OpenType CFF, VRML 1, animations et squelettes. Un message le dit.
-- Dessins : pas de `<text>` SVG ni de hachures DXF ; un contour qui se croise lui-même est refusé.
+- Sur GPU, un objet de verre montre ce qui est visible à l'écran derrière lui, pas ce qui est hors champ ; `render` n'a pas cette limite. La fenêtre `view` est testée sur macOS et sur Linux (X11) ; Wayland et Windows sont prévus mais non testés.
+- Non lus : images KTX2 des glTF. Un message le dit. Les animations sont lues à un instant donné, pas exportées.
+- Dessins : un texte SVG est écrit dans la police intégrée ; les hachures DXF servent de contour quand le dessin n'en a pas d'autre.
 - Ce que le format ne prévoit pas se perd : couleurs en STL, couleurs par sommet en STEP, verre en USD (transparence).
-- Import STEP : les solides deviennent des maillages, souvent réécrits en facettes. Quelques types rares (surfaces décalées, courbes composites) et des faces très tourmentées sont refusés, avec le numéro de la face.
+- Import STEP : les solides deviennent des maillages, souvent réécrits en facettes. Des faces très tourmentées sont refusées, avec le numéro de la face.
 - `noise` et `rand` : `rand` donne les mêmes nombres que Sculta, `noise` non.
 
 ## Licence
 
-[MIT](LICENSE).
+[MIT](LICENSE). Les lecteurs Draco, meshopt et WebP suivent les formats publiés ; les tables VP8 viennent de la norme (RFC 6386).

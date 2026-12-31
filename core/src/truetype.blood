@@ -285,13 +285,14 @@ fn Font.run_glyph(f: Font, c: Cff, local: Vec<u64>, from: u64, to: u64, segs: u6
         }
         if op == 10 || op == 29 {
             // Subroutine numbers start below zero.
-            let l = if op == 10 { local.clone() } else { c.global.clone() }
             if n.stack.is_empty() { fail font_bad() }
-            let count = if l.is_empty() { 0 } else { l.len() - 1 }
+            let size = if op == 10 { local.len() } else { c.global.len() }
+            let count = if size == 0 { 0 } else { size - 1 }
             let k = n.stack[n.stack.len() - 1] + (if count < 1240 { 107.0 } else if count < 33900 { 1131.0 } else { 32768.0 })
             n.stack.truncate(n.stack.len() - 1)
             if k < 0.0 || k.to_u64() >= count { fail font_bad() }
-            f.run_glyph(c, local, l[k.to_u64()], l[k.to_u64() + 1], segs, depth + 1, mut n)?
+            let (a, z) = if op == 10 { (local[k.to_u64()], local[k.to_u64() + 1]) } else { (c.global[k.to_u64()], c.global[k.to_u64() + 1]) }
+            f.run_glyph(c, local, a, z, segs, depth + 1, mut n)?
             continue
         }
         if op == 11 { return }

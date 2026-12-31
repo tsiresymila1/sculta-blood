@@ -1,0 +1,180 @@
+namespace sculta_core
+
+// Offsets and joined curves of CAD files, as splines through exact points.
+
+// Parameters where a curve may bend sharply, both ends included.
+fn Path3.cuts(c: Path3) -> Vec<f64> {
+    match c {
+        .Line { .. } => [0.0f64, 1.0]
+        .Round { .. } => { let l: Vec<f64> = []; for i in 0..9 { l.push(std.f64.TAU * i.to_f64() / 8.0) }; l }
+        .Nurbs { s } => inner_cuts(s.knots, s.lo, s.hi)
+        _ => { let l: Vec<f64> = []; for i in 0..65 { l.push((i.to_f64() - 32.0) / 4.0) }; l }
+    }
+}
+
+fn inner_cuts(knots: Vec<f64>, lo: f64, hi: f64) -> Vec<f64> {
+    let l: Vec<f64> = [lo]
+    for k in knots { if k - l[l.len() - 1] > 1e-9 * (hi - lo) && hi - k > 1e-9 * (hi - lo) { l.push(k) } }
+    l.push(hi)
+    l
+}
+
+fn finer(cuts: Vec<f64>, each: u64) -> Vec<f64> {
+    let l: Vec<f64> = [cuts[0]]
+    for i in 1..cuts.len() { for k in 1..=each { l.push(cuts[i - 1] + (cuts[i] - cuts[i - 1]) * k.to_f64() / each.to_f64()) } }
+    l
+}
+
+// Knots of cubic pieces that share their ends.
+fn cubic_knots(cuts: Vec<f64>) -> Vec<f64> {
+    let l: Vec<f64> = [cuts[0]]
+    for c in cuts { for _k in 0..3 { l.push(c) } }
+    l.push(cuts[cuts.len() - 1])
+    l
+}
+
+// Control points of the cubic through four points at equal steps.
+fn cubic_through(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> [Vec3; 4] {
+    [a, b.scale(18.0).add(d.scale(2.0)).sub(a.scale(5.0)).sub(c.scale(9.0)).scale(1.0 / 6.0), c.scale(18.0).add(a.scale(2.0)).sub(d.scale(5.0)).sub(b.scale(9.0)).scale(1.0 / 6.0), d]
+}
+
+// Parameter k thirds after cut i.
+fn third(cuts: Vec<f64>, k: u64) -> f64 {
+    let i = k / 3
+    if k % 3 == 0 { cuts[i] } else { cuts[i] + (cuts[i + 1] - cuts[i]) * (k % 3).to_f64() / 3.0 }
+}
+
+fn spline_through(cuts: Vec<f64>, at: |f64| -> Vec3) -> Option<Spline> {
+    let p: Vec<Vec3> = []
+    for k in 0..3 * cuts.len() - 2 { p.push(at(third(cuts, k))) }
+    let c: Vec<Homo> = [Homo { p: p[0], w: 1.0 }]
+    for i in 1..cuts.len() { let q = cubic_through(p[3 * i - 3], p[3 * i - 2], p[3 * i - 1], p[3 * i]); for k in 1..4 { c.push(Homo { p: q[k], w: 1.0 }) } }
+    Spline.new(3, cubic_knots(cuts), c)
+}
+
+fn patch_through(us: Vec<f64>, vs: Vec<f64>, at: |f64, f64| -> Vec3) -> Option<SplinePatch> {
+    let (nu, nv) = (3 * us.len() - 2, 3 * vs.len() - 2)
+    let p: Vec<Vec3> = []
+    for i in 0..nu { for j in 0..nv { p.push(at(third(us, i), third(vs, j))) } }
+    for i in 0..nu { for j in 1..vs.len() { let k = i * nv + 3 * j; let q = cubic_through(p[k - 3], p[k - 2], p[k - 1], p[k]); p[k - 2] = q[1]; p[k - 1] = q[2] } }
+    for j in 0..nv { for i in 1..us.len() { let k = 3 * i * nv + j; let q = cubic_through(p[k - 3 * nv], p[k - 2 * nv], p[k - nv], p[k]); p[k - 2 * nv] = q[1]; p[k - nv] = q[2] } }
+    let c: Vec<Homo> = []
+    for q in p { c.push(Homo { p: q, w: 1.0 }) }
+    SplinePatch.new(3, 3, cubic_knots(us), cubic_knots(vs), nu, nv, c)
+}
+
+// Direction of travel, from points on the side of `mid` at the ends.
+fn Path3.tangent(c: Path3, t: f64, lo: f64, hi: f64) -> Vec3 {
+    let h = 1e-5 * (hi - lo)
+    let closed = c.period() > 0.0
+    c.at(if closed { t + h } else { std.f64.min(t + h, hi) }).sub(c.at(if closed { t - h } else { std.f64.max(t - h, lo) })).norm()
+}
+
+// The curve moved by d towards z x tangent.
+fn Path3.beside(c: Path3, d: f64, z: Vec3) -> Option<Path3> {
+    if c is .Line { o, d: e } { return .Some(Path3.Line { o: o.add(z.cross(e).norm().scale(d)), d: e }) }
+    if c is .Round { o, x, y } {
+        let n = x.cross(y).norm()
+        let r = x.len()
+        if (y.len() - r).abs() < 1e-9 * r && x.dot(y).abs() < 1e-9 * r * r && n.cross(z.norm()).len() < 1e-9 {
+            let k = 1.0 - d * n.dot(z.norm()) / r
+            return if k > 1e-9 { .Some(Path3.Round { o, x: x.scale(k), y: y.scale(k) }) } else { .None }
+        }
+    }
+    let cuts = c.cuts()
+    let (lo, hi) = (cuts[0], cuts[cuts.len() - 1])
+    let fine = finer(cuts, std.num.clamp(128 / cuts.len(), 2, 16))
+    if spline_through(fine, { (t: f64) -> Vec3 => c.at(t).add(z.cross(c.tangent(t, lo, hi)).norm().scale(d)) }) is .Some(s) { .Some(Path3.Nurbs { s }) } else { .None }
+}
+
+// Curves one after the other, each between two parameters.
+fn joined_curves(l: Vec<(Path3, f64, f64)>) -> Option<Spline> {
+    let cuts: Vec<f64> = [0.0]
+    for i in 0..l.len() {
+        let (c, a, b) = l[i].clone()
+        let inner: Vec<f64> = []
+        if c is .Nurbs { s } { for k in inner_cuts(s.knots, s.lo, s.hi) { let x = (k - a) / (b - a); if x > 1e-9 && x < 1.0 - 1e-9 { inner.push(x) } } }
+        inner.sort_by({ (x: f64, y: f64) -> std.Ordering => order_f64(x, y) })
+        let own: Vec<f64> = [0.0]
+        for x in inner { own.push(x) }
+        own.push(1.0)
+        for x in finer(own, if c is .Line { .. } { 1 } else { std.num.clamp(64 / own.len(), 2, 32) }) { if x > 0.0 { cuts.push(i.to_f64() + x) } }
+    }
+    spline_through(cuts, { (t: f64) -> Vec3 =>
+        let i = std.num.min(t.to_u64(), l.len() - 1)
+        l[i].0.at(l[i].1 + (l[i].2 - l[i].1) * (t - i.to_f64()))
+    })
+}
+
+// Point of the profile of a surface of revolution moved by d along its normal,
+// which lies across the turn and the profile.
+fn Path3.turned_out(c: Path3, s: Shape3, t: f64, d: f64, lo: f64, hi: f64) -> Vec3 {
+    let w = c.at(t).sub(s.o)
+    let flat = w.across(s.z)
+    // On the axis: look from slightly inside.
+    if flat.len() <= 1e-9 * w.len() { flat = c.at(t + (if t + t > lo + hi { lo - hi } else { hi - lo }) * 1e-4).sub(s.o).across(s.z) }
+    c.at(t).add(s.z.cross(flat).cross(c.tangent(t, lo, hi)).norm().scale(d))
+}
+
+// The surface moved by d along its normal; none when nothing is left of it.
+fn Shape3.beside(from: Shape3, d: f64) -> Option<Shape3> {
+    let s = from.clone()
+    s.turned = false
+    s.pu = 0.0
+    s.pv = 0.0
+    s.south = .None
+    s.north = .None
+    let old = s.clone()
+    match old.base {
+        .Plane => { s.o = s.o.add(s.z.scale(d)) }
+        .Cylinder | .Sphere => { s.r = s.r + d; if s.r <= 0.0 { return .None } }
+        .Torus => { s.k = s.k + d; if s.k <= 0.0 { return .None } }
+        .Cone => {
+            s.r = s.r + d * (1.0 + s.k * s.k).sqrt()
+            if s.r < 0.0 { if s.k == 0.0 { return .None }; s.o = s.o.sub(s.z.scale(s.r / s.k)); s.r = 0.0 }
+        }
+        .Extruded { c, .. } => { let .Some(q) = c.beside(-d, s.z) else { return .None }; let flat = q.shadow(s.z); s.base = Base.Extruded { c: q, flat } }
+        .Revolved { c } => {
+            let cuts = c.cuts()
+            let (lo, hi) = (cuts[0], cuts[cuts.len() - 1])
+            if c is .Line { o, d: e } {
+                // Only lines in a plane with the axis stay lines.
+                if o.sub(old.o).cross(old.z).dot(e).abs() > 1e-9 * e.len() * (1.0 + o.sub(old.o).len()) { return .None }
+                s.base = Base.Revolved { c: Path3.Line { o: c.turned_out(old, 0.0, d, lo, hi), d: e } }
+            } else {
+                let .Some(q) = spline_through(finer(cuts, std.num.clamp(128 / cuts.len(), 2, 16)), { (t: f64) -> Vec3 => c.turned_out(old, t, d, lo, hi) }) else { return .None }
+                s.base = Base.Revolved { c: Path3.Nurbs { s: q } }
+            }
+        }
+        .Nurbs { s: p } => {
+            let (us, vs) = (inner_cuts(p.ku, p.lo.x, p.hi.x), inner_cuts(p.kv, p.lo.y, p.hi.y))
+            let .Some(q) = patch_through(finer(us, std.num.clamp(48 / us.len(), 1, 12)), finer(vs, std.num.clamp(48 / vs.len(), 1, 12)), { (u: f64, v: f64) -> Vec3 => p.at(u, v).add(old.normal(v2(u, v)).scale(d)) }) else { return .None }
+            s.base = Base.Nurbs { s: q }
+        }
+    }
+    s.finish()
+    .Some(s)
+}
+
+test "offsets keep their distance" {
+    let flower: Vec<Homo> = []
+    for q in [v3(2.0, 0.0, 0.0), v3(3.0, 0.0, 1.0), v3(2.5, 0.0, 2.0), v3(1.0, 0.0, 3.0)] { flower.push(Homo { p: q, w: 1.0 }) }
+    let .Some(s) = Spline.new(3, [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], flower) else { assert false; return }
+    let c = Path3.Nurbs { s }
+    let across: Vec<Homo> = []
+    for i in 0..3 { for j in 0..3 { across.push(Homo { p: v3(i.to_f64(), j.to_f64(), (i * j).to_f64() * 0.3), w: 1.0 }) } }
+    let k: Vec<f64> = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+    let .Some(p) = SplinePatch.new(2, 2, k, k, 3, 3, across) else { assert false; return }
+    let z = unit_axis(2)
+    let bases: Vec<Base> = [.Plane, .Cylinder, .Cone, .Sphere, .Torus, Base.Extruded { c: c.clone(), flat: c.shadow(z) }, Base.Revolved { c: c.clone() }, Base.Revolved { c: Path3.Line { o: v3(1.0, 0.0, 0.0), d: v3(0.3, 0.0, 1.0) } }, Base.Nurbs { s: p }]
+    for b in bases {
+        let s = Shape3 { base: b.clone(), o: Vec3.zero(), x: unit_axis(0), y: unit_axis(1), z, r: 3.0, k: 0.5 }
+        s.finish()
+        let .Some(t) = s.beside(0.2) else { assert false; return }
+        for q in [v2(0.3, 0.4), v2(0.71, 0.13), v2(0.05, 0.9)] {
+            let far = s.at(q).add(s.normal(q).scale(0.2))
+            let e = t.param(far, .None)
+            assert t.at(e).dist(far) < 1e-5 && t.normal(e).dot(s.normal(q)) > 0.9999
+        }
+    }
+}

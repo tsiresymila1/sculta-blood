@@ -92,6 +92,8 @@ pub struct Scene {
     unit: f64 = 1.0
     // Origins of groups by path; other groups start at the world origin.
     group_pivots: Vec<(str, Pivot)> = []
+    // Places of groups kept from a file; a pivot changes only the origin.
+    group_frames: Vec<(str, Affine)> = []
     // Text instead of binary STL and PLY; cubes along the longest side of VOX.
     ascii: bool = false
     voxels: u64 = 32
@@ -105,6 +107,7 @@ pub fn Scene.group_origin(s: Scene, path: str) -> Vec3 {
         for it in s.items { let p = tidy_path(it.group); if (p == path || p.starts_with("${path}/")) && !it.mesh.tris.is_empty() { b = b.join(it.mesh.bounds()) } }
         return g.1.point(b)
     }
+    for f in s.group_frames { if f.0 == path { return f.1.t } }
     Vec3.zero()
 }
 

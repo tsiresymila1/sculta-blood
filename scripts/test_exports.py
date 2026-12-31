@@ -123,6 +123,12 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "two.sculta").write_text('a = box(9)\nload_scene(path="two.step")')
     assert len(re.findall(r"closed=ok", run("inspect", root / "two.sculta").stdout)) == 3
 
+    # Packed files made by other programs.
+    for name in ("draco.glb", "meshopt.glb", "box.usdc"):
+        out = run("inspect", examples / "formats" / name).stdout
+        assert "closed=ok" in out and "volume=6 " in out, (name, out)
+    assert "shells=1 holes=1" in run("inspect", f'text3d("O", height=1, depth=1, font="{examples}/formats/box.otf")').stdout
+
     # The compact dialect: by option, and by file name.
     assert "volume=6 " in run("inspect", "new a box 2 2 2\nsub a box 1 1 4", "--dialect", "compact").stdout
     assert re.search(r"plate: closed=ok .*holes=5", run("inspect", examples / "plate.dsl").stdout)

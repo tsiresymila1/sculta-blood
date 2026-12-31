@@ -3,7 +3,7 @@ namespace sculta_core
 // Files a model refers to: material libraries, pictures, buffers.
 
 // Folder of the model, and the files the host has read.
-pub struct Side { dir: str = "", files: Map<str, Vec<u8>> = Map.new() }
+pub struct Side { dir: str = "", files: Map<str, Vec<u8>> = Map.new(), pose: Option<Pose> = .None, frames: bool = false }
 
 fn folder_of(path: str) -> str {
     let p = path.split("/")

@@ -24,10 +24,11 @@ pub fn Image.of_pixels(name: str, width: u64, height: u64, rgba: Vec<u8>) -> Ima
 pub fn decode_image(name: str, b: Vec<u8>) -> Image fails { Bad } {
     if b.len() > 8 && b[0] == 137u8 && b[1] == 80u8 { return decode_png(name, b)? }
     if b.len() > 3 && b[0] == 255u8 && b[1] == 216u8 { return decode_jpeg(name, b)? }
+    if b.len() > 20 && std.bytes.find(b, 0, 4, "RIFF") == 0 && std.bytes.find(b, 8, 12, "WEBP") == 8 { return decode_webp(name, b) catch { Bad { .. } => fail Bad { msg: "'${name}' is a damaged WebP image" } } }
     if b.len() > 54 && b[0] == 66u8 && b[1] == 77u8 { return decode_bmp(name, b)? }
     // TGA files have no mark: go by the fields of their header.
     if b.len() > 18 && b[1] <= 1u8 && " 1 2 3 9 10 11 ".contains(" ${b[2]} ") && " 8 15 16 24 32 ".contains(" ${b[16]} ") { return decode_tga(name, b)? }
-    fail Bad { msg: "'${name}' is not a PNG, JPEG, BMP or TGA image" }
+    fail Bad { msg: "'${name}' is not a PNG, JPEG, WebP, BMP or TGA image" }
 }
 
 // Color of a pixel of 8 (gray), 15, 16, 24 or 32 bits, blue first.

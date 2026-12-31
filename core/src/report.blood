@@ -78,7 +78,8 @@ Primitives (all accept at=(x,y,z) or a list, rot=(x,y,z), z0=, axis=x|y|z)
   text3d(\"TEXT\", height=0.5, depth=0.1, font=\"file.ttf\")  facets(points, faces, t=, offset=0, tags=)
   conform(profile, target, t=0.05, dir=top)   a flat patch laid on a surface
   load(\"part.stl\")  load(\"part.step\", segs=32)  load_solid(\"part.glb\")   overlapping shells are joined
-  load_scene(\"robot.step\")   one named part per solid, with groups
+  load_scene(\"robot.step\")   one named part per solid, with groups; frames=true keeps the axes of glTF groups
+  load(\"fox.glb\", time=1.2, animation=\"Walk\")   an animated glTF model held still at one moment
 Profiles
   rect2d(w, h, r=0)  circle2d(r)  ellipse2d(rx, ry)  slot2d(length, width)  regpoly2d(n, r)
   text2d(\"TEXT\", size, font=)  fillet2d(r)  fillet2d([(x, y, r), ...])  chamfer2d(d)  offset2d(d, join=\"miter\")

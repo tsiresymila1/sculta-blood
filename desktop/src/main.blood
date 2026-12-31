@@ -178,8 +178,10 @@ fn run_command(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Task
     let scene = pick(s, o.part, o.scene)?
     let hidden = s.scene().items.len() - scene.items.len()
     if hidden > 0 && o.part.is_empty() { std.sys.Stdio.eprintln("note: using part '${scene.items[0].name}'; add --scene to include ${hidden} more") }
+    let r = o.render.clone()
+    if !o.env.is_empty() { r.env = sculta_core.parse_hdr(read_file(o.env)?)? }
     if cmd == "view" {
-        sculta_desktop.gpu.view(scene, o.render.view, o.render.ground, o.frames)?
+        sculta_desktop.gpu.view(scene, r, o.frames)?
         return
     }
     if o.words.len() < 2 { fail bad("${cmd} needs an output file") }
@@ -189,15 +191,13 @@ fn run_command(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Task
     let ext = sculta_core.extension(path)
     if cmd == "render" || cmd == "gpu" {
         if ext != "png" { fail bad("images are written as .png") }
-        let r = o.render.clone()
-        if !o.env.is_empty() { r.env = sculta_core.parse_hdr(read_file(o.env)?)? }
         write_file(path, if cmd == "gpu" { sculta_core.encode_png(r.width, r.height, sculta_desktop.gpu.capture(scene, r)?) } else { sculta_core.render_png(scene, r)? })?
     } else if o.section is .Some(z) {
         if ext != "dxf" && ext != "svg" { fail bad("--section writes a dxf or svg file") }
         write_file(path, std.bytes.of_str(sculta_core.section_drawing(scene, z, ext)?))?
     } else if ext == "png" {
         // A quick look beside the exported files.
-        write_file(path, sculta_core.render_png(scene, o.render)?)?
+        write_file(path, sculta_core.render_png(scene, r)?)?
     } else if cmd == "draw" {
         write_file(path, sculta_core.export_scene(scene, "svg")?)?
     } else if ext == "step" || ext == "stp" {

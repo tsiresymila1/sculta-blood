@@ -7,6 +7,8 @@ pub struct Imported {
     // The parts that make up the mesh, for formats that name them.
     parts: Vec<Piece> = []
     notes: Vec<str> = []
+    // Places of the groups, when asked for.
+    frames: Vec<(str, Affine)> = []
 }
 
 // One named part of a file. The group is a path such as "robot/arm".
@@ -30,6 +32,8 @@ pub fn extension(path: str) -> str {
 // Read a mesh file. Coordinates end up in scene units, Z up.
 pub fn import_file(path: str, bytes: Vec<u8>, unit: f64, segs: u64 = 32, side: Side = Side {}) -> Imported fails { Bad } {
     let e = extension(path)
+    if side.pose.is_some() && e != "glb" && e != "gltf" { fail Bad { msg: "time= holds the animation of a glb or gltf file; '${path}' is neither" } }
+    if side.frames && e != "glb" && e != "gltf" { fail Bad { msg: "frames=true reads the groups of a glb or gltf file; '${path}' is neither" } }
     let out = if e == "stl" { import_stl(bytes)? } else if e == "obj" { import_obj(bytes, side)? } else if e == "ply" { import_ply(bytes)? } else if e == "off" { import_off(bytes)? } else if e == "glb" { import_glb(bytes, unit, side)? } else if e == "gltf" { import_glb(bytes, unit, side)? } else if e == "3mf" { import_3mf(bytes, unit)? } else if e == "amf" { import_amf(bytes, unit)? } else if e == "fbx" { import_fbx(bytes, unit, side)? } else if e == "dae" { import_dae(bytes, unit, side)? } else if e == "x3d" { import_x3d(bytes, unit, segs, side)? } else if e == "wrl" { import_x3d(bytes, unit, segs, side)? } else if e == "vox" { import_vox(bytes)? } else if e == "usda" || e == "usdc" || e == "usd" { import_usd(bytes, unit, segs, side)? } else if e == "usdz" { import_usdz(bytes, unit, segs)? } else if e == "dxf" { import_dxf(bytes, unit)? } else if e == "step" { import_step(bytes, unit, segs)? } else if e == "stp" { import_step(bytes, unit, segs)? } else { fail Bad { msg: "cannot import '${path}': supported formats are ${IMPORT_FORMATS}, and ${OUTLINE_FORMATS} as profiles" } }
     if out.mesh.tris.is_empty() { fail Bad { msg: "'${path}' contains no triangles${if out.notes.is_empty() { "" } else { ": ${std.text.join(out.notes, ", ")}" }}" } }
     if out.mesh.tris.len() > 50000000 { fail Bad { msg: "'${path}' has more than 50 million triangles" } }
@@ -324,7 +328,7 @@ fn json_list(v: std.json.Value, key: str) -> Vec<f64> {
 }
 
 // All buffers in one run of bytes; `bases` tells where each one starts.
-struct Glb { json: std.json.Value, bin: Vec<u8>, bases: Vec<u64>, unpacked: Map<u64, (u64, u64)>, mesh: Mesh, parts: Vec<Piece>, side: Side, notes: Vec<str> }
+struct Glb { json: std.json.Value, bin: Vec<u8>, bases: Vec<u64>, unpacked: Map<u64, (u64, u64)>, mesh: Mesh, parts: Vec<Piece>, side: Side, notes: Vec<str>, poses: Map<u64, NodePose>, places: Map<u64, Affine>, frames: Vec<(str, Affine)>, size: f64 }
 
 fn Glb.item(g: Glb, list: str, i: u64) -> std.json.Value fails { Bad } {
     if g.json.get_view(list) is .Some(l) { if l.at_view(i) is .Some(v) { return v.to_owned() } }
@@ -394,8 +398,10 @@ fn Glb.picture(mut g: Glb, owner: std.json.Value, key: str, mut images: Vec<Imag
     let .Some(r) = owner.get_view(key) else { return NO_IMAGE }
     let t = g.item("textures", json_u64(r, "index", 0))?
     if json_u64(r, "texCoord", 0) != 0 { g.note("pictures placed by a second set of coordinates were left out"); return NO_IMAGE }
-    if t.get_view("source").is_none() { g.note("pictures in WebP or KTX form were left out"); return NO_IMAGE }
-    let id = json_u64(t, "source", 0)
+    // WebP pictures come in an extension, sometimes next to a plain copy.
+    let from = json_id(t, "source")
+    if t.get_view("extensions") is .Some(x) { if x.get_view("EXT_texture_webp") is .Some(q) { from = json_id(q, "source") } }
+    let .Some(id) = from else { g.note("pictures in KTX form were left out"); return NO_IMAGE }
     let name = "${id}"
     for k in 0..images.len() { if images[k].name == name { return k } }
     let im = g.item("images", id)?
@@ -458,7 +464,7 @@ fn Glb.copies(g: Glb, n: std.json.Value) -> Vec<Affine> fails { Bad } {
 }
 
 // A primitive packed with Draco.
-fn Glb.draco(mut g: Glb, p: std.json.Value, q: std.json.Value, mut out: Mesh) fails { Bad } {
+fn Glb.draco(mut g: Glb, p: std.json.Value, q: std.json.Value, mut out: Mesh) -> Vec<Vec<Pull>> fails { Bad } {
     let (at, n, _s) = g.view(json_u64(q, "bufferView", 0), 1)?
     let (faces, points, data) = unpack_draco(g.bin[at..at + n].to_vec())?
     let mat = if p.get_view("material").is_some() { json_u64(p, "material", 0) + 1 } else { 0 }
@@ -483,6 +489,15 @@ fn Glb.draco(mut g: Glb, p: std.json.Value, q: std.json.Value, mut out: Mesh) fa
         }
     }
     if out.positions.len() != base + points { fail draco_bad() }
+    let pulls: Vec<Vec<Pull>> = []
+    for _i in 0..points { pulls.push([]) }
+    for set in 0..8 {
+        let (.Some(j), .Some(w)) = (json_id(names, "JOINTS_${set}"), json_id(names, "WEIGHTS_${set}")) else { break }
+        let k = g.share(p, "WEIGHTS_${set}")?
+        for a in data { if a.id != j || a.parts != 4 { continue }; for b in data { if b.id != w || b.parts != 4 { continue }
+            for i in 0..points { for c in 0..4 { let x = b.value[4 * b.of_point[i] + c] * k; let y = a.value[4 * a.of_point[i] + c]; if x > 0.0 && y >= 0.0 { pulls[i].push(Pull { joint: y.to_u64(), weight: x }) } } }
+        } }
+    }
     for f in 0..faces.len() / 3 {
         let (a, b, c) = (faces[3 * f], faces[3 * f + 1], faces[3 * f + 2])
         if a >= points || b >= points || c >= points { fail draco_bad() }
@@ -491,6 +506,7 @@ fn Glb.draco(mut g: Glb, p: std.json.Value, q: std.json.Value, mut out: Mesh) fa
         if !uvs.is_empty() { t.uv = Uvs { a: uvs[a], b: uvs[b], c: uvs[c] }; if !t.has_uvs() { t.uv = Uvs { a: v2(1.0, 0.0), b: v2(1.0, 0.0), c: v2(1.0, 0.0) } } }
         out.tris.push(t)
     }
+    pulls
 }
 
 fn json_id(v: std.json.Value, key: str) -> Option<u64> { if v.get_view(key) is .Some(x) { return x.as_u64() }; .None }
@@ -515,32 +531,31 @@ fn Glb.visit(mut g: Glb, id: u64, parent: Affine, path: str, depth: u64) fails {
     if depth > 64 { fail bad_file("GLB") }
     let n = g.item("nodes", id)?
     let name = if n.get_view("name") is .Some(q) { q.as_str().unwrap_or("") } else { "" }
-    let t = json_list(n, "translation")
-    let r = json_list(n, "rotation")
-    let s = json_list(n, "scale")
-    let mx = json_list(n, "matrix")
-    let local = Affine.scaling(if s.len() == 3 { v3(s[0], s[1], s[2]) } else { v3(1.0, 1.0, 1.0) })
-    if r.len() == 4 {
-        let axis = v3(r[0], r[1], r[2])
-        local = then(Affine.rotation(axis.norm(), 2.0 * std.f64.atan2(axis.len(), r[3])), local)
-    }
-    if t.len() == 3 { local.t = v3(t[0], t[1], t[2]) }
-    if mx.len() == 16 { local = Affine { cx: v3(mx[0], mx[1], mx[2]), cy: v3(mx[4], mx[5], mx[6]), cz: v3(mx[8], mx[9], mx[10]), t: v3(mx[12], mx[13], mx[14]) } }
-    let world = then(parent, local)
+    let world = then(parent, g.local(id, n))
     if n.get_view("mesh").is_some() {
         let mesh = g.item("meshes", json_u64(n, "mesh", 0))?
         let out = Mesh.empty()
+        let skin = json_id(n, "skin")
+        let pulls: Vec<Vec<Pull>> = []
         if mesh.get_view("primitives") is .Some(prims) {
             for i in 0..prims.len() {
                 let .Some(p) = prims.at_view(i) else { continue }
                 let mode = json_u64(p, "mode", 4)
                 if mode < 4 { g.note("points and lines were left out"); continue }
-                if p.get_view("extensions") is .Some(x) { if x.get_view("KHR_draco_mesh_compression") is .Some(q) { g.draco(p.to_owned(), q.to_owned(), mut out)?; continue } }
+                if p.get_view("extensions") is .Some(x) { if x.get_view("KHR_draco_mesh_compression") is .Some(q) {
+                    let from = out.positions.len()
+                    let held = g.draco(p.to_owned(), q.to_owned(), mut out)?
+                    if skin.is_some() { for h in held { pulls.push(h.clone()) } }
+                    g.morph(id, n, mesh, p.to_owned(), from, mut out)?
+                    continue
+                } }
                 let .Some(attrs) = p.get_view("attributes") else { fail bad_file("glTF") }
                 let base = out.positions.len()
                 let pos = g.numbers(json_u64(attrs, "POSITION", std.u64.MAX), 3, false)?
                 let count = pos.len() / 3
                 for k in 0..count { let _ = out.vertex(v3(pos[3 * k], pos[3 * k + 1], pos[3 * k + 2])) }
+                g.morph(id, n, mesh, p.to_owned(), base, mut out)?
+                if skin.is_some() { for h in g.pulls(attrs.to_owned(), count)? { pulls.push(h.clone()) } }
                 // Material 0 of the result is the default material.
                 let mat = if p.get_view("material").is_some() { json_u64(p, "material", 0) + 1 } else { 0 }
                 let uvs: Vec<Vec2> = []
@@ -578,13 +593,30 @@ fn Glb.visit(mut g: Glb, id: u64, parent: Affine, path: str, depth: u64) fails {
             }
         }
         if !valid_coordinates(out) { fail bad_file("GLB") }
-        for at in g.copies(n)? {
-            let placed = out.transform(then(world, at))
+        if skin is .Some(k) { g.bend_skin(k, pulls, world, mut out)? }
+        let spots: Vec<Affine> = [SAME_PLACE]
+        if skin.is_none() { spots = g.copies(n)? }
+        for at in spots {
+            let placed = if skin.is_some() { out.clone() } else { out.transform(then(world, at)) }
             g.mesh.append(placed)
             if !placed.tris.is_empty() { g.parts.push(Piece { name: if name.is_empty() { "part" } else { name.clone() }, group: path.clone(), mesh: placed }) }
         }
     }
+    if g.side.frames && !json_list(n, "children").is_empty() { g.frame(n, name, world, path)? }
     for c in json_list(n, "children") { g.visit(c.to_u64(), world, joined_path(path, name.replace("/", "_")), depth + 1)? }
+}
+
+// Remember where a group stands, without the units and axes of the file.
+fn Glb.frame(mut g: Glb, n: std.json.Value, name: str, world: Affine, path: str) fails { Bad } {
+    let full = joined_path(path, name)
+    if name.is_empty() || name.contains("/") { fail Bad { msg: "frames=true needs a name without slashes for every group; one below '${path}' has none" } }
+    if n.get_view("mesh").is_some() { fail Bad { msg: "frames=true needs groups without a shape of their own; '${full}' has one" } }
+    let k = world.cx.len()
+    let straight = k > 0.0 && (world.cy.len() - k).abs() < 1e-5 * k && (world.cz.len() - k).abs() < 1e-5 * k && world.cx.dot(world.cy).abs() < 1e-5 * k * k && world.cy.dot(world.cz).abs() < 1e-5 * k * k && world.cz.dot(world.cx).abs() < 1e-5 * k * k && world.cx.cross(world.cy).dot(world.cz) > 0.0
+    if !straight || (k - g.size).abs() > 1e-5 * k { fail Bad { msg: "frames=true cannot keep '${full}': it is scaled, mirrored or sheared" } }
+    for f in g.frames { if f.0 == full { fail Bad { msg: "frames=true needs different names; '${full}' is there twice" } } }
+    // The file has Y up: its axes seen from ours.
+    g.frames.push((full, Affine { cx: world.cx.scale(1.0 / k), cy: world.cz.scale(-1.0 / k), cz: world.cy.scale(1.0 / k), t: world.t }))
 }
 
 fn import_glb(b: Vec<u8>, unit: f64, side: Side) -> Imported fails { Bad } {
@@ -626,11 +658,13 @@ fn import_glb(b: Vec<u8>, unit: f64, side: Side) -> Imported fails { Bad } {
             bin.push_bytes(data)
         }
     }
-    let g = Glb { json, bin, bases, unpacked, mesh: Mesh.empty(), parts: [], side: Side { dir: side.dir.clone(), files: side.files.clone() }, notes: [] }
+    let g = Glb { json, bin, bases, unpacked, mesh: Mesh.empty(), parts: [], side: Side { dir: side.dir.clone(), files: side.files.clone(), frames: side.frames }, notes: [], poses: Map.new(), places: Map.new(), frames: [], size: 1.0 / unit }
+    if side.pose is .Some(p) { g.hold(p)? }
     // Y-up meters to Z-up scene units.
     let k = 1.0 / unit
     let up = Affine { cx: v3(k, 0.0, 0.0), cy: v3(0.0, 0.0, k), cz: v3(0.0, -k, 0.0), t: Vec3.zero() }
     let roots = json_list(g.item("scenes", json_u64(g.json, "scene", 0))?, "nodes")
+    if g.json.get_view("skins").is_some() { for r in roots { g.place(r.to_u64(), up, 0)? } }
     for r in roots { g.visit(r.to_u64(), up, "", 0)? }
     let mats: Vec<Material> = [default_material()]
     let images: Vec<Image> = []
@@ -674,7 +708,7 @@ fn import_glb(b: Vec<u8>, unit: f64, side: Side) -> Imported fails { Bad } {
     }
     let parts: Vec<Piece> = []
     for p in g.parts { let q = p.clone(); for i in 0..q.mesh.tris.len() { q.mesh.tris[i].mat = map.lookup(p.mesh.tris[i].mat).unwrap_or(0) }; parts.push(q) }
-    Imported { mesh: g.mesh.clone(), materials: used, images, parts, notes: g.notes.clone() }
+    Imported { mesh: g.mesh.clone(), materials: used, images, parts, notes: g.notes.clone(), frames: g.frames.clone() }
 }
 
 fn xml_attr(tag: str, name: str) -> str {

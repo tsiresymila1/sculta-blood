@@ -414,7 +414,7 @@ fn glb_blocks(s: Scene, alone: bool) -> (str, Vec<u8>) {
         let kids: Vec<u64> = groups.lookup(path).unwrap_or([])
         kids.push(nodes.len())
         groups.insert(path.clone(), kids)
-        nodes.push("{\"name\":${json_text(it.name)},\"mesh\":${meshes.len()}${glb_offset(origin.sub(s.group_origin(path)).scale(s.unit))}${glb_decals(s, it)}}")
+        nodes.push("{\"name\":${json_text(it.name)},\"mesh\":${meshes.len()}${s.glb_place(origin, SAME_PLACE, path)}${glb_decals(s, it)}}")
         meshes.push("{\"name\":${json_text(it.name)},\"primitives\":[${std.text.join(prims, ",")}]}")
     }
     // Deepest groups first, so children exist before their parent.
@@ -426,7 +426,7 @@ fn glb_blocks(s: Scene, alone: bool) -> (str, Vec<u8>) {
         let parent = if segs.len() == 1 { "" } else { p[0..p.len() - segs[segs.len() - 1].len() - 1].clone() }
         let list: Vec<u64> = groups.lookup(parent).unwrap_or([])
         list.push(nodes.len())
-        nodes.push("{\"name\":${json_text(segs[segs.len() - 1])}${glb_offset(s.group_origin(p).sub(s.group_origin(parent)).scale(s.unit))},\"children\":[${id_list(groups.lookup(p).unwrap_or([]))}]}")
+        nodes.push("{\"name\":${json_text(segs[segs.len() - 1])}${s.glb_place(s.group_origin(p), s.group_frame(p), parent)},\"children\":[${id_list(groups.lookup(p).unwrap_or([]))}]}")
         groups.insert(parent, list)
     }
     // Pictures in use, embedded once each.
@@ -516,6 +516,32 @@ fn glb_view(mut views: Vec<str>, mut bin: Vec<u8>, data: [u8], target: u64) {
     views.push("{\"buffer\":0,\"byteOffset\":${bin.len()},\"byteLength\":${data.len()}${if target == 0 { "" } else { ",\"target\":${target}" }}}")
     bin.push_bytes(data)
     while bin.len() % 4 != 0 { bin.push(0u8) }
+}
+
+// Place of a node inside its group, Y up.
+fn Scene.glb_place(s: Scene, origin: Vec3, axes: Affine, group: str) -> str {
+    let back = inverse_frame(s.group_frame(group))
+    let d = back.apply(origin.sub(s.group_origin(group)).scale(s.unit))
+    let r = then(back, axes)
+    let text = glb_offset(d)
+    if r.cx.dist(unit_axis(0)) + r.cy.dist(unit_axis(1)) > 1e-12 { let q = quaternion_of(r); text.push(",\"rotation\":[${q[0]},${q[2]},${0.0 - q[1]},${q[3]}]") }
+    text
+}
+
+// Axes of a group kept from a file, without its origin.
+fn Scene.group_frame(s: Scene, path: str) -> Affine {
+    for f in s.group_frames { if f.0 == path { let a = f.1; a.t = Vec3.zero(); return a } }
+    SAME_PLACE
+}
+
+// x, y, z, w of a rotation.
+fn quaternion_of(a: Affine) -> [f64; 4] {
+    let l: [f64; 4] = [1.0 + a.cx.x - a.cy.y - a.cz.z, 1.0 - a.cx.x + a.cy.y - a.cz.z, 1.0 - a.cx.x - a.cy.y + a.cz.z, 1.0 + a.cx.x + a.cy.y + a.cz.z]
+    let k: u64 = 0
+    for i in 1..4 { if l[i] > l[k] { k = i } }
+    let q: [f64; 4] = if k == 3 { [a.cy.z - a.cz.y, a.cz.x - a.cx.z, a.cx.y - a.cy.x, l[3]] } else if k == 0 { [l[0], a.cx.y + a.cy.x, a.cz.x + a.cx.z, a.cy.z - a.cz.y] } else if k == 1 { [a.cx.y + a.cy.x, l[1], a.cy.z + a.cz.y, a.cz.x - a.cx.z] } else { [a.cz.x + a.cx.z, a.cy.z + a.cz.y, l[2], a.cx.y - a.cy.x] }
+    let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt()
+    [q[0] / n, q[1] / n, q[2] / n, q[3] / n]
 }
 
 // Translation of a node, Y up; nothing at the origin of its parent.

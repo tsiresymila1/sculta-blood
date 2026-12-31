@@ -82,7 +82,7 @@ pub fn export_x3d(s: Scene, stem: str, old: bool) -> str {
 // Fields hold plain text; lists have lost their brackets.
 struct Vnode { kind: str, def: str, use_: str, tag: str, f: Map<str, str>, kids: Vec<u64> }
 
-struct Vrml { n: Vec<Vnode>, defs: Map<str, u64>, mats: Vec<Material>, images: Vec<Image>, notes: Vec<str>, parts: Vec<Piece>, visits: u64, segs: u64 }
+struct Vrml { n: Vec<Vnode>, defs: Map<str, u64>, mats: Vec<Material>, images: Vec<Image>, notes: Vec<str>, parts: Vec<Piece>, visits: u64, segs: u64, first: bool = false }
 
 fn x3d_bad() -> Bad { bad_file("X3D or VRML") }
 
@@ -159,8 +159,17 @@ fn Vrml.read_node(mut d: Vrml, w: Vec<str>, mut i: u64, depth: u64) -> u64 fails
         if w[i] == "ROUTE" { i = i + 4; continue }
         // Definitions inside nodes are rare: step over them.
         if w[i] == "PROTO" || w[i] == "EXTERNPROTO" { skip_proto(w, mut i); continue }
+        // VRML 1.0 lists children without a field, and has words as values.
+        if w[i] == "USE" || w[i] == "DEF" || (is_capital(w[i]) && i + 1 < w.len() && w[i + 1] == "{") { let k = d.read_node(w, mut i, depth + 1)?; d.n[id].kids.push(k); continue }
         let name = w[i].clone()
         i = i + 1
+        if d.first && i < w.len() && (w[i].starts_with("(") || is_capital(w[i]) && !(i + 1 < w.len() && w[i + 1] == "{") && w[i] != "DEF" && w[i] != "USE") {
+            let text = w[i].clone()
+            i = i + 1
+            if text.starts_with("(") { while i < w.len() && !text.ends_with(")") { text.push(" ${w[i]}"); i = i + 1 } }
+            d.n[id].f.insert(name, text)
+            continue
+        }
         let many = i < w.len() && w[i] == "["
         if many { i = i + 1 }
         let text = ""
@@ -369,7 +378,7 @@ fn import_x3d(b: Vec<u8>, unit: f64, segs: u64, side: Side) -> Imported fails { 
     let k: f64 = 1.0
     let roots: Vec<u64> = []
     if b.len() > 5 && b[0] == 35u8 {
-        if std.bytes.find(b, 0, std.num.min(b.len(), 12), "V1.0") < 12 { fail Bad { msg: "VRML 1.0 is not supported; save the file as VRML 2.0 (VRML97)" } }
+        d.first = std.bytes.find(b, 0, std.num.min(b.len(), 12), "V1.0") < 12
         let w = vrml_words(b)
         let i: u64 = 0
         while i < w.len() { if w[i] == "ROUTE" { i = i + 4 } else if w[i] == "PROTO" || w[i] == "EXTERNPROTO" { skip_proto(w, mut i); d.note("custom node types were left out") } else { roots.push(d.read_node(w, mut i, 0)?) } }
@@ -387,7 +396,8 @@ fn import_x3d(b: Vec<u8>, unit: f64, segs: u64, side: Side) -> Imported fails { 
     if !(k > 0.0 && k < 1e9) { fail x3d_bad() }
     k = k / unit
     let up = Affine { cx: v3(k, 0.0, 0.0), cy: v3(0.0, 0.0, k), cz: v3(0.0, -k, 0.0), t: Vec3.zero() }
-    for r in roots { d.visit(r, up, "", side, 0)? }
+    let s = State1 { at: up, look: NONE, texture: NONE, coord: NONE, uv: NONE, uv_move: NONE, binding: "", clockwise: false }
+    for r in roots { if d.first { d.walk1(r, mut s, "", "", side, 0)? } else { d.visit(r, up, "", side, 0)? } }
     let out = assembled(d.parts, d.mats, d.images)
     out.notes = d.notes.clone()
     out

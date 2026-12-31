@@ -79,6 +79,13 @@ jobs:
           /tmp/blood/blood check
           /tmp/blood/blood test
           /tmp/blood/blood build --release
+      - name: Draw in a window and off screen
+        env:
+          LD_LIBRARY_PATH: /usr/local/lib:${{ github.workspace }}/realtime/vendor/wgpu-linux-x86_64/lib:${{ github.workspace }}/desktop/vendor/wgpu-linux-x86_64/lib
+        run: |
+          sudo apt-get install -y xvfb mesa-vulkan-drivers
+          SDL_VIDEODRIVER=x11 xvfb-run -a ./sculta_blood view examples/gallery.sculta --scene --frames 3
+          ./sculta_blood gpu examples/gallery.sculta gallery.png --scene
       - name: Test exported files
         env:
           LD_LIBRARY_PATH: /usr/local/lib:${{ github.workspace }}/realtime/vendor/wgpu-linux-x86_64/lib:${{ github.workspace }}/desktop/vendor/wgpu-linux-x86_64/lib

@@ -9,7 +9,7 @@ Package {
             "sculta_sdl_init_video", "sculta_sdl_quit",
             "sculta_create_window", "sculta_destroy_window",
             "sculta_poll_view", "sculta_delay",
-            "sculta_wgpu_init", "sculta_wgpu_set_images", "sculta_wgpu_render_frame",
+            "sculta_wgpu_init", "sculta_wgpu_set_images", "sculta_wgpu_set_env", "sculta_wgpu_set_glass", "sculta_wgpu_render_frame",
             "sculta_wgpu_capture", "sculta_wgpu_shutdown"
         ]
         macos: Link {

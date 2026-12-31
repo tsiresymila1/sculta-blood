@@ -43,6 +43,7 @@ struct State {
     last: str
     pivot: Pivot
     group_pivots: Map<str, Pivot>
+    group_frames: Map<str, Affine>
     // Largest gap between a curve and its facets; 0 leaves it to segs=.
     chord: f64
 }
@@ -64,7 +65,7 @@ pub struct Session {
 
 pub fn Session.new() -> Session {
     Session {
-        st: State { vars: Map.new(), parts: [], macros: Map.new(), materials: [default_material()], camera: .None, sun: .None, unit: 1.0, smooth: 35.0, last: "", pivot: .Origin, group_pivots: Map.new(), chord: 0.0 }
+        st: State { vars: Map.new(), parts: [], macros: Map.new(), materials: [default_material()], camera: .None, sun: .None, unit: 1.0, smooth: 35.0, last: "", pivot: .Origin, group_pivots: Map.new(), group_frames: Map.new(), chord: 0.0 }
         marks: [], history: [], files: Map.new(), images: [], notes: [], steps: 0, depth: 0
     }
 }
@@ -126,7 +127,9 @@ fn Session.scene_with(s: Session, names: Vec<str>) -> Scene {
     }
     let pivots: Vec<(str, Pivot)> = []
     for k in s.st.group_pivots.keys_view() { if s.st.group_pivots.lookup(k) is .Some(v) { pivots.push((k.clone(), v)) } }
-    Scene { items, group_pivots: pivots, materials: s.st.materials.clone(), images: s.images.clone(), camera: s.st.camera, sun: s.st.sun, unit: s.st.unit }
+    let frames: Vec<(str, Affine)> = []
+    for k in s.st.group_frames.keys_view() { if s.st.group_frames.lookup(k) is .Some(v) { frames.push((k.clone(), v)) } }
+    Scene { items, group_pivots: pivots, group_frames: frames, materials: s.st.materials.clone(), images: s.images.clone(), camera: s.st.camera, sun: s.st.sun, unit: s.st.unit }
 }
 
 // Every named part, without `_` helpers.
@@ -1302,10 +1305,10 @@ fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fa
         }
         m = hull_mesh(pts)?
     } else {
-        let b = bind(name, "path|file yup segs|segments union", a)?
+        let b = bind(name, "path|file yup segs|segments union time animation|clip", a)?
         let path = b.text(0, "")?
         let .Some(bytes) = s.files.lookup(path) else { fail Bad { msg: "load(): cannot read '${path}'" } }
-        let got = import_file(path, bytes, s.st.unit, b.count(2, 32, 8, 65536)?, Side { dir: folder_of(path), files: s.files.clone() })?
+        let got = import_file(path, bytes, s.st.unit, b.count(2, 32, 8, 65536)?, Side { dir: folder_of(path), files: s.files.clone(), pose: pose_of(b, 4)? })?
         if b.vals[1].is_some() && !path.ends_with(".glb") && b.flag(1, false)? { got.mesh = got.mesh.rotate(0, 90.0) }
         // Shells that overlap become one solid.
         if name == "load_solid" || b.flag(3, false)? { let l: Vec<Mesh> = []; for q in shell_parts(got.mesh) { l.push(q.clone()) }; got.mesh = union_all(l)? }
@@ -1322,6 +1325,20 @@ fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fa
         for i in 0..where_.len() { where_[i].z = lift }
     }
     .Some(s.solid(copies(m, where_)?))
+}
+
+// "origin" gives a group from a file its own place back.
+fn Session.set_group_pivot(mut s: Session, path: str, v: Pivot) {
+    let p = tidy_path(path)
+    if v is .Origin { if s.st.group_frames.contains(p) { let _ = s.st.group_pivots.remove(p); return } }
+    s.st.group_pivots.insert(p, v)
+}
+
+// Moment of an animation, from time= and animation=.
+fn pose_of(b: Bound, at: u64) -> Option<Pose> fails { Bad } {
+    if b.vals[at].is_none() && b.vals[at + 1].is_none() { return .None }
+    let clip = if b.vals[at + 1] is .Some(.Num { v }) { fmt_f64(v) } else { b.text(at + 1, "")? }
+    .Some(Pose { time: b.num_or(at, 0.0)?, clip })
 }
 
 // Take over the materials and pictures of a file; returns their new indices.
@@ -1666,7 +1683,7 @@ fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Optio
     } else if name == "group" {
         let b = bind(name, "path|name pivot", a)?
         part.group = b.text(0, "")?
-        if b.vals[1] is .Some(v) { s.st.group_pivots.insert(tidy_path(part.group), to_pivot(v, b.what(1))?) }
+        if b.vals[1] is .Some(v) { s.set_group_pivot(part.group, to_pivot(v, b.what(1))?) }
     } else if name == "pivot" {
         let b = bind(name, "at|mode", a)?
         part.pivot = .Some(to_pivot(b.need(0)?, b.what(0))?)
@@ -1880,17 +1897,23 @@ fn Session.command(mut s: Session, name: str, a: Args) -> Option<Value> fails { 
                 s.st.vars.insert(n.clone(), Value.Solid { p: q })
             }
         }
-        if b.vals[2] is .Some(v) { s.st.group_pivots.insert(tidy_path(path), to_pivot(v, b.what(2))?) }
+        if b.vals[2] is .Some(v) { s.set_group_pivot(path, to_pivot(v, b.what(2))?) }
         return .Some(Value.Nothing)
     }
     if name == "load_scene" {
-        let b = bind(name, "path|file segs|segments yup", a)?
+        let b = bind(name, "path|file segs|segments yup time animation|clip frames", a)?
         let path = b.text(0, "")?
         if !SCENE_FORMATS.split(", ").contains(extension(path)) { fail Bad { msg: "load_scene() reads parts from ${SCENE_FORMATS} files; use load() for '${path}'" } }
         let .Some(bytes) = s.files.lookup(path) else { fail Bad { msg: "load_scene(): cannot read '${path}'" } }
-        let got = import_file(path, bytes, s.st.unit, b.count(1, 32, 8, 65536)?, Side { dir: folder_of(path), files: s.files.clone() })?
+        let got = import_file(path, bytes, s.st.unit, b.count(1, 32, 8, 65536)?, Side { dir: folder_of(path), files: s.files.clone(), pose: pose_of(b, 3)?, frames: b.flag(5, false)? })?
         if got.parts.len() > 1000000 { fail Bad { msg: "load_scene(): '${path}' has more than a million parts; use load()" } }
         let ids = s.adopt(path, got)?
+        // Kept places of the same groups belong to an earlier file.
+        for p in got.parts { let at = ""; for w in p.group.split("/") { at = joined_path(at, w); if !at.is_empty() && !b.flag(5, false)? { if s.st.group_frames.remove(at).is_some() { let _ = s.st.group_pivots.remove(at) } } } }
+        for f in got.frames {
+            if s.st.group_frames.lookup(f.0) is .Some(o) { if o.t.dist(f.1.t) > 1e-9 * (1.0 + o.t.len()) || o.cx.dist(f.1.cx) + o.cy.dist(f.1.cy) > 1e-9 { fail Bad { msg: "load_scene(): the group '${f.0}' already stands elsewhere" } } }
+            s.st.group_frames.insert(f.0.clone(), f.1)
+        }
         // Parts that are already there keep their names.
         let taken: Set<str> = Set.new()
         for n in s.st.vars.keys_view() { let _ = taken.insert(n.clone()) }
