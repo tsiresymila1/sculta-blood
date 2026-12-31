@@ -5,7 +5,7 @@ const HELP: str = "sculta-blood - parametric solid modeling and rendering
 Usage: sculta_blood <command> <input> [output] [options]
 Input: a script file (.sculta, or .dsl for the compact dialect),
        a model (glb, gltf, fbx, dae, obj, stl, 3mf, amf, step, usda, usdz, x3d,
-       wrl, vox, ply, off), - for stdin,
+       wrl, vox, ply, off), a drawing (svg, dxf), - for stdin,
        or a script given as text: \"box(2,1,1) | cut(cyl(0.3,2))\"
 
   inspect <input>            Check parts: closed, volume, size
@@ -16,7 +16,7 @@ Input: a script file (.sculta, or .dsl for the compact dialect),
   gpu <input> <file.png>     One GPU frame, without a window
   view <input>               Interactive GPU window (drag, arrows, wheel, space, esc)
   draw <input> <file.svg>    Dimensioned blueprint
-  spec                       Script language reference
+  spec                       Script language reference (--topic stdlib: ready-made parts)
   mcp [--root DIR]           MCP server on stdio
 
 Options
@@ -26,10 +26,12 @@ Options
   --unit NAME        Unit of the scene: m, cm, mm, um, in or ft (default m)
   --ascii            Text instead of binary for stl and ply
   --section Z        Write the cut at height Z to a dxf or svg file
+  --extrude H        Height of the plate made from an svg or dxf outline (default 1)
   --voxels N         Cubes along the longest side for vox (default 32)
   --size WxH         Image size (default 960x720)
   --samples N        Paths per pixel for render (64 to 1000)
   --view NAME        camera, iso, front, back, left, right, top, bottom, quad
+  --mode NAME        shaded, wire (triangle edges) or section (front half cut away)
   --env FILE.hdr     Light the render with a Radiance environment map
   --exposure X       Brightness multiplier
   --transparent      Transparent background, no floor
@@ -50,12 +52,14 @@ struct Options {
     voxels: u64
     section: Option<f64>
     unit: str
+    topic: str
+    extrude: f64
 }
 
 fn bad(msg: str) -> sculta_core.Bad { sculta_core.Bad { msg: msg.clone() } }
 
 fn parse_options(args: Vec<str>) -> Options fails { sculta_core.Bad } {
-    let o = Options { words: [], scene: false, part: "", render: sculta_core.RenderOptions {}, env: "", root: ".", frames: 0, dialect: "pipe", ascii: false, voxels: 32, section: .None, unit: "" }
+    let o = Options { words: [], scene: false, part: "", render: sculta_core.RenderOptions {}, env: "", root: ".", frames: 0, dialect: "pipe", ascii: false, voxels: 32, section: .None, unit: "", topic: "", extrude: 1.0 }
     let i: u64 = 0
     while i < args.len() {
         let a = args[i].clone()
@@ -68,7 +72,7 @@ fn parse_options(args: Vec<str>) -> Options fails { sculta_core.Bad } {
         if i >= args.len() { fail bad("unknown option or missing value: ${a}") }
         let v = args[i].clone()
         i = i + 1
-        if a == "--part" { o.part = v } else if a == "--unit" { o.unit = v } else if a == "--voxels" { o.voxels = std.num.clamp(count(v, a)?, 1, 4096) } else if a == "--section" { o.section = .Some(std.num.parse_f64(v) catch { _ => fail bad("--section needs a height") }) } else if a == "--dialect" { o.dialect = v } else if a == "--view" { o.render.view = v } else if a == "--env" { o.env = v } else if a == "--root" { o.root = v } else if a == "--samples" { o.render.samples = count(v, a)? } else if a == "--frames" { o.frames = count(v, a)? } else if a == "--exposure" {
+        if a == "--part" { o.part = v } else if a == "--unit" { o.unit = v } else if a == "--voxels" { o.voxels = std.num.clamp(count(v, a)?, 1, 4096) } else if a == "--section" { o.section = .Some(std.num.parse_f64(v) catch { _ => fail bad("--section needs a height") }) } else if a == "--dialect" { o.dialect = v } else if a == "--view" { o.render.view = v } else if a == "--mode" { o.render.mode = v } else if a == "--topic" { o.topic = v } else if a == "--extrude" { o.extrude = std.num.parse_f64(v) catch { _ => fail bad("--extrude needs a height") } } else if a == "--env" { o.env = v } else if a == "--root" { o.root = v } else if a == "--samples" { o.render.samples = count(v, a)? } else if a == "--frames" { o.frames = count(v, a)? } else if a == "--exposure" {
             o.render.exposure = std.num.parse_f64(v) catch { _ => fail bad("--exposure needs a number") }
         } else if a == "--size" {
             let p = v.split("x")
@@ -94,15 +98,19 @@ fn write_file(path: str, data: Vec<u8>) needs { std.sys.Fs } fails { sculta_core
     std.sys.Fs.write(path, data) catch { _ => fail bad("cannot write '${path}'") }
 }
 
+fn holds_faces(b: Vec<u8>) -> bool { std.bytes.find(b, 0, b.len(), "3DFACE") < b.len() }
+
 // Evaluate the input argument: script file, mesh file, stdin or inline text.
 // With `whole`, files that name their parts keep them apart.
-fn open_input(arg: str, whole: bool, dialect: str, unit: str) -> sculta_core.Session needs { std.sys.Fs, std.sys.Stdio } fails { sculta_core.Bad } {
+fn open_input(arg: str, whole: bool, dialect: str, unit: str, extrude: f64) -> sculta_core.Session needs { std.sys.Fs, std.sys.Stdio } fails { sculta_core.Bad } {
     let s = sculta_core.Session.new()
     let e = sculta_core.extension(arg)
-    let is_mesh = sculta_core.IMPORT_FORMATS.split(", ").contains(e) && !arg.contains("(")
+    let is_mesh = (e == "dxf" || e == "svg" || sculta_core.IMPORT_FORMATS.split(", ").contains(e)) && !arg.contains("(")
     let dir = ""
     let split = whole && sculta_core.SCENE_FORMATS.split(", ").contains(e)
-    let src = if is_mesh && split { "load_scene(\"${arg}\")" } else if is_mesh { "part = load(\"${arg}\")" } else if arg == "-" {
+    // Drawings become a plate; a DXF file may also hold 3D faces.
+    let flat = !arg.contains("(") && (e == "svg" || (e == "dxf" && !holds_faces(read_file(arg)?)))
+    let src = if flat { "part = load(\"${arg}\") | extrude2d(0, ${extrude})" } else if is_mesh && split { "load_scene(\"${arg}\")" } else if is_mesh { "part = load(\"${arg}\")" } else if arg == "-" {
         let b = std.sys.Stdio.read_all_bytes(16777216) catch { _ => fail bad("cannot read the script from stdin") }
         b.to_str() catch { _ => fail bad("the script is not UTF-8 text") }
     } else if e == "sculta" || e == "dsl" {
@@ -120,7 +128,7 @@ fn open_input(arg: str, whole: bool, dialect: str, unit: str) -> sculta_core.Ses
         if s.files.contains(f) { continue }
         let from = if dir.is_empty() || f.starts_with("/") { f.clone() } else { std.path.join(dir, f) }
         // Models name further files; the importer reports the missing ones.
-        let data = if i <= required { read_file(from)? } else { std.sys.Fs.read(from) catch { _ => continue } }
+        let data = if i <= required { read_file(from)? } else { std.sys.Fs.read(from) catch { std.sys.IoError { .. } => continue } }
         for l in sculta_core.linked_files(f, data) { wanted.push(l.clone()) }
         s.files.insert(f, data)
     }
@@ -146,13 +154,13 @@ fn run_command(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Task
     if cmd == "help" || cmd == "--help" || cmd == "-h" { std.sys.Stdio.write_out(HELP)?; return }
     if cmd == "--version" { std.sys.Stdio.write_out("sculta-blood 0.3.0\n")?; return }
     let o = parse_options(args.slice(1, args.len()))?
-    if cmd == "spec" { let _ = sculta_core.from_dialect("", o.dialect)?; std.sys.Stdio.write_out(if " pipe sculta-pipe default a ".contains(" ${o.dialect} ") { sculta_core.language_help() } else { sculta_core.COMPACT_HELP })?; return }
+    if cmd == "spec" { let _ = sculta_core.from_dialect("", o.dialect)?; std.sys.Stdio.write_out(if " pipe sculta-pipe default a ".contains(" ${o.dialect} ") { if o.topic == "stdlib" { sculta_core.STDLIB.clone() } else if o.topic.is_empty() { sculta_core.language_help() } else { fail bad("the only topic is stdlib") } } else { sculta_core.COMPACT_HELP })?; return }
     if cmd == "mcp" { sculta_desktop.mcp.serve(o.root)?; return }
     // eval and validate are earlier names of inspect.
     let known: Vec<str> = ["inspect", "eval", "validate", "lint", "export", "convert", "render", "gpu", "view", "draw"]
     if !known.contains(cmd) { fail bad("unknown command '${cmd}'; run 'sculta_blood help'") }
     if o.words.is_empty() { fail bad("${cmd} needs an input") }
-    let s = open_input(o.words[0], o.scene, o.dialect, o.unit)?
+    let s = open_input(o.words[0], o.scene, o.dialect, o.unit, o.extrude)?
     for n in s.notes { std.sys.Stdio.write_out("${n}\n")? }
     if cmd == "inspect" || cmd == "eval" || cmd == "validate" {
         let scene = if o.part.is_empty() { s.scene() } else { pick(s, o.part, false)? }

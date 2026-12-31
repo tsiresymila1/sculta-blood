@@ -323,3 +323,41 @@ pub fn describe(input: Mesh) -> str {
     }
     out
 }
+
+test "relief on faces and curved targets" {
+    let b = box_mesh(4.0, 4.0, 2.0)
+    let top = select_faces(b, "top")?
+    // Slanted walls: a frustum between 16 and 9 square units.
+    let i = inset_faces(b, top, 0.5, -0.5)?
+    assert is_closed_oriented(i) && (i.volume() - (32.0 - 37.0 / 6.0)).abs() < 1e-9
+    assert (try inset_faces(b, top, 2.5, 0.1)).is_err()
+    let g = grid_mesh(b, top, 1.0, 1.0, 0.1, 0.2, Vec3.zero(), 1.0)?
+    assert is_closed_oriented(g) && (g.volume() - 0.608).abs() < 1e-9 && (g.bounds().min.z - 1.0).abs() < 1e-9
+    // Rolled at full length: the inner face keeps its size.
+    let o = Wrap { mode: "wrap", dir: unit_axis(2), axis: 2, offset: 0.0, anchor: "base", angle: 0.0, span: 0.0, subdivs: 0 }
+    let w = map_onto(box_mesh(2.0, 2.0, 0.2), cyl_mesh(5.0, 10.0, 96), o)?
+    assert is_closed_oriented(w) && (w.volume() - 0.8 * 1.02).abs() < 0.01 && (w.bounds().max.x - 5.2).abs() < 0.01
+    o.mode = "project"
+    let p = map_onto(text_sketch_solid("A8")?, sphere_mesh(5.0, 32, 16), o)?
+    assert is_closed_oriented(p) && p.bounds().min.z > 4.5
+    assert (try map_onto(box_mesh(20.0, 1.0, 0.1), sphere_mesh(5.0, 32, 16), o)).is_err()
+    let corner = thicken(facets_mesh([v3(0.0, 0.0, 0.0), v3(2.0, 0.0, 0.0), v3(2.0, 2.0, 0.0), v3(0.0, 2.0, 0.0), v3(2.0, 0.0, 2.0), v3(2.0, 2.0, 2.0)], [[0, 1, 2, 3], [1, 4, 5, 2]])?, 0.1, 0.0, "test")?
+    assert is_closed_oriented(corner) && (corner.volume() - 0.8).abs() < 1e-9
+}
+
+fn text_sketch_solid(t: str) -> Mesh fails { Bad } { extrude_mesh(text_sketch(t, 1.0)?, 0.0, 0.2)? }
+
+test "smooth subdivision, sweeps and other operators" {
+    let c = subdivide(box_mesh(2.0, 2.0, 2.0), 1, 0.0)
+    // Catmull-Clark takes the corner of a cube to 5/9 of its place.
+    assert is_closed_oriented(c) && c.tris.len() == 48 && (c.bounds().max.x - 1.0).abs() < 1e-9
+    for p in c.positions { if (p.x - p.y).abs() < 1e-9 && (p.y - p.z).abs() < 1e-9 { assert (p.x.abs() - 5.0 / 9.0).abs() < 1e-9 } }
+    let path: Vec<Vec3> = [v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), v3(0.0, 0.0, 2.0)]
+    let s = sweep_with(circle_points(0.5, 64), path, SweepOptions { scales: [1.0, 0.0] })?
+    assert is_closed_oriented(s) && (s.volume() - std.f64.PI * 0.25 * 2.0 / 3.0).abs() < 1e-3
+    let r = sweep_with(circle_points(0.5, 64), path, SweepOptions { scales: [1.0, 1.0], round_start: true, round_end: true })?
+    assert is_closed_oriented(r) && (r.volume() - std.f64.PI * (0.5 + 4.0 / 24.0)).abs() < 0.02
+    let v = run_ok("def f(p, n) = (p[0], p[1])\na = box(1) | unwrap(fn=f)\nb = box(1) | vcolor(fn=(p, n) -> (1, 0, n[2] > 0))\nc = inst(box(1), at=[(3, 0, 0), (6, 0, 0)], group=\"g\", name=\"leg\")\nd = box(1, 1, 4) | deform(\"taper\", factor=0.5)\ne = box(1) | decal_anchor(\"logo\", at=(0, 0, 0.5)) | rot(90, 0, 0) | move(1, 0, 0)")?.scene()
+    assert v.items.len() == 6 && v.items[2].name == "leg_0" && v.items[3].group == "g" && (v.items[4].mesh.volume() - 19.0 / 3.0).abs() < 1e-9
+    assert v.items[5].decals[0].at.dist(v3(1.0, -0.5, 0.0)) < 1e-9 && v.items[5].decals[0].normal.dist(v3(0.0, -1.0, 0.0)) < 1e-9
+}

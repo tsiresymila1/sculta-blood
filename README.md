@@ -25,7 +25,7 @@ assert section_loops(plaque, 4) == 5, "contour et quatre trous"
 ./sculta_blood export plaque.sculta plaque.step
 ```
 
-L'entrée est un fichier `.sculta`, un maillage, `-` (stdin) ou un script en texte : `"box(2,1,1) | cut(cyl(0.3,2))"`. Comme dans Sculta, la **dernière pièce** est utilisée par défaut ; `--scene` les prend toutes. `./sculta_blood spec` affiche la référence du langage, `help` les options. D'autres scripts sont dans [`examples/`](examples).
+L'entrée est un fichier `.sculta`, un modèle, un dessin SVG ou DXF, `-` (stdin) ou un script en texte : `"box(2,1,1) | cut(cyl(0.3,2))"`. Comme dans Sculta, la **dernière pièce** est utilisée par défaut ; `--scene` les prend toutes. `./sculta_blood spec` affiche la référence du langage, `help` les options. D'autres scripts sont dans [`examples/`](examples).
 
 ## Textures
 
@@ -38,6 +38,16 @@ mur = box(5, 0.5, 2.4)
 ![Textures](docs/textured.png)
 
 Modes de `uv_map` : `box`, `planar`, `fit` (image entière sur la pièce), `cylinder`, `sphere` ; `scale` est en répétitions par unité. Sans placement, `box` est utilisé. Les chemins sont relatifs au script et doivent y figurer en clair.
+
+## Détails et déformations
+
+```text
+corps = cyl(3.6, 9, segs=96, z0=0)
+mot = text3d("BLOOD", height=1.6, depth=0.25) | map_surface(corps, mode="wrap", offset=-0.05)
+tasse = corps | add(mot) | vcolor(fn=(p, n) -> (0.2, 0.4 + p[2] * 0.03, 0.6), ao=0.5)
+```
+
+Voir `examples/sculpting.sculta`.
 
 ## Dialecte compact
 
@@ -60,18 +70,37 @@ Un contour fermé devient un profil, un contour intérieur un trou. L'échelle v
 
 ## Fonctions
 
-- **Modélisation** : 24 primitives (dont engrenages droits et coniques, vis sans fin, tôles, terrains), profils 2D (congés, offset, booléens), lofts, balayages, lathe, filetages, engrenages, texte, enveloppe convexe, Bézier/NURBS.
-- **Opérations** : booléens francs ou lissés, `bevel` (chanfrein et congé), `shell`, `extrude`, `inset`, `deform`, `subsurf`, `mirror`, `array`, `radial`, `bisect`, `repair`, `remesh`, `decimate`.
-- **Script** : variables, macros `def`, listes en compréhension, unités, `assert`, contrôles de jeu et de collision. Un script en échec laisse la session intacte et indique la ligne et la cause.
-- **Textures** : images PNG et JPEG avec relief (`normal_map`) et rugosité (`rough_map`), placées par `uv_map` ou dépliées par `unwrap`. Elles suivent la pièce à travers les booléens et les déplacements.
-- **Couleurs** : `vcolor` peint les sommets d'une couleur, d'un dégradé (`low=`, `high=`) ou de paliers de hauteur (`ramp=`) ; elles suivent la pièce à travers les booléens. `mat(emissive_map=)` fait briller une image.
-- **Origines** : `pivot("base")`, `pivot("center")` ou `pivot((x, y, z))` fixe l'origine d'une pièce ou d'un groupe dans les exports GLB, USDZ, FBX et DAE.
-- **Rendu CPU** : lancer de rayons multithread. Aperçu sans bruit, ou path tracing avec `--samples` : verre, métaux, émission, éclairage `.hdr` avec `--env`, fond transparent, vues normées et planche 4 vues.
+- **Modélisation** : une trentaine de primitives (engrenages droits et coniques, vis sans fin, tôles, terrains, filetages), profils 2D (congés, offset, booléens), lofts lissés, balayages à taille variable, texte (police intégrée ou fichier `.ttf`), enveloppe convexe, Bézier/NURBS.
+- **Opérations** : booléens francs ou lissés, `bevel` (chanfrein, congé, profil réglable), `shell`, `offset`, `extrude`, `inset`, `subsurf` (Catmull-Clark), `mirror`, `array`, `radial`, `inst`, `bisect`, `repair`, `remesh`, `decimate`.
+- **Déformations et relief** : `deform` (torsion, courbure, fuselage, cisaillement, chemin, cage, bruit), `map_surface` (détails enroulés ou projetés sur une surface), `grid_on`, `imprint`, `conform`, `scatter`.
+- **Script** : variables, macros `def` et `(p, n) -> …`, `include`, données `load_csv` et `load_json`, bibliothèque de pièces mécaniques (`spec --topic stdlib`), listes en compréhension, unités, `assert`, contrôles de jeu et de collision. Un script en échec laisse la session intacte et indique la ligne et la cause.
+- **Textures** : images PNG, JPEG, BMP et TGA avec relief (`normal_map`) et rugosité (`rough_map`), placées par `uv_map` ou dépliées par `unwrap`. Elles suivent la pièce à travers les booléens et les déplacements.
+- **Couleurs** : `vcolor` peint les sommets d'une couleur, d'un dégradé (`low=`, `high=`) de paliers de hauteur (`ramp=`) ou d'une formule (`fn=`), avec lumière et occlusion ambiante cuites (`sun=`, `ao=`) ; elles suivent la pièce à travers les booléens. `mat(emissive_map=)` fait briller une image.
+- **Origines** : `pivot("base")`, `pivot("center")` ou `pivot((x, y, z))` fixe l'origine d'une pièce ou d'un groupe dans les exports GLB, glTF, USD, FBX, DAE, X3D et VRML.
+- **Rendu CPU** : lancer de rayons multithread. Aperçu sans bruit, ou path tracing avec `--samples` : verre, métaux, émission, éclairage `.hdr` avec `--env`, fond transparent, vues normées, planche 4 vues, arêtes (`--mode wire`) et coupe (`--mode section`).
 - **Rendu GPU** : wgpu avec MSAA et ombres, même caméra et mêmes matériaux que le CPU ; fenêtre interactive (`view`) ou image (`gpu`).
-- **Export** : FBX (Blender, Unity, Unreal ; textures incluses), DAE, GLB et USDZ (matériaux, textures, groupes, normales ; USDZ pour Quick Look sur iPhone et Mac), OBJ + MTL + textures, STL, 3MF (couleurs), STEP (surfaces exactes), PLY, OFF, plan coté SVG.
-- **Pièces d'un assemblage** : `load_scene("robot.step")` crée une pièce nommée par solide, avec ses groupes (STEP, GLB, FBX, DAE). `load` réunit tout en une pièce. En ligne de commande, `--scene` fait de même sur un fichier.
-- **Import** avec `load("…")` : GLB, FBX, DAE, OBJ, STL, 3MF, STEP, PLY, OFF, et les contours SVG ou DXF comme profils 2D.
+- **Fichiers** : voir le tableau ci-dessous. `load` réunit un modèle en une pièce ; `load_scene("robot.step")` crée une pièce nommée par solide, avec ses groupes. En ligne de commande, `--scene` fait de même. Les fichiers liés (MTL, images, `.bin`) sont lus à côté du modèle.
 - **Contrôle** : `lint` signale parois fines, chevauchements et pièces flottantes.
+
+## Formats
+
+| Format | Lecture | Écriture | Conserve |
+|---|---|---|---|
+| GLB, glTF | oui | oui | matériaux, textures, couleurs, groupes, tangentes |
+| USDZ, USDA | oui (texte) | oui | matériaux, textures, couleurs, groupes |
+| FBX, DAE | oui | oui | matériaux, textures, couleurs, groupes |
+| X3D, VRML 2 | oui | oui | matériaux, texture, couleurs, groupes |
+| OBJ + MTL | oui | oui | matériaux, textures, couleurs par sommet |
+| 3MF | oui | oui | matériaux, texture, couleurs, composants |
+| AMF | oui | oui | matériaux, une couleur par face |
+| STEP | oui | oui | surfaces exactes, couleurs, assemblages en lecture |
+| VOX (MagicaVoxel) | oui | oui (`--voxels N`) | palette de 255 couleurs |
+| PLY, OFF | oui | oui | couleurs (OFF : une par face) |
+| STL | oui | oui | géométrie |
+| DXF | contours 2D, `3DFACE` | `3DFACE`, coupe (`--section Z`) | calques en noms de pièces |
+| SVG | contours 2D | plan coté, coupe (`--section Z`) | — |
+
+`export` accepte plusieurs sorties : `./sculta_blood export piece.sculta a.glb b.step c.png`. `--ascii` écrit STL et PLY en texte.
 
 ## Construire et tester
 
@@ -129,18 +158,17 @@ L'export suit la surface exacte de chaque face à travers les booléens, `bevel`
 
 ## Limites
 
-- Les pièces sont des maillages. À l'export STEP, cylindres, cônes, sphères, tores et congés redeviennent des surfaces exactes si `segs` vaut 16 ou plus. Filetages, engrenages, lofts, tubes et formes déformées restent à facettes planes. Une pièce trop complexe à reconstruire est écrite en facettes, avec un message ; augmenter `segs` aide souvent.
+Les plafonds sont des garde-fous contre la saturation de la mémoire : 50 millions de triangles par pièce, 268 mégapixels par image, 65 536 segments par cercle. Une plaque de 10 000 trous se calcule en quelques secondes.
+
+- Les pièces sont des maillages. À l'export STEP, cylindres, cônes, sphères, tores et congés redeviennent des surfaces exactes si `segs` vaut 16 ou plus. Filetages, engrenages, lofts, balayages et formes déformées ou décimées restent à facettes. Une pièce trop complexe à reconstruire est écrite en facettes, avec un message.
 - Un congé dont le rayon dépasse les détails voisins est refusé. Sur `bevel(all)`, les coins sont l'intersection des congés d'arêtes, pas une sphère.
 - Les booléens lissés et `remesh` passent par une grille de voxels : les arêtes vives s'adoucissent.
 - Fenêtre `view` : macOS seulement. Sur GPU, le verre est une simple transparence.
-- JPEG progressif et PNG entrelacé refusés. Les textures ne sont pas écrites en 3MF, PLY ni OFF.
-- Dessins SVG et DXF : contours fermés seulement, sans `<text>`, `<use>` ni hachures. Des contours qui se croisent sont refusés.
-- `decimate` rend des facettes planes : l'export STEP de la pièce n'a plus de surfaces exactes.
-- L'USDZ s'exporte mais ne s'importe pas ; le verre y devient une transparence.
-- Import STEP : les solides deviennent des maillages, souvent réécrits en facettes à l'export STEP. Quelques types rares (surfaces décalées, courbes composites) et des faces très tourmentées sont refusés, avec le numéro de la face.
-- Couleurs par sommet : perdues en OBJ, STL, 3MF et STEP. Un `mat` ou `color` placé après `vcolor` les efface.
-- Import FBX et DAE : géométrie, hiérarchie, matériaux et couleurs, sans animation ni squelette. Les images rangées à côté du fichier ne sont pas lues, avec un message.
-- Absents par rapport à Sculta : `vcolor(fn=)` et occlusion ambiante cuite, `imprint`, `scatter`, déformations `curve`, `lattice` et `shear`, formats X3D, VRML, AMF et VOX.
+- Non lus : USD binaire (`.usdc`, fréquent dans les USDZ d'Apple), glTF compressé (Draco, meshopt), images WebP et KTX, polices OpenType CFF, VRML 1, animations et squelettes. Un message le dit.
+- Dessins : pas de `<text>` SVG ni de hachures DXF ; un contour qui se croise lui-même est refusé.
+- Ce que le format ne prévoit pas se perd : couleurs en STL, couleurs par sommet en STEP, verre en USD (transparence).
+- Import STEP : les solides deviennent des maillages, souvent réécrits en facettes. Quelques types rares (surfaces décalées, courbes composites) et des faces très tourmentées sont refusés, avec le numéro de la face.
+- `noise` et `rand` : `rand` donne les mêmes nombres que Sculta, `noise` non.
 
 ## Licence
 

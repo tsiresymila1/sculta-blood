@@ -6,6 +6,14 @@ pub fn face_matches(sel: str, normal: Vec3) -> Option<bool> {
     let n = normal.norm()
     let lim: f64 = 0.7
     if sel == "all" { return .Some(true) }
+    if sel.starts_with("slope:") {
+        // Degrees from facing up.
+        let p = sel.split(":")
+        let lo = std.num.parse_f64(p[1]) catch { std.Malformed { .. } => return .None }
+        let hi = std.num.parse_f64(if p.len() > 2 { p[2] } else { "" }) catch { std.Malformed { .. } => return .None }
+        let a = std.f64.atan2(v2(n.x, n.y).len(), n.z) * 180.0 / std.f64.PI
+        return .Some(a >= lo - 1e-9 && a <= hi + 1e-9)
+    }
     if sel == "top" { return .Some(n.z > lim) }
     if sel == "bottom" { return .Some(n.z < -lim) }
     if sel == "front" { return .Some(n.y < -lim) }

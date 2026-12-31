@@ -28,6 +28,7 @@ pub fn inspect_scene(s: Scene) -> str {
 // Likely mistakes: open parts, thin walls, overlaps and floating parts.
 pub fn lint_scene(s: Scene) -> Vec<str> {
     let out: Vec<str> = []
+    // Contacts and thin sheets that are meant to be there are not reported.
     let floor = s.bounds().min.z
     let tol = 1e-4 * std.f64.max(s.bounds().size().len(), 1e-300)
     for i in 0..s.items.len() {
@@ -38,17 +39,18 @@ pub fn lint_scene(s: Scene) -> Vec<str> {
         let n = outer_shells(it.mesh)
         if n > 1 { out.push("${it.name}: made of ${n} separate bodies") }
         let wall = thinnest_wall(it.mesh)
-        if wall < 0.01 * it.mesh.diag() { out.push("${it.name}: thin wall of ${short(wall)}") }
+        if wall < 0.01 * it.mesh.diag() && it.intent != "sheet" { out.push("${it.name}: thin wall of ${short(wall)}") }
         let supported = it.mesh.bounds().min.z <= floor + tol
         for j in 0..s.items.len() {
             if i == j { continue }
             let o = s.items[j]
-            if !it.mesh.bounds().overlaps(o.mesh.bounds(), tol) { continue }
+            if !it.mesh.bounds().overlaps(o.mesh.bounds(), 5e-4 * it.mesh.bounds().join(o.mesh.bounds()).size().len()) { continue }
             let v = overlap_volume(it.mesh, o.mesh)
-            if j > i && v > 1e-6 * it.mesh.volume() { out.push("${it.name} and ${o.name}: overlap by volume ${short(v)}") }
-            if v > 0.0 || clearance(it.mesh, o.mesh) <= tol { supported = true }
+            if j > i && v > 1e-6 * it.mesh.volume() && it.intent != "seated" && o.intent != "seated" { out.push("${it.name} and ${o.name}: overlap by volume ${short(v)}") }
+            let gap = clearance(it.mesh, o.mesh)
+            if v > 0.0 || gap <= tol { supported = true } else if j > i && gap < 5e-4 * it.mesh.bounds().join(o.mesh.bounds()).size().len() && it.intent != "reveal" && o.intent != "reveal" { out.push("${it.name} and ${o.name}: nearly touch, with a gap of ${short(gap)}") }
         }
-        if !supported { out.push("${it.name}: floats above the floor and touches no other part") }
+        if !supported && it.intent != "display" && it.intent != "reveal" { out.push("${it.name}: floats above the floor and touches no other part") }
     }
     out
 }
@@ -62,45 +64,62 @@ pub fn language_help() -> str {
   [expr for i in range(n) if i % 2 == 0], a if c else b, xs[0], \"t\" + 1
   Numbers may carry a unit: 5mm, 2in. units(\"mm\") sets the scene unit (default m).
   Z is up. Angles of rot() are degrees; sin() and friends take radians.
+  include(\"lib.sculta\")  load_csv(\"rows.csv\")  load_json(\"data.json\")  noise(x, y, z, seed=0)  rand(i, seed=0)
 
 Primitives (all accept at=(x,y,z) or a list, rot=(x,y,z), z0=, axis=x|y|z)
   box(x, y, z)  cyl(r, h, segs=32)  cone(r0, r1, h)  sphere(r)  ellipsoid(rx, ry, rz)
   capsule(r, h)  icosphere(r, subdiv=1)  torus(R, r)  pipe(ro, ri, h)
   bevel_gear(teeth, module=1, cone=45, face_width=, bore=0)  worm(module=1, starts=1, length=, pitch_radius=)
-  sheet(rows of points, thickness, wrap_u=false)  heightfield(rows of heights or \"dem.asc\", cell=1, base=0, z_scale=1)
-  gear(teeth, module=1, h=1, pressure_angle=20, bore=0)  thread(r0, r1, pitch, turns)
-  revolve([(r, z), ...], segs=32)  loft([(z, profile), ...])  hull(points or solids)
-  tube(path, r=0.08, closed=false)  arc_tube(center, rx, rz, start, end, r)
-  sweep(profile, path, scale_end=1, twist=0, closed=false)
-  text3d(\"TEXT\", height=0.5, depth=0.1)  facets(points, faces)  load(\"part.stl\")  load(\"part.step\", segs=32)
-  load_scene(\"robot.step\")      one named part per solid, with groups (step, glb, fbx, dae)
+  sheet(rows of points, thickness, wrap_u=false)  heightfield(rows of heights or \"dem.asc\", cell=1, base=0, z_scale=1, cell_y=)
+  gear(teeth, module=1, h=1, pressure_angle=20, bore=0)  thread(r0, r1, pitch, turns)  helix(r, pitch, turns)
+  revolve([(r, z), ...], segs=32)  loft([(z, profile), ...], t=, interp=\"linear\"|\"pchip\"|\"spline\", steps=6)
+  hull(points or solids)  tube(path, r=0.08, closed=false)  arc_tube(center, rx, rz, start, end, r)
+  sweep(profile, path, scale_end=1, scales=, cap=\"flat\"|\"round\"|\"round_tip\", twist=0, closed=false, up=)
+  text3d(\"TEXT\", height=0.5, depth=0.1, font=\"file.ttf\")  facets(points, faces, t=, offset=0, tags=)
+  conform(profile, target, t=0.05, dir=top)   a flat patch laid on a surface
+  load(\"part.stl\")  load(\"part.step\", segs=32)  load_solid(\"part.glb\")   overlapping shells are joined
+  load_scene(\"robot.step\")   one named part per solid, with groups
 Profiles
   rect2d(w, h, r=0)  circle2d(r)  ellipse2d(rx, ry)  slot2d(length, width)  regpoly2d(n, r)
-  text2d(\"TEXT\", size)  fillet2d(r)  chamfer2d(d)  offset2d(d, join=\"miter\")
+  text2d(\"TEXT\", size, font=)  fillet2d(r)  fillet2d([(x, y, r), ...])  chamfer2d(d)  offset2d(d, join=\"miter\")
   union2d(b)  cut2d(b)  intersect2d(b)  extrude2d(z0, z1, holes=, plane=\"xy\"|\"xz\"|\"yz\")
   load(\"logo.svg\", segs=32)  load(\"plate.dxf\", segs=32)    closed outlines; inner ones are holes
 Paths
   bezier(points, segs=24)  nurbs(points, degree=3, segs=32, weights=)
 Solids
-  add(b, at=)  cut(b, at=)  intersect(b)  smooth_add(b, r)  smooth_cut(b, r)  smooth_intersect(b, r)
-  bevel(edges, w, segs=1)  shell(t, open_top=true)  solidify(t, offset=-1)
+  add(b, at=)  cut(b, at=)  intersect(b)  smooth_add(b, r, voxel_size=)  smooth_cut(b, r)  smooth_intersect(b, r)
+  bevel(edges, w, segs=1, shape=0.5)  shell(t, open_top=true)  solidify(t, offset=-1)  offset(d)
   extrude(faces, d)  inset(faces, amount, depth)  subsurf(levels, crease=false)
   move(x, y, z)  rot(x, y, z)  scale(x, y, z)  align(axis, min|center|max, value)  align_z0(z)
-  on(base, gap=0)  mirror(axis)  array(n, (dx, dy, dz))  radial(n, r=0, axis=z)
-  deform(\"twist\"|\"bend\"|\"taper\", axis=z, angle=, factor=)  bisect(normal, offset)
-  repair()  remesh(voxel_size)  decimate(ratio=0.5, faces=)  inst(at=, rot=, scale=)  group(\"path\", pivot=)  smooth(angle)  flat()
+  on(base, gap=0)  mirror(axis)  array(n, (dx, dy, dz), union=true)  radial(n, r=0, axis=z)
+  deform(\"twist\"|\"bend\", axis=z, angle=)   about the middle of the part
+  deform(\"taper\", axis=z, factor=)           the far end grows by 1 + factor
+  deform(\"shear\", factor= | angle=, dir=x)  deform(\"curve\", path)  deform(\"lattice\", 8 corners)
+  deform(\"noise\", amount, scale, octaves=4, seed=0)  bisect(normal, offset, clear_inner=false)
+  map_surface(target, mode=\"project\"|\"wrap\"|\"radial\", dir=top, axis=z, offset=0, anchor=\"base\", angle=0, span=0)
+  grid_on(faces, du=, dv=, w=0.05, d=0.1, offset=1)   bars over a face, as a new solid
+  imprint(profile, faces=top, tag=\"imprint\")        an outline on a face, for mat(faces=\"imprint\")
+  scatter(part, count, seed=0, faces=)              random points on a surface, for at=
+  repair()  remesh(voxel_size)  decimate(ratio=0.5, faces=)
+  inst(at=, rot=, scale=, group=, name=)            copies; with a name, one exported part each
+  group(\"path\", pivot=)  smooth(angle)  flat()
   uv_map(\"box\"|\"planar\"|\"fit\"|\"cylinder\"|\"sphere\", scale=1, axis=z)  unwrap(angle=45, margin=0.01)
+  unwrap(fn=(p, n) -> (u, v))  tangents(\"mikk\"|\"radial\", origin=, axis=)
   mat(name, color=(r,g,b), metallic=0, roughness=0.5, alpha=1, emissive=, transmission=0,
       ior=1.5, faces=, pattern=\"wood\"|\"checker\", scale=1,
       texture=\"a.png\", normal_map=, rough_map=, emissive_map=)  color(r, g, b)
-  vcolor(color) | vcolor(low=, high=, axis=z) | vcolor(ramp=[(position, color), ...], axis=z, faces=, multiply=false)
-  pivot(\"origin\"|\"center\"|\"base\"|(x, y, z))   origin in glb, usdz, fbx and dae; alone, the default for all parts
+  vcolor(color) | vcolor(low=, high=, axis=z) | vcolor(ramp=[(position, color), ...]) | vcolor(fn=(p, n) -> (r, g, b))
+      with faces=, multiply=false, and baked light: sun=(x,y,z), shadow=, ambient=0.35, steps=0, ao=0
+  decal_anchor(\"name\", size=(w, h), at=, normal=, up=)  intent(\"seated\"|\"reveal\"|\"display\"|\"sheet\")
+  pivot(\"origin\"|\"center\"|\"base\"|(x, y, z))   origin in glb, gltf, usdz, usda, fbx, dae, x3d and wrl; alone, the default
+Library (see spec --topic stdlib)
+  cbore_hole csk_hole heatset_boss snap_hook gusset pip_hinge_leaf living_hinge_cuts d_shaft oring_groove
 Edges: vertical horizontal top_rim bottom_rim outer_rim sharp sharp:40 seam between(a, b) on(face) all
-Faces: top bottom front back left right sides all
+Faces: top bottom front back left right sides all, slope(min, max) in degrees from facing up, or a material name
 Checks and settings
-  assert expr, \"message\"  volume(p)  size_x(p)  section_loops(p, z)  section_area(p, z)
-  clearance(a, b)  grounded(p)  connected(p)  slide_clear(a, b, dir=, dist=)
-  swing_clear(a, b, origin=, axis=, deg=)  units(\"mm\")  camera(eye, target, fov=35)
+  assert expr, \"message\"  volume(p)  size_x(p)  section(p, z)  section_loops(p, z)  section_area(p, z)  features(p)
+  clearance(a, b)  grounded(p)  connected([a, b], tol=)  slide_clear(a, b, dir=, dist=)
+  swing_clear(a, b, origin=, axis=, deg=)  units(\"mm\")  chord_tol(0.01)  camera(eye, target, fov=35)
   sun(dir, color=, intensity=1)  checkpoint(name)  rollback(name)  undo()  del(name)
 "
 }

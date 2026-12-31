@@ -103,7 +103,7 @@ export async function loadSculta(source) {
     lint: (script, { files, dialect } = {}) => text({ script, files, dialect, output: "lint" }),
     /** format: glb, gltf, usdz, usda, fbx, dae, x3d, wrl, obj, stl, 3mf, amf, step, vox, ply, off, dxf or svg. `all: false` keeps the last part only. */
     exportMesh: (script, format, { all = true, files, dialect } = {}) => ask({ script, files, dialect, output: format, all }),
-    /** PNG bytes. Options: width, height, samples, view, all, files, dialect. */
+    /** PNG bytes. Options: width, height, samples, view, mode, all, files, dialect. */
     renderPng: (script, options = {}) => ask({ ...options, script, output: "png" }),
     /** Dimensioned blueprint as SVG text. */
     drawSvg: (script, { files, dialect } = {}) => text({ script, files, dialect, output: "svg" }),

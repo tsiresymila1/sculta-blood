@@ -15,6 +15,9 @@ pub struct RenderOptions {
     transparent: bool = false
     exposure: f64 = 1.0
     env: Environment = Environment {}
+    // "shaded", "wire" shows the edges of the triangles, "section" cuts the
+    // front half away.
+    mode: str = "shaded"
 }
 
 @derive(Copy)
@@ -505,7 +508,24 @@ pub fn camera_for(s: Scene, view: str, aspect: f64) -> Camera fails { Bad } {
     fail Bad { msg: "unknown view '${view}' (camera, quad, ${view_names()})" }
 }
 
-pub fn render_rgba(s: Scene, o: RenderOptions) -> Vec<u8> needs { std.tasks.Tasks } fails { Bad } {
+// The back half of the scene; cut faces keep the colors of the parts.
+fn half_scene(s: Scene) -> Scene {
+    let out = s.clone()
+    let y = s.bounds().center().y
+    out.items = []
+    for it in s.items {
+        let q = it.clone()
+        if q.mesh.bounds().max.y <= y { continue }
+        // Open meshes cannot be cut and stay whole.
+        if q.mesh.bounds().min.y < y { q.mesh = bisect_solid(it.mesh, unit_axis(1), y, true) catch { Bad { .. } => it.mesh.clone() } }
+        if !q.mesh.tris.is_empty() { out.items.push(q) }
+    }
+    out
+}
+
+pub fn render_rgba(whole: Scene, o: RenderOptions) -> Vec<u8> needs { std.tasks.Tasks } fails { Bad } {
+    if o.mode != "shaded" && o.mode != "wire" && o.mode != "section" { fail Bad { msg: "unknown render mode '${o.mode}' (shaded, wire, section)" } }
+    let s = if o.mode == "section" { half_scene(whole) } else { whole.clone() }
     if o.width < 8 || o.height < 8 || o.width > 65536 || o.height > 65536 || o.width * o.height > 268435456 { fail Bad { msg: "image size must be from 8x8 to 268 megapixels" } }
     if o.view == "quad" { return render_quad(s, o)? }
     let cam = camera_for(s, o.view, o.width.to_f64() / o.height.to_f64())?
@@ -528,6 +548,7 @@ fn render_view(w: World, cam: Camera, o: RenderOptions) -> Vec<u8> needs { std.t
     let samples = o.samples
     let clear = o.transparent
     let gain = o.exposure
+    let wire = o.mode == "wire"
     let out = Vec.filled<u8>(width * o.height * 4, 255u8)
     std.tasks.par_for_chunks_mut(mut out, width * 4, { (y: u64, mut row: [u8]) -> () =>
         for x in 0..width {
@@ -551,6 +572,17 @@ fn render_view(w: World, cam: Camera, o: RenderOptions) -> Vec<u8> needs { std.t
                     if !solid { continue }
                 }
                 let c = if samples == 0 { w.preview(cam.eye, d, 0) } else { w.path(cam.eye, d, mut rng) }
+                if wire {
+                    let h = w.trace(cam.eye, d, 1e30, false)
+                    if h.face < FLOOR {
+                        // Distance to the nearest side of the triangle, in pixels.
+                        let f = w.wedges[h.face]
+                        let e3 = f.e2.sub(f.e1)
+                        let area = f.e1.cross(f.e2).len()
+                        let near = std.f64.min(h.v * area / f.e1.len(), std.f64.min(h.u * area / f.e2.len(), (1.0 - h.u - h.v) * area / e3.len()))
+                        if near < 0.6 * k * h.t { c = c.scale(0.25) }
+                    }
+                }
                 if samples > 0 { sum = sum.add(c.scale(gain)); continue }
                 // Averaging after the film curve gives cleaner edges.
                 let q = v3(film(c.x * gain), film(c.y * gain), film(c.z * gain))

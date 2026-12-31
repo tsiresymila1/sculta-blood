@@ -837,6 +837,17 @@ fn shell_boxes(m: Mesh) -> Vec<(Aabb, Mesh)> {
     out
 }
 
+// Every shell as a mesh of its own, with all its faces carry.
+pub fn shell_parts(m: Mesh) -> Vec<Mesh> {
+    let (ids, n) = shells(m)
+    if n <= 1 { return [m.clone()] }
+    let lists = Vec.filled<Vec<Tri>>(n, [])
+    for i in 0..m.tris.len() { lists[ids[i]].push(m.tris[i]) }
+    let out: Vec<Mesh> = []
+    for l in lists { out.push(compact(Mesh { positions: m.positions.clone(), tris: l.clone(), surfs: m.surfs.clone() })) }
+    out
+}
+
 // Emit the patches of one operand that belong to the result.
 fn Arr.collect(s: Arr, first: bool, other: Mesh, op: BoolOp, fill_mat: u64, mut out: Vec<Tri>) -> bool {
     let subs: Vec<Tri> = []

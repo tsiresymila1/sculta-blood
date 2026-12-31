@@ -79,6 +79,8 @@ fn quoted_after(t: str, key: str, open: str, close: str) -> Vec<str> {
 pub fn linked_files(path: str, bytes: Vec<u8>) -> Vec<str> {
     let e = extension(path)
     let links: Vec<str> = []
+    // Paths in included scripts start from the main one.
+    if e == "sculta" { return script_files(std.text.from_utf8_lossy(bytes)) catch { Bad { .. } => [] } }
     if e == "obj" || e == "mtl" {
         for line in std.text.from_utf8_lossy(bytes).lines() {
             let w = words(line)

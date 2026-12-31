@@ -12,7 +12,7 @@ pub struct Imported {
 // One named part of a file. The group is a path such as "robot/arm".
 pub struct Piece { name: str, group: str, mesh: Mesh }
 
-pub const SCENE_FORMATS: str = "step, stp, glb, gltf, fbx, dae, obj, 3mf, amf, x3d, wrl, usda, usdz"
+pub const SCENE_FORMATS: str = "step, stp, glb, gltf, fbx, dae, obj, 3mf, amf, x3d, wrl, usda, usdz, dxf"
 
 fn joined_path(a: str, b: str) -> str { if a.is_empty() { b.clone() } else if b.is_empty() { a.clone() } else { "${a}/${b}" } }
 
@@ -30,7 +30,7 @@ pub fn extension(path: str) -> str {
 // Read a mesh file. Coordinates end up in scene units, Z up.
 pub fn import_file(path: str, bytes: Vec<u8>, unit: f64, segs: u64 = 32, side: Side = Side {}) -> Imported fails { Bad } {
     let e = extension(path)
-    let out = if e == "stl" { import_stl(bytes)? } else if e == "obj" { import_obj(bytes, side)? } else if e == "ply" { import_ply(bytes)? } else if e == "off" { import_off(bytes)? } else if e == "glb" { import_glb(bytes, unit, side)? } else if e == "gltf" { import_glb(bytes, unit, side)? } else if e == "3mf" { import_3mf(bytes, unit)? } else if e == "amf" { import_amf(bytes, unit)? } else if e == "fbx" { import_fbx(bytes, unit, side)? } else if e == "dae" { import_dae(bytes, unit, side)? } else if e == "x3d" { import_x3d(bytes, unit, segs, side)? } else if e == "wrl" { import_x3d(bytes, unit, segs, side)? } else if e == "vox" { import_vox(bytes)? } else if e == "usda" { import_usd(bytes, unit, segs, side)? } else if e == "usdz" { import_usdz(bytes, unit, segs)? } else if e == "step" { import_step(bytes, unit, segs)? } else if e == "stp" { import_step(bytes, unit, segs)? } else { fail Bad { msg: "cannot import '${path}': supported formats are ${IMPORT_FORMATS}, and ${OUTLINE_FORMATS} as profiles" } }
+    let out = if e == "stl" { import_stl(bytes)? } else if e == "obj" { import_obj(bytes, side)? } else if e == "ply" { import_ply(bytes)? } else if e == "off" { import_off(bytes)? } else if e == "glb" { import_glb(bytes, unit, side)? } else if e == "gltf" { import_glb(bytes, unit, side)? } else if e == "3mf" { import_3mf(bytes, unit)? } else if e == "amf" { import_amf(bytes, unit)? } else if e == "fbx" { import_fbx(bytes, unit, side)? } else if e == "dae" { import_dae(bytes, unit, side)? } else if e == "x3d" { import_x3d(bytes, unit, segs, side)? } else if e == "wrl" { import_x3d(bytes, unit, segs, side)? } else if e == "vox" { import_vox(bytes)? } else if e == "usda" { import_usd(bytes, unit, segs, side)? } else if e == "usdz" { import_usdz(bytes, unit, segs)? } else if e == "dxf" { import_dxf(bytes, unit)? } else if e == "step" { import_step(bytes, unit, segs)? } else if e == "stp" { import_step(bytes, unit, segs)? } else { fail Bad { msg: "cannot import '${path}': supported formats are ${IMPORT_FORMATS}, and ${OUTLINE_FORMATS} as profiles" } }
     if out.mesh.tris.is_empty() { fail Bad { msg: "'${path}' contains no triangles${if out.notes.is_empty() { "" } else { ": ${std.text.join(out.notes, ", ")}" }}" } }
     if out.mesh.tris.len() > 50000000 { fail Bad { msg: "'${path}' has more than 50 million triangles" } }
     if !valid_coordinates(out.mesh) { fail Bad { msg: "'${path}' has invalid coordinates or indices" } }
@@ -172,7 +172,7 @@ fn read_mtl(t: str, side: Side, mut mats: Vec<Material>, mut named: Map<str, u64
             } else if key != "map_ka" && key != "map_ks" && key != "map_d" { let n = "${w[0]} pictures were left out"; if !notes.contains(n) { notes.push(n) } }
             continue
         }
-        let x = std.num.parse_f64(w[1]) catch { _ => continue }
+        let x = std.num.parse_f64(w[1]) catch { std.Malformed { .. } => continue }
         if w[0] == "Kd" && three { mats[at].color = v3(std.f64.clamp(x, 0.0, 1.0), std.f64.clamp(read_num(w[2], "MTL")?, 0.0, 1.0), std.f64.clamp(read_num(w[3], "MTL")?, 0.0, 1.0)) } else if w[0] == "Ke" && three { mats[at].emissive = v3(std.f64.clamp(x, 0.0, 1.0), std.f64.clamp(read_num(w[2], "MTL")?, 0.0, 1.0), std.f64.clamp(read_num(w[3], "MTL")?, 0.0, 1.0)) } else if w[0] == "d" { mats[at].alpha = std.f64.clamp(x, 0.0, 1.0) } else if w[0] == "Tr" { mats[at].alpha = std.f64.clamp(1.0 - x, 0.0, 1.0) } else if w[0] == "Pr" { mats[at].roughness = std.f64.clamp(x, 0.0, 1.0); exact = true } else if w[0] == "Pm" { mats[at].metallic = std.f64.clamp(x, 0.0, 1.0) } else if w[0] == "Ni" && x >= 1.0 && x < 10.0 { mats[at].ior = x } else if w[0] == "Ns" && !exact { mats[at].roughness = std.f64.clamp((2.0 / (std.f64.max(x, 0.0) + 2.0)).sqrt(), 0.0, 1.0) }
     }
 }

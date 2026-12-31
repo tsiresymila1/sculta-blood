@@ -1,0 +1,36 @@
+namespace sculta_core
+
+// Ready-made parts written in the script language. A script can redefine them.
+pub const STDLIB: str = "# Tool for a screw hole with a wide seat for the head; the part goes from z=0 to h
+def cbore_hole(r_thru, r_head, depth_head, h, eps=0.5) = revolve([(0, -eps), (r_thru, -eps), (r_thru, h - depth_head), (r_head, h - depth_head), (r_head, h + eps), (0, h + eps)])
+# Tool for a countersunk screw hole, 90 degrees
+def csk_hole(r_thru, r_head, h, eps=0.5) = revolve([(0, -eps), (r_thru, -eps), (r_thru, h - r_head + r_thru), (r_head + eps, h + eps), (0, h + eps)])
+# Boss for a threaded insert pressed in with heat
+def heatset_boss(r_od, r_insert, h, depth_insert) = revolve([(0, 0), (r_od, 0), (r_od, h), (r_insert, h), (r_insert, h - depth_insert), (0, h - depth_insert)])
+# Snap hook: a beam along x, w wide along y, with its barb up
+def snap_hook(length, w, t, barb, lip=1.5) = extrude2d([(0, 0), (length + lip, 0), (length + lip, t), (length, t + barb), (length, t), (0, t)], -w / 2, w / 2, plane=\"xz\")
+# Triangular rib in the xz plane, t thick
+def gusset(length, h, t) = extrude2d([(0, 0), (length, 0), (0, h)], -t / 2, t / 2, plane=\"xz\")
+# Knuckle and leaf of a hinge printed in place, turning about x
+def pip_hinge_leaf(r_pin, gap, wall, w_knuckle, l_leaf, t_leaf) = circle2d(r_pin + gap + wall) | union2d(rect2d(l_leaf, t_leaf, at=(r_pin + gap + wall / 2 + l_leaf / 2, 0))) | cut2d(circle2d(r_pin + gap)) | extrude2d(-w_knuckle / 2, w_knuckle / 2) | rot(0, 90, 0)
+# Tool: staggered slots that let a panel bend
+def living_hinge_cuts(n_cols, pitch, slot_l, slot_w, h) = box(slot_w, slot_l, h + 2, at=[((i - (n_cols - 1) / 2) * pitch, (i % 2 - 0.5) * slot_l / 2, h / 2) for i in range(n_cols)])
+# Shaft with one flat side towards x, or the tool for its hole
+def d_shaft(r, flat_depth, h) = cyl(r, h, z0=0) | cut(box(2 * r, 3 * r, 3 * h, at=(2 * r - flat_depth, 0, 0)))
+# Tool for an O-ring groove
+def oring_groove(r_id, width, depth, z0=0) = pipe(r_id + width, r_id, depth, z0=z0)
+"
+
+// Macro of the library, if it has one by that name.
+fn library_macro(name: str) -> Option<Macro> {
+    if !STDLIB.contains("def ${name}(") { return .None }
+    let l = parse_script(STDLIB) catch { Bad { .. } => return .None }
+    for q in l { if q.stmt is .Def { name: n, params, body } { if n == name { let ps: Vec<Param> = params.clone(); return .Some(Macro { params: ps, body: body.clone() }) } } }
+    .None
+}
+
+test "library parts are closed solids" {
+    let calls = ["cbore_hole(2, 4, 3, 10)", "csk_hole(2, 4, 10)", "heatset_boss(4, 2, 8, 5.5)", "snap_hook(20, 5, 2, 1.5)", "gusset(10, 8, 2)", "pip_hinge_leaf(2, 0.3, 1.5, 10, 20, 2)", "living_hinge_cuts(6, 2, 20, 0.6, 3)", "d_shaft(3, 0.5, 20)", "oring_groove(10, 2, 1.5)"]
+    for c in calls { let m = run_ok("a = ${c}")?.scene().merged(); assert is_closed_oriented(m) && m.volume() > 0.0 }
+    assert calls.len() + 1 == STDLIB.split("def ").len()
+}

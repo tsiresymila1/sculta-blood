@@ -108,7 +108,8 @@ fn Model3.place(mut d: Model3, id: str, name: str, at: Affine, group: str, depth
     let .Some(b) = d.bodies.lookup(id) else { fail bad_file("3MF") }
     let shown = if !name.is_empty() { name.clone() } else if !b.name.is_empty() { b.name.clone() } else { "part" }
     if !b.mesh.tris.is_empty() { d.out.push(Piece { name: shown.clone(), group: group.clone(), mesh: b.mesh.transform(at) }) }
-    for q in b.parts { d.place(q.id, "", then(at, q.at), if depth == 0 && b.parts.len() < 2 { group.clone() } else { joined_path(group, shown.replace("/", "_")) }, depth + 1)? }
+    let inner = if depth == 0 && b.parts.len() < 2 { group.clone() } else { joined_path(group, shown.replace("/", "_")) }
+    for q in b.parts { d.place(q.id, "", then(at, q.at), inner, depth + 1)? }
 }
 
 fn import_3mf(b: Vec<u8>, unit: f64) -> Imported fails { Bad } {
@@ -176,7 +177,7 @@ fn import_3mf(b: Vec<u8>, unit: f64) -> Imported fails { Bad } {
     assembled(d.out, d.mats, d.images)
 }
 
-fn attr_index(tag: str, k: str) -> u64 { std.num.parse_u64(xml_attr(tag, k)) catch { _ => std.u64.MAX } }
+fn attr_index(tag: str, k: str) -> u64 { std.num.parse_u64(xml_attr(tag, k)) catch { std.Malformed { .. } | std.Overflow { .. } => std.u64.MAX } }
 
 fn Model3.triangle(mut d: Model3, tag: str, usual: (str, str), paints: Map<str, Paint>) -> Tri fails { Bad } {
     let t = Tri { a: attr_index(tag, "v1"), b: attr_index(tag, "v2"), c: attr_index(tag, "v3"), mat: 0 }
@@ -185,7 +186,7 @@ fn Model3.triangle(mut d: Model3, tag: str, usual: (str, str), paints: Map<str, 
     if pid.is_empty() { pid = usual.0.clone() }
     if first.is_empty() { first = usual.1.clone() }
     if pid.is_empty() || first.is_empty() { return t }
-    let i = std.num.parse_u64(first) catch { _ => return t }
+    let i = std.num.parse_u64(first) catch { std.Malformed { .. } | std.Overflow { .. } => return t }
     let j = if xml_attr(tag, "p2").is_empty() { i } else { attr_index(tag, "p2") }
     let k = if xml_attr(tag, "p3").is_empty() { i } else { attr_index(tag, "p3") }
     let .Some(p) = paints.lookup(pid) else { return t }
