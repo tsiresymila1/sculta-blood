@@ -53,6 +53,10 @@ struct World {
     size: f64
     // Hemisphere light by direction: 17 rows of z, 32 steps around.
     glow: Vec<Vec3>
+    // Blurred surroundings for each roughness in use, over an unfolded
+    // octahedron of directions.
+    blurs: Vec<(f64, Vec<Vec3>)> = []
+    solid: bool = false
 }
 
 @derive(Copy)
@@ -88,7 +92,29 @@ fn build_world(s: Scene, o: RenderOptions) -> World {
         env: o.env.clone(), floor: if b.is_empty() { 0.0 } else { b.min.z }, has_floor: o.ground, eps: 1e-6 * size, size, glow: []
     }
     w.light_table()
+    w.solid = true
+    for m in w.mats { if m.transmission > 0.0 || m.alpha < 1.0 { w.solid = false } }
     w
+}
+
+const BLUR: u64 = 96
+
+// Tables for the previews; other uses of a world need none.
+fn World.blur_tables(mut w: World) {
+    w.blurs = []
+    let all: Vec<f64> = [0.6]
+    for m in w.mats { if m.rough_map == NO_IMAGE && m.roughness >= 0.08 && !all.contains(m.roughness) && all.len() < 24 { all.push(m.roughness) } }
+    for rough in all {
+        let l = Vec.with_capacity<Vec3>(BLUR * BLUR)
+        for j in 0..BLUR { for i in 0..BLUR {
+            let (x, y) = (2.0 * i.to_f64() / (BLUR - 1).to_f64() - 1.0, 2.0 * j.to_f64() / (BLUR - 1).to_f64() - 1.0)
+            let d = v3(x, y, 1.0 - x.abs() - y.abs())
+            // Corners of the square fold down to the lower half.
+            if d.z < 0.0 { d = v3((1.0 - y.abs()) * (if x < 0.0 { -1.0 } else { 1.0 }), (1.0 - x.abs()) * (if y < 0.0 { -1.0 } else { 1.0 }), d.z) }
+            l.push(w.blurred(d.norm(), rough))
+        } }
+        w.blurs.push((rough, l))
+    }
 }
 
 // Light on a surface by its direction, in 17 rows of z and 32 steps around,
@@ -193,11 +219,28 @@ fn enters(b: Aabb, o: Vec3, inv: Vec3, far: f64) -> bool {
 fn safe_inverse(x: f64) -> f64 { if x.abs() < 1e-30 { 1e30 } else { 1.0 / x } }
 
 // Nearest hit; with `any` the first one found.
-fn World.trace(w: World, o: Vec3, d: Vec3, far: f64, any: bool) -> Hit {
+fn World.trace(w: World, o: Vec3, d: Vec3, far: f64, any: bool) -> Hit { w.trace_near(o, d, far, any, NONE) }
+
+// The same; `guess` is a triangle the ray probably meets, tried first so that
+// most of the others need no look.
+fn World.trace_near(w: World, o: Vec3, d: Vec3, far: f64, any: bool, guess: u64) -> Hit {
     let hit = Hit { t: far, face: NONE, u: 0.0, v: 0.0 }
+    if guess < FLOOR {
+        let f = w.wedges[guess]
+        let h = d.cross(f.e2)
+        let det = f.e1.dot(h)
+        if det.abs() > 1e-300 {
+            let s = o.sub(f.p)
+            let u = s.dot(h) / det
+            let q = s.cross(f.e1)
+            let v = d.dot(q) / det
+            let t = f.e2.dot(q) / det
+            if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > w.eps && t < hit.t { hit = Hit { t, face: guess, u, v }; if any { return hit } }
+        }
+    }
     if w.has_floor && d.z.abs() > 1e-9 {
         let t = (w.floor - w.eps * 4.0 - o.z) / d.z
-        if t > w.eps && t < far { hit.t = t; hit.face = FLOOR; if any { return hit } }
+        if t > w.eps && t < hit.t { hit.t = t; hit.face = FLOOR; if any { return hit } }
     }
     if w.nodes.is_empty() { return hit }
     let inv = v3(safe_inverse(d.x), safe_inverse(d.y), safe_inverse(d.z))
@@ -342,6 +385,8 @@ pub const SUN_POWER: f64 = 3.4
 
 // Fraction of sunlight reaching a point; glass lets part of it through.
 fn World.lit(w: World, p: Vec3, dir: Vec3) -> f64 {
+    // Without glass, any hit will do.
+    if w.solid && dir.z > 0.0 { return if w.trace(p, dir, 1e30, true).face == NONE { 1.0 } else { 0.0 } }
     let o = p
     let k: f64 = 1.0
     for _i in 0..4 {
@@ -391,6 +436,21 @@ fn World.ambient(w: World, n: Vec3) -> Vec3 {
 // Surroundings blurred by roughness, for preview reflections.
 fn World.glossy(w: World, d: Vec3, rough: f64, quick: bool) -> Vec3 {
     if quick || rough < 0.08 { return w.around(d) }
+    for q in w.blurs {
+        if q.0 != rough { continue }
+        let s = d.x.abs() + d.y.abs() + d.z.abs()
+        let (x, y) = (d.x / s, d.y / s)
+        if d.z < 0.0 { let e = (1.0 - y.abs()) * (if x < 0.0 { -1.0 } else { 1.0 }); y = (1.0 - x.abs()) * (if y < 0.0 { -1.0 } else { 1.0 }); x = e }
+        let top = (BLUR - 1).to_f64()
+        let (a, b) = (std.f64.clamp((x + 1.0) * 0.5 * top, 0.0, top - 1e-9), std.f64.clamp((y + 1.0) * 0.5 * top, 0.0, top - 1e-9))
+        let (i, j) = (a.to_u64(), b.to_u64())
+        let (u, v) = (a - i.to_f64(), b - j.to_f64())
+        return q.1[j * BLUR + i].lerp(q.1[j * BLUR + i + 1], u).lerp(q.1[(j + 1) * BLUR + i].lerp(q.1[(j + 1) * BLUR + i + 1], u), v)
+    }
+    w.blurred(d, rough)
+}
+
+fn World.blurred(w: World, d: Vec3, rough: f64) -> Vec3 {
     let x = d.perp()
     let y = d.cross(x)
     let r = rough * 0.8
@@ -424,7 +484,10 @@ fn refracted(d: Vec3, n: Vec3, eta: f64) -> Option<Vec3> {
 fn mirror_dir(d: Vec3, n: Vec3) -> Vec3 { d.sub(n.scale(2.0 * d.dot(n))).norm() }
 
 fn World.preview(w: World, o: Vec3, d: Vec3, depth: u64) -> Vec3 {
-    let h = w.trace(o, d, 1e30, false)
+    w.preview_hit(o, d, w.trace(o, d, 1e30, false), depth)
+}
+
+fn World.preview_hit(w: World, o: Vec3, d: Vec3, h: Hit, depth: u64) -> Vec3 {
     if h.face == NONE { return if depth == 0 { w.backdrop(d) } else { w.env.sample(d) } }
     let s = w.surface(o, d, h)
     let v = d.neg()
@@ -586,6 +649,7 @@ pub fn render_rgba(whole: Scene, o: RenderOptions) -> Vec<u8> needs { std.tasks.
     let w = build_world(s, o)
     // From below the floor would hide the scene.
     if cam.eye.z <= w.floor { w.has_floor = false; w.light_table() }
+    if o.samples == 0 { w.blur_tables() }
     render_view(w, cam, o)
 }
 
@@ -605,6 +669,7 @@ fn render_view(w: World, cam: Camera, o: RenderOptions) -> Vec<u8> needs { std.t
     let wire = o.mode == "wire"
     let out = Vec.filled<u8>(width * o.height * 4, 255u8)
     std.tasks.par_for_chunks_mut(mut out, width * 4, { (y: u64, mut row: [u8]) -> () =>
+        let last = NONE
         for x in 0..width {
             let rng = Rng { s: mix64(y * width + x + 1) }
             let sum = Vec3.zero()
@@ -614,6 +679,31 @@ fn render_view(w: World, cam: Camera, o: RenderOptions) -> Vec<u8> needs { std.t
             // Previews take 4 rays, and 12 more where those disagree.
             let n: u64 = if samples == 0 { 4 } else { samples }
             let i: u64 = 0
+            if samples == 0 && !clear && !wire {
+                // Look with four rays, then light two of them: where they see one
+                // face and agree, that is enough.
+                let dirs: [Vec3; 4] = [Vec3.zero(); 4]
+                let hits: [Hit; 4] = [Hit { t: 0.0, face: NONE, u: 0.0, v: 0.0 }; 4]
+                let same = true
+                for q in 0..4 {
+                    dirs[q] = right.scale((x.to_f64() + GRID[q].0 - half.x) * k).add(up.scale((half.y - y.to_f64() - GRID[q].1) * k)).sub(back).norm()
+                    hits[q] = w.trace_near(cam.eye, dirs[q], 1e30, false, last)
+                    last = hits[q].face
+                    if last != hits[0].face { same = false }
+                }
+                let seen: [Vec3; 4] = [Vec3.zero(); 4]
+                for q in (if same { [0u64, 3, 0, 3] } else { [0u64, 1, 2, 3] }) {
+                    if same && seen[q].x + seen[q].y + seen[q].z > 0.0 { sum = sum.add(seen[q]); continue }
+                    let c = w.preview_hit(cam.eye, dirs[q], hits[q], 0)
+                    let e = v3(film(c.x * gain), film(c.y * gain), film(c.z * gain))
+                    seen[q] = e
+                    sum = sum.add(e)
+                    lo = v3(std.f64.min(lo.x, e.x), std.f64.min(lo.y, e.y), std.f64.min(lo.z, e.z))
+                    hi = v3(std.f64.max(hi.x, e.x), std.f64.max(hi.y, e.y), std.f64.max(hi.z, e.z))
+                }
+                i = 4
+                if std.f64.max(hi.x - lo.x, std.f64.max(hi.y - lo.y, hi.z - lo.z)) > 0.04 { n = 16; if same { sum = Vec3.zero(); i = 0 } }
+            }
             while i < n {
                 let dx = if samples == 0 { GRID[i % 16].0 } else { rng.next() }
                 let dy = if samples == 0 { GRID[i % 16].1 } else { rng.next() }
@@ -678,6 +768,7 @@ fn render_quad(s: Scene, o: RenderOptions) -> Vec<u8> needs { std.tasks.Tasks } 
     let world = build_world(s, o)
     world.has_floor = false
     world.light_table()
+    if o.samples == 0 { world.blur_tables() }
     let small = o.clone()
     small.width = w
     small.height = h
