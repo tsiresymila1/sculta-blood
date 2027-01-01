@@ -12,7 +12,14 @@ fn box_axes(n: Vec3) -> (Vec3, Vec3) {
 
 fn box_uv(m: Mesh, t: Tri, scale: f64) -> Uvs {
     let (x, y) = box_axes(m.normal(t))
-    uvs_of(flat_uv(m.positions[t.a], x, y, scale), flat_uv(m.positions[t.b], x, y, scale), flat_uv(m.positions[t.c], x, y, scale))
+    near_uvs(flat_uv(m.positions[t.a], x, y, scale), flat_uv(m.positions[t.b], x, y, scale), flat_uv(m.positions[t.c], x, y, scale))
+}
+
+// Single precision is too coarse thousands of repeats away: move the face by
+// whole repeats, which leaves the picture as it is.
+fn near_uvs(a: Vec2, b: Vec2, c: Vec2) -> Uvs {
+    let far = v2((a.x / 4096.0).round() * 4096.0, (a.y / 4096.0).round() * 4096.0)
+    uvs_of(a.sub(far), b.sub(far), c.sub(far))
 }
 
 // The offset keeps a face at the origin distinct from "no coordinates".
@@ -59,7 +66,7 @@ pub fn map_uvs(mut m: Mesh, mode: str, axis: u64, scale: f64) fails { Bad } {
                 q.push(v2((u + 0.5) * turns, h))
             }
         }
-        m.tris[i].uv = uvs_of(q[0], q[1], q[2])
+        m.tris[i].uv = near_uvs(q[0], q[1], q[2])
     }
 }
 
@@ -158,6 +165,19 @@ test "unwrap stays in the unit square without overlap" {
         sum = sum + a / 2.0
     }
     assert sum > 0.4 && sum < 1.0
+}
+
+test "mappings keep their precision far from the origin" {
+    for mode in ["box", "planar", "cylinder"] {
+        let m = box_mesh(1.0, 2.0, 3.0)
+        let far = m.translate(v3(1e8, 0.0, 1e8))
+        map_uvs(mut m, mode, 2, 1.0)?
+        map_uvs(mut far, mode, 2, 1.0)?
+        for i in 0..m.tris.len() {
+            let (p, q) = (m.tris[i].uv, far.tris[i].uv)
+            for d in [q.b.wide().sub(q.a.wide()).sub(p.b.wide().sub(p.a.wide())), q.c.wide().sub(q.a.wide()).sub(p.c.wide().sub(p.a.wide()))] { assert d.len() < 1e-3 }
+        }
+    }
 }
 
 test "unwrap keeps its precision far from the origin" {

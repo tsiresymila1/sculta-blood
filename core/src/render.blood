@@ -942,7 +942,11 @@ test "drawn faces are those that rays meet" {
         for x in 1..7 { for q in 0..4 {
             if y == 0 || y == 7 { continue }
             let d = v3((x.to_f64() + GRID[q].0 - 4.0) * k, (4.0 - y.to_f64() - GRID[q].1) * k, -1.0).norm()
-            assert row[4 * x + q].1 != LAST && (w.meet(eye, d, row[4 * x + q].1).t - 1.0 / d.z.abs()).abs() < 1e-9
+            let id = row[4 * x + q].1
+            assert id != LAST && (w.meet(eye, d, id).t - 1.0 / d.z.abs()).abs() < 1e-9
+            // The point lies in that very triangle.
+            let f = w.wedges[id.to_u64()]
+            assert f.distance2(eye.add(d.scale(1.0 / d.z.abs()))) < 1e-18
         } }
     }
 }
@@ -953,5 +957,10 @@ test "a face too near to count hides nothing" {
     for i in 0..3 { m.face(3 * i, 3 * i + 1, 3 * i + 2) }
     let w = build_world(Scene.of_mesh(m), RenderOptions { ground: false })
     let d = v3(0.0, 0.0, -1.0)
-    for i in 0..3 { let h = w.meet(Vec3.zero(), d, i.to_u32()); assert h.t >= 0.9 }
+    for i in 0..3 { 
+        let z = w.wedges[i].p.z.abs()
+        let h = w.meet(Vec3.zero(), d, i.to_u32())
+        // The nearest one that counts is at 1.
+        assert h.face < FLOOR && (h.t - if z < 0.5 { 1.0 } else { z }).abs() < 1e-9
+    }
 }
