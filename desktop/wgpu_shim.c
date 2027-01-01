@@ -1,11 +1,23 @@
 #include "webgpu/webgpu.h"
-#include <SDL3/SDL.h>
-#include <SDL3/SDL_metal.h>
+#include "sdl_load.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifndef _WIN32
+#include <time.h>
+#endif
+
+static void pause_ms(int ms) {
+#ifdef _WIN32
+    Sleep(ms);
+#else
+    struct timespec t = {ms / 1000, (long)(ms % 1000) * 1000000};
+    nanosleep(&t, NULL);
+#endif
+}
 
 #define SAMPLES 4
 #define SHADOW_SIZE 2048
@@ -534,7 +546,7 @@ uint64_t sculta_wgpu_init(uint64_t window, uint32_t width, uint32_t height, cons
         WGPURequestAdapterCallbackInfo cb = {0};
         cb.mode = WGPUCallbackMode_AllowProcessEvents; cb.callback = on_adapter; cb.userdata1 = &ctx->adapter; cb.userdata2 = &done;
         wgpuInstanceRequestAdapter(ctx->instance, &opts, cb);
-        for (int i = 0; i < 5000 && !done; i++) { wgpuInstanceProcessEvents(ctx->instance); if (!done) SDL_Delay(1); }
+        for (int i = 0; i < 5000 && !done; i++) { wgpuInstanceProcessEvents(ctx->instance); if (!done) pause_ms(1); }
         if (!ctx->adapter) goto fail;
         done = 0;
         WGPURequestDeviceCallbackInfo dcb = {0};
@@ -544,7 +556,7 @@ uint64_t sculta_wgpu_init(uint64_t window, uint32_t width, uint32_t height, cons
         if (wgpuAdapterGetLimits(ctx->adapter, &ctx->limits) != WGPUStatus_Success) goto fail;
         dd.requiredLimits = &ctx->limits;
         wgpuAdapterRequestDevice(ctx->adapter, &dd, dcb);
-        for (int i = 0; i < 5000 && !done; i++) { wgpuInstanceProcessEvents(ctx->instance); if (!done) SDL_Delay(1); }
+        for (int i = 0; i < 5000 && !done; i++) { wgpuInstanceProcessEvents(ctx->instance); if (!done) pause_ms(1); }
         if (!ctx->device) goto fail;
     }
     ctx->queue = wgpuDeviceGetQueue(ctx->device);
@@ -756,7 +768,7 @@ int32_t sculta_wgpu_capture(uint64_t ptr, const float *params, size_t n, uint8_t
     WGPUBufferMapCallbackInfo cb = {0};
     cb.mode = WGPUCallbackMode_AllowProcessEvents; cb.callback = on_map; cb.userdata1 = &ok; cb.userdata2 = &done;
     wgpuBufferMapAsync(buf, WGPUMapMode_Read, 0, bd.size, cb);
-    for (int i = 0; i < 10000 && !done; i++) { wgpuInstanceProcessEvents(ctx->instance); if (!done) SDL_Delay(1); }
+    for (int i = 0; i < 10000 && !done; i++) { wgpuInstanceProcessEvents(ctx->instance); if (!done) pause_ms(1); }
     const uint8_t *px = ok ? (const uint8_t *)wgpuBufferGetConstMappedRange(buf, 0, bd.size) : NULL;
     if (px) {
         for (uint32_t y = 0; y < ctx->height; y++) for (uint32_t x = 0; x < ctx->width; x++) {

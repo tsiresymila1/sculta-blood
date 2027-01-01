@@ -7,6 +7,7 @@ extern service Sdl {
     fn destroy_window(win: u64) = "sculta_destroy_window"
     fn poll_view(mut out: [f32]) = "sculta_poll_view"
     fn delay(ms: u32) = "sculta_delay"
+    fn save(path: [u8], data: [u8]) -> i32 = "sculta_save"
     fn wgpu_init(win: u64, width: u32, height: u32, vertices: [f32]) -> u64 = "sculta_wgpu_init"
     fn wgpu_set_images(ctx: u64, size: u32, colors: [u8], pixels: [u8]) -> i32 = "sculta_wgpu_set_images"
     fn wgpu_set_env(ctx: u64, width: u32, height: u32, pixels: [f32]) -> i32 = "sculta_wgpu_set_env"

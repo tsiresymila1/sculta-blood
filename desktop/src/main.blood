@@ -94,8 +94,9 @@ fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { sculta_core.Bad 
     std.sys.Fs.read(path) catch { _ => fail bad("cannot read '${path}'") }
 }
 
-fn write_file(path: str, data: Vec<u8>) needs { std.sys.Fs } fails { sculta_core.Bad } {
-    std.sys.Fs.write(path, data) catch { _ => fail bad("cannot write '${path}'") }
+fn write_file(path: str, data: Vec<u8>) needs { std.sys.Fs, sculta_desktop.gpu.Sdl } fails { sculta_core.Bad } {
+    // The quick way where the system has one.
+    if sculta_desktop.gpu.Sdl.save(std.bytes.of_str(path), data) != 0 { std.sys.Fs.write(path, data) catch { _ => fail bad("cannot write '${path}'") } }
 }
 
 // Evaluate the input argument: script file, mesh file, stdin or inline text.
