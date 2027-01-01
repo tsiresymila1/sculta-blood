@@ -88,18 +88,28 @@ pub fn weld_closed(m: Mesh) -> Mesh {
 }
 
 // Drop unused vertices and surfaces.
-pub fn compact(m: Mesh) -> Mesh {
-    let map = Vec.filled<u64>(m.positions.len(), std.u64.MAX)
-    let out = Mesh.empty()
-    out.tris.reserve(m.tris.len())
-    let kept = Vec.filled<u64>(m.surfs.len() + 1, 0)
-    for t in m.tris {
-        if m.surf_of(t) is .Some(q) { if kept[t.surf] == 0 { kept[t.surf] = out.add_surf(q) } }
-        let ids = [t.a, t.b, t.c]
-        for i in ids { if map[i] == std.u64.MAX { map[i] = out.vertex(m.positions[i]) } }
-        out.tris.push(Tri { a: map[t.a], b: map[t.b], c: map[t.c], mat: t.mat, uv: t.uv, surf: if t.surf < kept.len() { kept[t.surf] } else { 0 }, tint: t.tint })
+pub fn compact(m: Mesh) -> Mesh { let out = m.clone(); out.tidy(); out }
+
+// The same in place.
+fn Mesh.tidy(mut m: Mesh) {
+    let map = Vec.filled<u32>(m.positions.len(), LAST)
+    let count: u64 = 0
+    for t in m.tris { for v in [t.a, t.b, t.c] { if map[v] == LAST { map[v] = count.to_u32(); count = count + 1 } } }
+    let p = Vec.filled<Vec3>(count, Vec3.zero())
+    for v in 0..map.len() { if map[v] != LAST { p[map[v].to_u64()] = m.positions[v] } }
+    m.positions = p
+    let old = std.mem.take(mut m.surfs)
+    let kept = Vec.filled<u64>(old.len() + 1, 0)
+    for i in 0..m.tris.len() {
+        let t = m.tris[i]
+        let tag: u64 = 0
+        if t.surf > 0 && t.surf <= old.len() { if kept[t.surf] == 0 { kept[t.surf] = m.add_surf(old[t.surf - 1]) }; tag = kept[t.surf] }
+        t.a = map[t.a].to_u64()
+        t.b = map[t.b].to_u64()
+        t.c = map[t.c].to_u64()
+        t.surf = tag
+        m.tris[i] = t
     }
-    out
 }
 
 // Directed edge -> triangle index. Fails when a directed edge repeats.
@@ -609,6 +619,14 @@ struct Patch {
     star: Vec<u64> = []
 }
 
+fn Patch.clear(mut s: Patch) {
+    s.ids.clear()
+    s.q.clear()
+    s.tris.clear()
+    s.nb.clear()
+    s.star.clear()
+}
+
 // Set up from triangles in any order.
 fn Patch.start(mut s: Patch, l: Vec<[u64; 3]>) {
     let at: Map<(u64, u64), u64> = Map.new()
@@ -923,8 +941,8 @@ pub fn project2(p: Vec3, n: Vec3) -> Vec2 {
     if up { v2(x, y) } else { v2(y, x) }
 }
 
-// `slot` is scratch room: the place of a vertex in the patch.
-fn Arr.split_face(s: Arr, f: u64, mut slot: Vec<u64>, mut out: Vec<Tri>) -> bool {
+// `slot`, the place of a vertex in the patch, and `patch` are scratch room.
+fn Arr.split_face(s: Arr, f: u64, mut slot: Vec<u64>, mut patch: Patch, mut out: Vec<Tri>) -> bool {
     let t = s.tris[f]
     let e = s.edge_of[f]
     if s.point_count(f) == 0 {
@@ -933,11 +951,12 @@ fn Arr.split_face(s: Arr, f: u64, mut slot: Vec<u64>, mut out: Vec<Tri>) -> bool
     }
     let o = s.p[t.a]
     let n = s.p[t.b].sub(o).cross(s.p[t.c].sub(o)).norm()
-    let patch = Patch { ids: [], q: [], tris: [], nb: [] }
+    patch.clear()
     for v in [t.a, t.b, t.c] { patch.ids.push(v); patch.q.push(project2(s.p[v].sub(o), n)) }
     patch.write(0, [0, 1, 2], [2 * OPEN, 2 * OPEN, 2 * OPEN])
     for k in 0..3 {
         let from = [t.a, t.b, t.c][k]
+        if s.edge_count[e[k]] == 0u32 { continue }
         let pts = s.on_edge.list(e[k])
         let up = s.edges[e[k]].0 == from
         pts.sort_by({ (a: (f64, u64), b: (f64, u64)) -> std.Ordering => if up { order_f64(a.0, b.0) } else { order_f64(b.0, a.0) } })
@@ -952,7 +971,10 @@ fn Arr.split_face(s: Arr, f: u64, mut slot: Vec<u64>, mut out: Vec<Tri>) -> bool
     }
     // Neighbours in the list are mostly neighbours in the plane.
     let near: u64 = 0
-    for v in s.in_face.list(f) {
+    let next = s.in_face.head[f]
+    while next != LAST {
+        let v = s.in_face.val[next.to_u64()]
+        next = s.in_face.next[next.to_u64()]
         let id = patch.ids.len()
         patch.ids.push(v)
         patch.q.push(project2(s.p[v].sub(o), n))
@@ -962,7 +984,10 @@ fn Arr.split_face(s: Arr, f: u64, mut slot: Vec<u64>, mut out: Vec<Tri>) -> bool
     }
     patch.relax()
     for i in 0..patch.ids.len() { slot[patch.ids[i]] = i }
-    for g in s.segs.list(f) {
+    next = s.segs.head[f]
+    while next != LAST {
+        let g = s.segs.val[next.to_u64()]
+        next = s.segs.next[next.to_u64()]
         let (a, b) = (slot[g.0], slot[g.1])
         if a >= patch.ids.len() || patch.ids[a] != g.0 || b >= patch.ids.len() || patch.ids[b] != g.1 { return false }
         if !patch.constrain(a, b, s.eps) { return false }
@@ -1027,13 +1052,14 @@ fn Arr.collect(s: Arr, first: bool, other: Mesh, op: BoolOp, fill_mat: u64, mut 
     let src: Vec<u64> = []
     let range = if first { 0..s.na } else { s.na..s.tris.len() }
     let slot = Vec.filled<u64>(s.p.len(), 0)
+    let patch = Patch { ids: [], q: [], tris: [], nb: [] }
     // Each point on a side adds one triangle, each point inside two.
     let count: u64 = 0
     for f in range { count = count + 1 + s.point_count(f) + s.face_count[f].to_u64() }
     subs.reserve(count)
     src.reserve(count)
     for f in range {
-        if !s.split_face(f, mut slot, mut subs) { return false }
+        if !s.split_face(f, mut slot, mut patch, mut subs) { return false }
         while src.len() < subs.len() { src.push(f) }
     }
     let parent: Vec<u64> = []
@@ -1073,6 +1099,9 @@ fn Arr.collect(s: Arr, first: bool, other: Mesh, op: BoolOp, fill_mat: u64, mut 
         }
         keep[r] = wanted
     }
+    let left: u64 = 0
+    for i in 0..subs.len() { if keep[find_set(mut parent, i)] { left = left + 1 } }
+    out.reserve(left)
     for i in 0..subs.len() {
         if keep[find_set(mut parent, i)] {
             let t = subs[i]
@@ -1148,10 +1177,13 @@ fn raw_boolean(a: Mesh, b: Mesh, op: BoolOp, eps: f64) -> Option<Mesh> {
         for e in s.edge_of[g] { s.edge_face(e, f) }
     }
     for q in pairs { s.pair_segments(q.0, q.1 + na) }
+    pairs = []
     let tris: Vec<Tri> = []
     let fill = a.tris[0].mat
     if !s.collect(true, b, op, fill, mut tris) || !s.collect(false, a, op, fill, mut tris) { return .None }
-    .Some(compact(Mesh { positions: s.p.clone(), tris, surfs: s.surfs.clone() }))
+    let out = Mesh { positions: std.mem.take(mut s.p), tris, surfs: std.mem.take(mut s.surfs) }
+    out.tidy()
+    .Some(out)
 }
 
 fn try_boolean(a: Mesh, b: Mesh, op: BoolOp, eps: f64) -> Option<Mesh> {
@@ -1275,9 +1307,12 @@ pub fn simplify_flat(m: Mesh, eps: f64) -> Mesh {
         }
         if !changed { break }
     }
-    let kept: Vec<Tri> = []
-    for i in 0..tris.len() { if alive[i] { kept.push(tris[i]) } }
-    compact(Mesh { positions: m.positions.clone(), tris: kept, surfs: m.surfs.clone() })
+    let n: u64 = 0
+    for i in 0..tris.len() { if alive[i] { tris[n] = tris[i]; n = n + 1 } }
+    tris.truncate(n)
+    let out = Mesh { positions: m.positions.clone(), tris, surfs: m.surfs.clone() }
+    out.tidy()
+    out
 }
 
 fn plane_through(p: Vec<Vec3>, t: Tri, v: u64, n: Vec3, eps: f64) -> bool {
