@@ -401,11 +401,17 @@ fn unrolled(q: Patch3, s: Option<Surf>, p: Vec3) -> Vec2 {
 
 // The final border curves of a face must not cross each other.
 fn borders_cross(b: Rebuild, frames: Vec<Option<Surf>>, chains: Vec<Chain3>, paths: Vec<Vec<Vec3>>) -> bool {
+    // Chains around each patch.
+    let around: Vec<Vec<u64>> = []
+    for _p in b.patches { around.push([]) }
+    for i in 0..chains.len() {
+        around[chains[i].g].push(i)
+        if chains[i].h != chains[i].g { around[chains[i].h].push(i) }
+    }
     for g in 0..b.patches.len() {
         let p: Vec<(Vec3, Vec3)> = []
         let q: Vec<(Vec2, Vec2)> = []
-        for i in 0..chains.len() {
-            if chains[i].g != g && chains[i].h != g { continue }
+        for i in around[g] {
             for k in 1..paths[i].len() {
                 p.push((paths[i][k - 1], paths[i][k]))
                 q.push((unrolled(b.patches[g], frames[g], paths[i][k - 1]), unrolled(b.patches[g], frames[g], paths[i][k])))
