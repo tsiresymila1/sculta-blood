@@ -973,10 +973,10 @@ fn Brep.tessellate(mut b: Brep, face: u64, s: Shape3, zone: Vec<Contour>, size: 
         // Straight one way: long triangles along it are best.
         if (s.base is .Cylinder || s.base is .Cone || s.base is .Extruded { .. }) && !s.turned { scale.y = std.f64.min(scale.y, 2.0 * std.f64.min(step, wide.x) / std.f64.max(wide.y, 1e-300)) }
     }
-    let t = Fine { patch: Patch { ids: [], q: [], tris: [], fixed: Set.new(), at: Map.new() }, uv: [], n: [], scale }
+    let t = Fine { patch: Patch { ids: [], q: [], tris: [], nb: [] }, uv: [], n: [], scale }
     let loops: Vec<Vec<Vec2>> = []
     for c in zone { let from = t.uv.len(); for i in 0..c.q.len() { let _ = t.add(s, c.q[i], c.id[i]) }; loops.push(t.patch.q.slice(from, t.uv.len())) }
-    for q in triangulate(loops) { t.patch.put(t.patch.tris.len(), q[0], q[1], q[2]) }
+    t.patch.start(triangulate(loops))
     t.settle()
     // A regular grid on doubly curved surfaces of known shape.
     if s.base is .Sphere || s.base is .Torus {
@@ -1011,11 +1011,11 @@ fn Brep.tessellate(mut b: Brep, face: u64, s: Shape3, zone: Vec<Contour>, size: 
     if !flat {
         for _pass in 0..12 {
             let list: Vec<(u64, u64)> = []
-            for q in t.patch.tris { for e in [(q[0], q[1]), (q[1], q[2]), (q[2], q[0])] { if e.0 < e.1 && t.patch.at.contains(arc(e.1, e.0)) { list.push(e) } } }
+            for q in t.patch.tris { for e in [(q[0], q[1]), (q[1], q[2]), (q[2], q[0])] { if e.0 < e.1 && t.patch.find(e.1, e.0).is_some() { list.push(e) } } }
             let changed = false
             for e in list {
                 let (i, j) = e
-                if t.patch.ids[i] == t.patch.ids[j] || !t.patch.at.contains(arc(e.0, e.1)) || b.m.positions[t.patch.ids[i]].dist(b.m.positions[t.patch.ids[j]]) < 2e-4 * size { continue }
+                if t.patch.ids[i] == t.patch.ids[j] || t.patch.find(e.0, e.1).is_none() || b.m.positions[t.patch.ids[i]].dist(b.m.positions[t.patch.ids[j]]) < 2e-4 * size { continue }
                 let mid = t.uv[i].add(t.uv[j]).scale(0.5)
                 let coarse = bend(t.n[i], t.n[j]) > 1.6 * step
                 if !coarse && free { let n = s.normal(mid); coarse = std.f64.max(bend(t.n[i], n), bend(t.n[j], n)) > 1.2 * step }
@@ -1036,7 +1036,7 @@ fn Brep.tessellate(mut b: Brep, face: u64, s: Shape3, zone: Vec<Contour>, size: 
         let list: Vec<(u64, u64)> = []
         for q in t.patch.tris {
             for e in [(q[0], q[1]), (q[1], q[2]), (q[2], q[0])] {
-                if e.0 > e.1 || !t.patch.at.contains(arc(e.1, e.0)) { continue }
+                if e.0 > e.1 || t.patch.find(e.1, e.0).is_none() { continue }
                 // Beside a flat triangle at a pole, the edge is another one again.
                 if t.at_pole(e) || t.at_pole((e.1, e.0)) { continue }
                 let k = edge_key(t.patch.ids[e.0], t.patch.ids[e.1])
@@ -1045,7 +1045,7 @@ fn Brep.tessellate(mut b: Brep, face: u64, s: Shape3, zone: Vec<Contour>, size: 
         }
         if list.is_empty() { break }
         for e in list {
-            if !t.patch.at.contains(arc(e.0, e.1)) { continue }
+            if t.patch.find(e.0, e.1).is_none() { continue }
             let mid = t.uv[e.0].add(t.uv[e.1]).scale(0.5)
             let id = b.m.vertex(s.at(mid))
             t.patch.split_edge(e.0, e.1, t.add(s, mid, id))
