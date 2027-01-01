@@ -158,7 +158,7 @@ L'export suit la surface exacte de chaque face à travers les booléens, `bevel`
 
 ## Performances face à Sculta
 
-**Sculta est plus rapide et plus économe en mémoire.** En natif, il va de 1,2 à 5 fois plus vite sur les modèles comparables et prend de 1,7 à 6 fois moins de mémoire. En WASM, l'écart se réduit : sculta-blood gagne sur les petits modèles, Sculta sur les gros. sculta-blood accepte en échange des modèles et des réglages que Sculta refuse ou plafonne : 2500 trous en un appel, sphères de plus de 96 segments, `subsurf` au-delà du niveau 4.
+**En natif, Sculta reste plus rapide et plus économe.** Il va jusqu'à 2,4 fois plus vite sur les modèles comparables, à égalité sur les unions lissées, et prend de 1,7 à 4,3 fois moins de mémoire. **En WASM, sculta-blood est plus rapide** sur les cinq modèles mesurés. Il accepte aussi des modèles et des réglages que Sculta refuse ou plafonne : 2500 trous en un appel, sphères de plus de 96 segments, `subsurf` au-delà du niveau 4.
 
 Sculta 0.5.1 (binaire officiel), Apple M1 Pro, 16 Go, macOS 26.4, le 1er janvier 2027. Le temps est celui de la commande entière, démarrage et écriture du fichier compris : le meilleur de 7 essais, car la machine faisait aussi autre chose. La mémoire est le maximum atteint, en médiane.
 
@@ -166,26 +166,26 @@ Sculta 0.5.1 (binaire officiel), Apple M1 Pro, 16 Go, macOS 26.4, le 1er janvier
 
 | Modèle | Réglage | Temps blood | Temps Sculta | Mémoire blood | Mémoire Sculta | Triangles blood | Triangles Sculta | Écart de volume |
 |---|---|---|---|---|---|---|---|---|
-| Démarrage | `box(1)` | 21 ms | 4 ms | 10 Mo | 3 Mo | 12 | 12 | 0,00 % |
-| Plaque percée | 100 trous | 129 ms | 41 ms | 49 Mo | 27 Mo | 13 212 | 13 212 | 0,00 % |
-| Plaque percée | 400 trous | 490 ms | 172 ms | 156 Mo | 65 Mo | 52 812 | 52 828 | 0,00 % |
-| Plaque percée | 2500 trous | 4,2 s | refusé | 736 Mo | – | 330 012 | – | – |
-| Sphère moins sphère | segs=48 | 25 ms | 8 ms | 18 Mo | 8 Mo | 3 064 | 3 064 | 0,00 % |
-| Sphère moins sphère | segs=96 | 49 ms | 17 ms | 33 Mo | 18 Mo | 11 982 | 11 982 | 0,00 % |
-| Sphère moins sphère | segs=256 (plafond Sculta) | 333 ms | 16 ms | 188 Mo | 18 Mo | 83 926 | 11 982 | 0,12 % |
-| Congé sur toutes les arêtes | segs=1 | 18 ms | 5 ms | 11 Mo | 4 Mo | 60 | 44 | 0,08 % |
-| Congé sur toutes les arêtes | segs=8 | 25 ms | 6 ms | 12 Mo | 7 Mo | 204 | 716 | 0,11 % |
-| Congé sur toutes les arêtes | segs=32 (plafond Sculta) | 39 ms | 7 ms | 13 Mo | 7 Mo | 780 | 716 | 0,17 % |
-| Subdivision `subsurf` | niveau 2 | 16 ms | 4 ms | 11 Mo | 3 Mo | 192 | 192 | 0,04 % |
-| Subdivision `subsurf` | niveau 4 | 18 ms | 6 ms | 13 Mo | 5 Mo | 3 072 | 3 072 | 0,00 % |
-| Subdivision `subsurf` | niveau 6 (plafond Sculta) | 44 ms | 6 ms | 57 Mo | 5 Mo | 49 152 | 3 072 | 0,39 % |
-| Union lissée | voxel_size=3/32 | 260 ms | 55 ms | 33 Mo | 8 Mo | 27 620 | 9 060 | 0,38 % |
-| Union lissée | voxel_size=3/64 | 1,0 s | 218 ms | 101 Mo | 27 Mo | 115 948 | 35 688 | 0,07 % |
-| Union lissée | voxel_size=3/96 (plafond Sculta) | 2,7 s | 272 ms | 190 Mo | 30 Mo | 258 876 | 50 868 | 0,01 % |
-| Engrenage percé | 24 dents | 20 ms | 9 ms | 14 Mo | 8 Mo | 1 664 | 1 280 | 0,60 % |
-| Engrenage percé | 120 dents | 32 ms | 17 ms | 24 Mo | 13 Mo | 6 848 | 3 008 | 0,12 % |
-| Copies `inst` | 500 sphères | 110 ms | 71 ms | 218 Mo | 92 Mo | 264 000 | 264 000 | 0,00 % |
-| Copies `inst` | 2000 sphères | 424 ms | 342 ms | 840 Mo | 379 Mo | 1 056 000 | 1 056 000 | 0,00 % |
+| Démarrage | `box(1)` | 10 ms | 5 ms | 10 Mo | 3 Mo | 12 | 12 | 0,00 % |
+| Plaque percée | 100 trous | 89 ms | 43 ms | 49 Mo | 27 Mo | 13 212 | 13 212 | 0,00 % |
+| Plaque percée | 400 trous | 377 ms | 174 ms | 167 Mo | 66 Mo | 52 812 | 52 828 | 0,00 % |
+| Plaque percée | 2500 trous | 2,5 s | refusé | 849 Mo | – | 330 012 | – | – |
+| Sphère moins sphère | segs=48 | 16 ms | 8 ms | 18 Mo | 8 Mo | 3 064 | 3 064 | 0,00 % |
+| Sphère moins sphère | segs=96 | 39 ms | 17 ms | 42 Mo | 18 Mo | 11 982 | 11 982 | 0,00 % |
+| Sphère moins sphère | segs=256 (plafond Sculta) | 293 ms | 17 ms | 187 Mo | 18 Mo | 83 926 | 11 982 | 0,12 % |
+| Congé sur toutes les arêtes | segs=1 | 12 ms | 5 ms | 11 Mo | 4 Mo | 60 | 44 | 0,08 % |
+| Congé sur toutes les arêtes | segs=8 | 15 ms | 7 ms | 12 Mo | 7 Mo | 204 | 716 | 0,11 % |
+| Congé sur toutes les arêtes | segs=32 (plafond Sculta) | 31 ms | 7 ms | 13 Mo | 7 Mo | 780 | 716 | 0,17 % |
+| Subdivision `subsurf` | niveau 2 | 9 ms | 5 ms | 11 Mo | 3 Mo | 192 | 192 | 0,04 % |
+| Subdivision `subsurf` | niveau 4 | 11 ms | 6 ms | 13 Mo | 5 Mo | 3 072 | 3 072 | 0,00 % |
+| Subdivision `subsurf` | niveau 6 (plafond Sculta) | 34 ms | 6 ms | 58 Mo | 5 Mo | 49 152 | 3 072 | 0,39 % |
+| Union lissée | voxel_size=3/32 | 69 ms | 56 ms | 34 Mo | 8 Mo | 27 620 | 9 060 | 0,38 % |
+| Union lissée | voxel_size=3/64 | 222 ms | 225 ms | 101 Mo | 28 Mo | 115 948 | 35 688 | 0,07 % |
+| Union lissée | voxel_size=3/96 (plafond Sculta) | 422 ms | 281 ms | 190 Mo | 32 Mo | 258 876 | 50 868 | 0,01 % |
+| Engrenage percé | 24 dents | 13 ms | 10 ms | 14 Mo | 8 Mo | 1 664 | 1 280 | 0,60 % |
+| Engrenage percé | 120 dents | 23 ms | 18 ms | 24 Mo | 13 Mo | 6 848 | 3 008 | 0,12 % |
+| Copies `inst` | 500 sphères | 109 ms | 76 ms | 218 Mo | 93 Mo | 264 000 | 264 000 | 0,00 % |
+| Copies `inst` | 2000 sphères | 426 ms | 332 ms | 841 Mo | 380 Mo | 1 056 000 | 1 056 000 | 0,00 % |
 
 « Plafond Sculta » : il réduit le réglage demandé, donc calcule un modèle plus simple ; les temps ne se comparent pas. Les unions lissées et les engrenages n'ont pas le même maillage dans les deux programmes, d'où des nombres de triangles différents.
 
@@ -195,12 +195,12 @@ Plaque de 100 trous, 13 212 triangles.
 
 | Format | Temps blood | Temps Sculta | Fichier blood | Fichier Sculta |
 |---|---|---|---|---|
-| GLB | 110 ms | 39 ms | 467 ko | 462 ko |
-| STL | 112 ms | 34 ms | 661 ko | 661 ko |
-| 3MF | 116 ms | 34 ms | 1,0 Mo | 853 ko |
-| OBJ | 130 ms | 39 ms | 537 ko | 548 ko |
-| USDZ | 123 ms | 40 ms | 1,4 Mo | 486 ko |
-| STEP | 264 ms | 36 ms | 300 ko | 159 ko |
+| GLB | 85 ms | 40 ms | 467 ko | 462 ko |
+| STL | 84 ms | 36 ms | 661 ko | 661 ko |
+| 3MF | 89 ms | 36 ms | 1,0 Mo | 853 ko |
+| OBJ | 89 ms | 39 ms | 537 ko | 548 ko |
+| USDZ | 98 ms | 42 ms | 1,4 Mo | 486 ko |
+| STEP | 104 ms | 38 ms | 300 ko | 159 ko |
 
 ### Images
 
@@ -208,19 +208,19 @@ Même plaque, vue `iso`. Les rendus ne sont pas équivalents : `render` lance de
 
 | Image | Temps `render` | Temps `gpu` | Temps Sculta | Mémoire `render` | Mémoire `gpu` | Mémoire Sculta |
 |---|---|---|---|---|---|---|
-| 512 × 512 | 223 ms | 150 ms | 41 ms | 47 Mo | 67 Mo | 28 Mo |
-| 1024 × 1024 | 510 ms | 167 ms | 43 ms | 52 Mo | 73 Mo | 33 Mo |
-| 2048 × 2048 | 1,6 s | 229 ms | 56 ms | 82 Mo | 111 Mo | 55 Mo |
+| 512 × 512 | 202 ms | 129 ms | 42 ms | 51 Mo | 72 Mo | 26 Mo |
+| 1024 × 1024 | 549 ms | 143 ms | 46 ms | 56 Mo | 78 Mo | 33 Mo |
+| 2048 × 2048 | 2,1 s | 205 ms | 58 ms | 84 Mo | 115 Mo | 55 Mo |
 
 ### WASM, dans Node 26
 
 | Modèle (WASM, Node) | Réglage | Temps blood | Temps Sculta | Mémoire blood | Mémoire Sculta |
 |---|---|---|---|---|---|
-| Démarrage | `box(1)` | 55 ms | 78 ms | 66 Mo | 100 Mo |
-| Plaque percée | 100 trous | 262 ms | 300 ms | 102 Mo | 200 Mo |
-| Plaque percée | 400 trous | 863 ms | 662 ms | 201 Mo | 219 Mo |
-| Sphère moins sphère | segs=48 | 94 ms | 124 ms | 83 Mo | 118 Mo |
-| Union lissée | voxel_size=3/64 | 1,1 s | 597 ms | 144 Mo | 166 Mo |
+| Démarrage | `box(1)` | 57 ms | 85 ms | 66 Mo | 100 Mo |
+| Plaque percée | 100 trous | 207 ms | 290 ms | 106 Mo | 204 Mo |
+| Plaque percée | 400 trous | 597 ms | 677 ms | 217 Mo | 218 Mo |
+| Sphère moins sphère | segs=48 | 93 ms | 118 ms | 83 Mo | 117 Mo |
+| Union lissée | voxel_size=3/64 | 323 ms | 594 ms | 144 Mo | 165 Mo |
 
 ### Taille des programmes
 
@@ -233,7 +233,7 @@ Pour refaire ces mesures : `python3 scripts/bench.py ./sculta_blood chemin/scult
 
 ## Limites
 
-Les plafonds sont des garde-fous contre la saturation de la mémoire : 50 millions de triangles par pièce, 268 mégapixels par image, 65 536 segments par cercle. Une plaque de 10 000 trous se calcule en une demi-minute.
+Les plafonds sont des garde-fous contre la saturation de la mémoire : 50 millions de triangles par pièce, 268 mégapixels par image, 65 536 segments par cercle. Une plaque de 10 000 trous se calcule en une vingtaine de secondes.
 
 - Les pièces sont des maillages. À l'export STEP, cylindres, cônes, sphères, tores et congés redeviennent des surfaces exactes si `segs` vaut 16 ou plus. Filetages, engrenages, lofts, balayages et formes déformées ou décimées restent à facettes. Une pièce trop complexe à reconstruire est écrite en facettes, avec un message.
 - Un congé dont le rayon dépasse les détails voisins est refusé. Sur `bevel(all)`, les coins sont l'intersection des congés d'arêtes, pas une sphère.
