@@ -108,7 +108,7 @@ fn settle(rules: Vec<Rule>, from: Vec3) -> (Vec3, f64) {
         p = p.add(d)
         if d.len() < 1e-15 * (1.0 + p.len()) { break }
     }
-    (p, err)
+    (p, settle_error(rules, p))
 }
 
 // One face of the result: a connected patch on one plane or surface.

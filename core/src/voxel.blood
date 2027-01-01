@@ -9,10 +9,13 @@ struct Field {
 }
 
 // Triangles of a solid in a tree of boxes, and where columns along z cross it.
-struct Depths { w: World, hits: Vec<Vec<f64>>, n: [u64; 3], origin: Vec3, h: f64 }
+struct Depths { wedges: Vec<Wedge>, nodes: Vec<Node3>, hits: Vec<Vec<f64>>, n: [u64; 3], origin: Vec3, h: f64 }
 
 fn Depths.new(m: Mesh, origin: Vec3, h: f64, n: [u64; 3]) -> Depths {
-    let d = Depths { w: build_world(Scene.of_mesh(m), RenderOptions { ground: false }), hits: [], n: [n[0], n[1], n[2]], origin, h }
+    let wedges: Vec<Wedge> = []
+    for t in m.tris { let p = m.positions[t.a]; wedges.push(Wedge { p, e1: m.positions[t.b].sub(p), e2: m.positions[t.c].sub(p) }) }
+    let (nodes, _order) = tree_of(mut wedges)
+    let d = Depths { wedges, nodes, hits: [], n: [n[0], n[1], n[2]], origin, h }
     for _i in 0..n[0] * n[1] { d.hits.push([]) }
     for t in m.tris {
         let a = m.positions[t.a].sub(origin)
@@ -41,7 +44,7 @@ fn Depths.at(d: Depths, i: u64, j: u64, k: u64, near: f64) -> f64 {
     let z = k.to_f64() * d.h
     let above: u64 = 0
     for q in d.hits[j * d.n[0] + i] { if q > z { above = above + 1 } }
-    let s = d.w.distance(d.origin.add(v3(i.to_f64() * d.h, j.to_f64() * d.h, z)), near)
+    let s = d.distance(d.origin.add(v3(i.to_f64() * d.h, j.to_f64() * d.h, z)), near)
     if above % 2 == 1 { -s } else { s }
 }
 
@@ -53,7 +56,7 @@ fn box_distance2(b: Aabb, p: Vec3) -> f64 {
 }
 
 // Distance from a point to the nearest triangle, at most about `near`.
-fn World.distance(w: World, p: Vec3, near: f64) -> f64 {
+fn Depths.distance(w: Depths, p: Vec3, near: f64) -> f64 {
     let nodes = w.nodes.view_of()
     let wedges = w.wedges.view_of()
     let best = near * near * 1.0000001

@@ -90,7 +90,7 @@ fn call_tool(mut s: sculta_core.Session, name: str, a: std.json.Value, root: str
         let o = sculta_core.RenderOptions { width: get_count(a, "width", 800), height: get_count(a, "height", 600), samples: std.num.min(get_count(a, "samples", 0), 4096), view: get_text(a, "view", "camera"), mode: get_text(a, "mode", "shaded") }
         let png = sculta_core.render_png(scene, o)?
         let path = get_text(a, "path", "")
-        if !path.is_empty() { std.sys.Fs.write_atomic(confine(root, path)?, png)? }
+        if !path.is_empty() { std.sys.Fs.write(confine(root, path)?, png)? }
         let b64 = ""
         std.enc.push_base64(mut b64, png, png.len(), .Standard)
         return "{\"content\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"${b64}\"}]}"
@@ -99,7 +99,7 @@ fn call_tool(mut s: sculta_core.Session, name: str, a: std.json.Value, root: str
         let path = get_text(a, "path", "")
         let list: Vec<str> = []
         for f in sculta_core.model_files(chosen(s, a)?, path)? {
-            std.sys.Fs.write_atomic(confine(root, f.name)?, f.data)?
+            std.sys.Fs.write(confine(root, f.name)?, f.data)?
             list.push("${f.name} (${f.data.len()} bytes)")
         }
         return text_result("wrote ${std.text.join(list, ", ")}", false)

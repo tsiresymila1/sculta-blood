@@ -95,7 +95,7 @@ fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { sculta_core.Bad 
 }
 
 fn write_file(path: str, data: Vec<u8>) needs { std.sys.Fs } fails { sculta_core.Bad } {
-    std.sys.Fs.write_atomic(path, data) catch { _ => fail bad("cannot write '${path}'") }
+    std.sys.Fs.write(path, data) catch { _ => fail bad("cannot write '${path}'") }
 }
 
 // Evaluate the input argument: script file, mesh file, stdin or inline text.

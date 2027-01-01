@@ -71,14 +71,11 @@ fn build_world(s: Scene, o: RenderOptions) -> World {
             raw.push(Face { p, e1: it.mesh.positions[t.b].sub(p), e2: it.mesh.positions[t.c].sub(p), n0: n[i * 3], n1: n[i * 3 + 1], n2: n[i * 3 + 2], mat: t.mat, uv: t.uv, tint: t.tint })
         }
     }
-    let order: Vec<u64> = []
-    let mids: Vec<Vec3> = []
-    for i in 0..raw.len() { order.push(i); mids.push(raw[i].p.add(raw[i].e1.add(raw[i].e2).scale(1.0 / 3.0))) }
-    let nodes: Vec<Node3> = []
-    if !raw.is_empty() { split_node(raw, mids, mut order, mut nodes, 0, raw.len()) }
-    let faces: Vec<Face> = []
     let wedges: Vec<Wedge> = []
-    for i in order { faces.push(raw[i]); wedges.push(Wedge { p: raw[i].p, e1: raw[i].e1, e2: raw[i].e2 }) }
+    for f in raw { wedges.push(Wedge { p: f.p, e1: f.e1, e2: f.e2 }) }
+    let (nodes, order) = tree_of(mut wedges)
+    let faces: Vec<Face> = []
+    for i in order { faces.push(raw[i]) }
     let colors: Vec<Vec3> = []
     for m in s.materials { colors.push(m.color.linear()) }
     let lut: Vec<f64> = []
@@ -136,7 +133,20 @@ fn World.light_table(mut w: World) {
     }
 }
 
-fn split_node(f: Vec<Face>, mids: Vec<Vec3>, mut order: Vec<u64>, mut nodes: Vec<Node3>, lo: u64, hi: u64) {
+// Boxes around boxes around triangles, which are put in the order of the tree.
+// Also returns where each triangle was.
+fn tree_of(mut wedges: Vec<Wedge>) -> (Vec<Node3>, Vec<u64>) {
+    let order: Vec<u64> = []
+    let mids: Vec<Vec3> = []
+    for i in 0..wedges.len() { order.push(i); mids.push(wedges[i].p.add(wedges[i].e1.add(wedges[i].e2).scale(1.0 / 3.0))) }
+    let nodes: Vec<Node3> = []
+    if !wedges.is_empty() { split_node(wedges, mids, mut order, mut nodes, 0, wedges.len(), 0) }
+    let old = wedges.clone()
+    for i in 0..order.len() { wedges[i] = old[order[i]] }
+    (nodes, order)
+}
+
+fn split_node(f: Vec<Wedge>, mids: Vec<Vec3>, mut order: Vec<u64>, mut nodes: Vec<Node3>, lo: u64, hi: u64, depth: u64) {
     let box = Aabb.empty()
     let mid = Aabb.empty()
     for i in lo..hi {
@@ -159,11 +169,12 @@ fn split_node(f: Vec<Face>, mids: Vec<Vec3>, mut order: Vec<u64>, mut nodes: Vec
             order[j] = t
         }
     }
-    // Identical centres cannot be separated: cut the run in half.
-    let cut = if i == lo || i == hi { (lo + hi) / 2 } else { i }
-    split_node(f, mids, mut order, mut nodes, lo, cut)
+    // Identical centres cannot be separated: cut the run in half. So are deep
+    // branches, since searches keep room for 64 levels.
+    let cut = if i == lo || i == hi || depth > 32 { (lo + hi) / 2 } else { i }
+    split_node(f, mids, mut order, mut nodes, lo, cut, depth + 1)
     nodes[id] = Node3 { box, at: nodes.len(), count: 0, axis }
-    split_node(f, mids, mut order, mut nodes, cut, hi)
+    split_node(f, mids, mut order, mut nodes, cut, hi, depth + 1)
 }
 
 @inline
