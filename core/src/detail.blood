@@ -347,7 +347,7 @@ test "relief on faces and curved targets" {
     }
 }
 
-fn text_sketch_solid(t: str) -> Mesh fails { Bad } { extrude_mesh(text_sketch(t, 1.0)?, 0.0, 0.2)? }
+fn text_sketch_solid(t: str) -> Mesh needs { std.tasks.Tasks } fails { Bad } { extrude_mesh(text_sketch(t, 1.0)?, 0.0, 0.2)? }
 
 test "smooth subdivision, sweeps and other operators" {
     provide { std.tasks.PoolTasks } {

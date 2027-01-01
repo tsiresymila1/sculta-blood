@@ -5,7 +5,7 @@ namespace sculta_core
 
 const MODEL_SPEC: str = "http://schemas.microsoft.com/3dmanufacturing"
 
-fn export_3mf(s: Scene) -> Vec<u8> fails { Bad } {
+fn export_3mf(s: Scene) -> Vec<u8> needs { std.tasks.Tasks } fails { Bad } {
     let x = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<model unit=\"${unit_name(s.unit)}\" xmlns=\"${MODEL_SPEC}/core/2015/02\" xmlns:m=\"${MODEL_SPEC}/material/2015/02\"><resources><basematerials id=\"1\">"
     for m in s.materials { x.push("<base name=\"${xml_text(m.name)}\" displaycolor=\"${hex_color(m.color, m.alpha)}\"/>") }
     x.push("</basematerials>")
@@ -257,7 +257,7 @@ fn amf_unit(name: str) -> f64 { if name == "inch" { 0.0254 } else if name == "me
 
 fn amf_color(c: Vec3, a: f64) -> str { "<color><r>${fmt_f64(c.x)}</r><g>${fmt_f64(c.y)}</g><b>${fmt_f64(c.z)}</b><a>${fmt_f64(a)}</a></color>" }
 
-fn export_amf(s: Scene) -> str fails { Bad } {
+fn export_amf(s: Scene) -> str needs { std.tasks.Tasks } fails { Bad } {
     // Centimeters are not an AMF unit.
     let unit = "millimeter"
     let k = s.unit / 0.001

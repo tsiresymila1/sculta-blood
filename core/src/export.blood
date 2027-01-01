@@ -39,7 +39,7 @@ pub fn json_text(s: str) -> str {
 fn xml_text(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
 
 // Closed solid ready for print and CAD formats.
-pub fn prepare_solid(it: Item) -> Mesh fails { Bad } {
+pub fn prepare_solid(it: Item) -> Mesh needs { std.tasks.Tasks } fails { Bad } {
     let m = weld_closed(it.mesh)
     let why = manifold_error(m)
     if !why.is_empty() { fail Bad { msg: "part '${it.name}' is not a closed solid: ${why}" } }
@@ -47,7 +47,7 @@ pub fn prepare_solid(it: Item) -> Mesh fails { Bad } {
     m
 }
 
-pub fn export_scene(s: Scene, format: str) -> Vec<u8> fails { Bad } {
+pub fn export_scene(s: Scene, format: str) -> Vec<u8> needs { std.tasks.Tasks } fails { Bad } {
     if s.items.is_empty() { fail Bad { msg: "nothing to export: the script defines no part" } }
     for it in s.items { if !valid_coordinates(it.mesh) { fail Bad { msg: "part '${it.name}' has invalid coordinates" } } }
     // These formats keep pictures in files of their own.
@@ -180,7 +180,7 @@ pub fn export_mtl(s: Scene, stem: str) -> str {
 
 fn push_f32(mut out: Vec<u8>, x: f64) { out.push_u32_le(x.to_f32().to_bits()) }
 
-fn export_stl(s: Scene) -> Vec<u8> fails { Bad } {
+fn export_stl(s: Scene) -> Vec<u8> needs { std.tasks.Tasks } fails { Bad } {
     let out: Vec<u8> = []
     out.push_bytes("sculta-blood")
     while out.len() < 80 { out.push(0u8) }
@@ -242,7 +242,7 @@ fn export_ply(s: Scene) -> Vec<u8> {
     out
 }
 
-fn export_stl_text(s: Scene) -> str fails { Bad } {
+fn export_stl_text(s: Scene) -> str needs { std.tasks.Tasks } fails { Bad } {
     let out = ""
     for it in s.items {
         let m = prepare_solid(it)?
@@ -695,7 +695,7 @@ test "textured glb round trip" {
 
 // The files of an export: the model at `path`, then the materials and pictures
 // that some formats keep beside it.
-pub fn model_files(s: Scene, path: str) -> Vec<ZipFile> fails { Bad } {
+pub fn model_files(s: Scene, path: str) -> Vec<ZipFile> needs { std.tasks.Tasks } fails { Bad } {
     let format = extension(path)
     // Without pictures, the other formats are one file.
     let pictures = format == "dae" || format == "x3d" || format == "wrl" || format == "usda"

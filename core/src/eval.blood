@@ -2218,7 +2218,7 @@ fn farthest(points: Vec<Vec3>, score: Vec3 -> f64) -> u64 {
     k
 }
 
-pub fn hull_mesh(points: Vec<Vec3>) -> Mesh fails { Bad } {
+pub fn hull_mesh(points: Vec<Vec3>) -> Mesh needs { std.tasks.Tasks } fails { Bad } {
     let box = Aabb.empty()
     for p in points { box = box.include_point(p) }
     let eps = 1e-9 * box.size().len()

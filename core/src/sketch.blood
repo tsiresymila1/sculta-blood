@@ -145,7 +145,7 @@ fn blocked(p: Vec<Vec2>, ring: Vec<u64>, a: u64, b: u64, c: u64) -> bool {
     false
 }
 
-pub fn extrude_mesh(s: Sketch, z0: f64, z1: f64) -> Mesh fails { Bad } {
+pub fn extrude_mesh(s: Sketch, z0: f64, z1: f64) -> Mesh needs { std.tasks.Tasks } fails { Bad } {
     let lo = std.f64.min(z0, z1)
     let hi = std.f64.max(z0, z1)
     if hi - lo <= 0.0 { fail Bad { msg: "extrusion height is zero" } }
@@ -317,6 +317,7 @@ fn edge_band(a: Vec2, b: Vec2, c: Vec2, d: f64, round: bool, segs: u64) -> Vec<V
 fn sq(w: f64) -> Sketch { Sketch { loops: [rect_loop(w, w)] } }
 
 test "triangulation covers a region with holes" {
+    provide { std.tasks.PoolTasks } {
     let s = Sketch { loops: [rect_loop(10.0, 10.0)] }
     for c in [v2(-3.0, 0.0), v2(3.0, 0.0), v2(0.0, 3.0), v2(0.0, -3.0), v2(0.0, 0.0)] {
         s.loops.push(reversed(Sketch { loops: [circle_points(1.0, 24)] }.translate(c).loops[0]))
@@ -324,6 +325,7 @@ test "triangulation covers a region with holes" {
     let m = extrude_mesh(s, 0.0, 2.0) catch { Bad { .. } => Mesh.empty() }
     assert is_closed_oriented(m)
     assert (m.volume() - 2.0 * s.area()).abs() < 1e-9
+    }
 }
 
 test "triangulation of holes in rows" {

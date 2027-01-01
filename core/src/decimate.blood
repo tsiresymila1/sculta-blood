@@ -151,7 +151,7 @@ fn Reducer.collapse(mut r: Reducer, c: Collapse) -> bool {
 }
 
 // Collapse edges until at most `target` faces are left, or no edge can go.
-pub fn decimate_mesh(input: Mesh, target: u64) -> Mesh fails { Bad } {
+pub fn decimate_mesh(input: Mesh, target: u64) -> Mesh needs { std.tasks.Tasks } fails { Bad } {
     let m = weld_closed(input)
     let why = manifold_error(m)
     if !why.is_empty() { fail Bad { msg: "decimate() needs a closed solid (${why}); try repair() first" } }

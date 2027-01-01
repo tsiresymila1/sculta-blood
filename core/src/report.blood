@@ -4,7 +4,7 @@ fn short(x: f64) -> str { trim_num((x * 1000000.0).round() / 1000000.0 + 0.0) }
 fn short3(p: Vec3) -> str { "(${short(p.x)}, ${short(p.y)}, ${short(p.z)})" }
 
 // One line per part: topology checks, volume and size.
-pub fn inspect_scene(s: Scene) -> str {
+pub fn inspect_scene(s: Scene) -> str needs { std.tasks.Tasks } {
     let out = ""
     for it in s.items {
         let m = weld_closed(it.mesh)

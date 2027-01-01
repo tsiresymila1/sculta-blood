@@ -30,7 +30,7 @@ pub fn extension(path: str) -> str {
 }
 
 // Read a mesh file. Coordinates end up in scene units, Z up.
-pub fn import_file(path: str, bytes: Vec<u8>, unit: f64, segs: u64 = 32, side: Side = Side {}) -> Imported fails { Bad } {
+pub fn import_file(path: str, bytes: Vec<u8>, unit: f64, segs: u64 = 32, side: Side = Side {}) -> Imported needs { std.tasks.Tasks } fails { Bad } {
     let e = extension(path)
     if side.pose.is_some() && e != "glb" && e != "gltf" { fail Bad { msg: "time= holds the animation of a glb or gltf file; '${path}' is neither" } }
     if side.frames && e != "glb" && e != "gltf" { fail Bad { msg: "frames=true reads the groups of a glb or gltf file; '${path}' is neither" } }
@@ -743,6 +743,7 @@ fn xml_attr(tag: str, name: str) -> str {
 }
 
 test "broken files are rejected, never trusted" {
+    provide { std.tasks.PoolTasks } {
     for f in ["glb", "gltf", "fbx", "dae", "obj", "stl", "3mf", "amf", "x3d", "wrl", "usda", "usdz", "vox", "ply", "off"] {
         let s = Scene.of_mesh(box_mesh(1.0, 1.0, 1.0))
         let good = export_scene(s, f)?
@@ -756,4 +757,5 @@ test "broken files are rejected, never trusted" {
         }
     }
     assert (try import_file("x.doc", [1u8], 1.0)).is_err()
+    }
 }

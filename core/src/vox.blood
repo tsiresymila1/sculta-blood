@@ -364,10 +364,12 @@ fn import_vox(b: Vec<u8>) -> Imported fails { Bad } {
 }
 
 test "cubes that touch along edges stay closed" {
+    provide { std.tasks.PoolTasks } {
     // Two cubes side by side along an edge, and a third one over both.
     let m = Mesh.empty()
     for p in [v3(0.0, 0.0, 0.0), v3(1.0, 1.0, 0.0), v3(0.0, 0.0, 1.0), v3(1.0, 0.0, 1.0), v3(1.0, 1.0, 1.0), v3(0.0, 0.0, -1.0), v3(1.0, 0.0, -1.0), v3(1.0, 1.0, -1.0)] { m.append(box_mesh(1.0, 1.0, 1.0).translate(p)) }
     let s = Scene.of_mesh(m)
     let r = import_file("a.vox", export_vox(s, 3)?, 1.0)?
     assert is_closed_oriented(r.mesh) && r.mesh.volume() == 8.0
+    }
 }

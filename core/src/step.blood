@@ -598,7 +598,7 @@ fn facet_shell(mut w: Step, m: Mesh) -> u64 {
 }
 
 // The file in millimeters, and the names of parts written as facets.
-pub fn export_step(s: Scene) -> (str, Vec<str>) fails { Bad } {
+pub fn export_step(s: Scene) -> (str, Vec<str>) needs { std.tasks.Tasks } fails { Bad } {
     let w = Step { out: "", id: 0 }
     let rough: Vec<str> = []
     let k = s.unit * 1000.0

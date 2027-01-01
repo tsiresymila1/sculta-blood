@@ -78,7 +78,7 @@ pub fn weld_with(m: Mesh, tol: f64) -> Mesh {
 pub fn weld_mesh(m: Mesh) -> Mesh { weld_with(m, 1e-7 * m.diag()) }
 
 // Welded copy, unless merging tiny details would open a closed mesh.
-pub fn weld_closed(m: Mesh) -> Mesh {
+pub fn weld_closed(m: Mesh) -> Mesh needs { std.tasks.Tasks } {
     let w = weld_mesh(m)
     if is_closed_oriented(w) || !is_closed_oriented(m) { w } else { compact(m) }
 }
@@ -162,37 +162,46 @@ fn Fans.find(s: Fans, a: u64, b: u64) -> Option<u64> {
 }
 
 // Why a mesh is not a closed oriented 2-manifold; empty when it is one.
-pub fn manifold_error(m: Mesh) -> str {
+pub fn manifold_error(m: Mesh) -> str needs { std.tasks.Tasks } {
     if m.tris.is_empty() { return "mesh is empty" }
     let he = Fans.new(m.tris, m.positions.len())
-    for v in 0..m.positions.len() {
-        for i in he.from[v]..he.from[v + 1] {
+    let n = m.positions.len()
+    let worst: u64 = 0
+    if n < 4000 { worst = he.worst(m, 0, n) } else {
+        let runs: Vec<(u64, u64)> = []
+        for r in 0..(n + 2047) / 2048 { runs.push((r * 2048, std.num.min((r + 1) * 2048, n))) }
+        for w in std.tasks.par_map_dynamic(runs, 1, { (r: (u64, u64)) -> u64 => he.worst(m, r.0, r.1) }) { worst = std.num.max(worst, w) }
+    }
+    ["", "surfaces touch at a single vertex", "open boundary edge", "non-manifold or inconsistently oriented edge"][worst].clone()
+}
+
+// The worst fault around a run of vertices: 0 for none, 3 for the gravest.
+fn Fans.worst(he: Fans, m: Mesh, lo: u64, hi: u64) -> u64 {
+    let worst: u64 = 0
+    for v in lo..hi {
+        let (from, to) = (he.from[v], he.from[v + 1])
+        if from == to { continue }
+        let open = false
+        for i in from..to {
             let w = he.out[i].0
-            if w == v || (i > he.from[v] && he.out[i - 1].0 == w) { return "non-manifold or inconsistently oriented edge" }
+            if w == v || (i > from && he.out[i - 1].0 == w) { return 3 }
+            if he.find(w, v).is_none() { open = true }
         }
-    }
-    for t in m.tris { for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] { if he.find(e.1, e.0).is_none() { return "open boundary edge" } } }
-    // Each vertex must have a single cycle of incident faces.
-    let degree = Vec.filled<u64>(m.positions.len(), 0)
-    let first = Vec.filled<u64>(m.positions.len(), 0)
-    for i in 0..m.tris.len() {
-        let t = m.tris[i]
-        for v in [t.a, t.b, t.c] { degree[v] = degree[v] + 1; first[v] = i }
-    }
-    for v in 0..degree.len() {
-        if degree[v] == 0 { continue }
+        if open { worst = 2; continue }
+        // Each vertex must have a single cycle of incident faces.
         let steps: u64 = 0
-        let cur = first[v]
+        let first = he.out[from].1
+        let cur = first
         loop {
             let t = m.tris[cur]
             let prev = if t.a == v { t.c } else if t.b == v { t.a } else { t.b }
-            cur = he.find(v, prev).unwrap_or(first[v])
+            cur = he.find(v, prev).unwrap_or(first)
             steps = steps + 1
-            if cur == first[v] || steps > degree[v] { break }
+            if cur == first || steps > to - from { break }
         }
-        if steps != degree[v] { return "surfaces touch at a single vertex" }
+        if steps != to - from { worst = std.num.max(worst, 1) }
     }
-    ""
+    worst
 }
 
 // Where sheets of a closed mesh meet in a single point, give each its own
@@ -220,7 +229,7 @@ pub fn split_tips(m: Mesh) -> Mesh {
     out
 }
 
-pub fn is_closed_oriented(m: Mesh) -> bool { manifold_error(m).is_empty() }
+pub fn is_closed_oriented(m: Mesh) -> bool needs { std.tasks.Tasks } { manifold_error(m).is_empty() }
 
 // Connected shells, as a component index per triangle, and their count.
 pub fn shells(m: Mesh) -> (Vec<u64>, u64) {
@@ -250,7 +259,7 @@ fn join_sets(mut parent: Vec<u64>, a: u64, b: u64) {
     if x != y { parent[y] = x }
 }
 
-pub fn is_single_shell(m: Mesh) -> bool { is_closed_oriented(m) && shells(m).1 == 1 }
+pub fn is_single_shell(m: Mesh) -> bool needs { std.tasks.Tasks } { is_closed_oriented(m) && shells(m).1 == 1 }
 
 fn tri_box(p: Vec<Vec3>, t: Tri) -> Aabb {
     Aabb { min: p[t.a], max: p[t.a] }.include_point(p[t.b]).include_point(p[t.c])
@@ -1269,7 +1278,7 @@ fn try_boolean(a: Mesh, b: Mesh, op: BoolOp, eps: f64) -> Option<Mesh> needs { s
     .Some(if is_closed_oriented(clean) { clean } else { out })
 }
 
-fn check_operand(m: Mesh, name: str) fails { Bad } {
+fn check_operand(m: Mesh, name: str) needs { std.tasks.Tasks } fails { Bad } {
     if !valid_coordinates(m) { fail Bad { msg: "${name}: coordinates must be finite and within 1e9" } }
     let why = manifold_error(m)
     if !why.is_empty() { fail Bad { msg: "${name} is not a closed solid: ${why}" } }
@@ -1343,16 +1352,15 @@ pub fn simplify_flat(m: Mesh, eps: f64) -> Mesh needs { std.tasks.Tasks } {
     let fans = Around.new(tris, m.positions.len())
     // Only vertices that can go, or lie beside a change, are worth a look.
     let fresh = Vec.filled<bool>(m.positions.len(), true)
-    if fresh.len() > 4000 {
-        std.tasks.par_for_chunks_mut(mut fresh, 1024, { (k: u64, mut row: [bool]) -> () =>
-            for i in 0..row.len() { let v = k * 1024 + i; row[i] = fans.size[v] > 0u32 && collapse_target(m.positions, tris, fans, v, eps).is_some() }
+    let next = Vec.filled<bool>(m.positions.len(), false)
+    for _pass in 0..40 {
+        // Looking is most of the work; the changes then go one by one.
+        std.tasks.par_for_chunks_mut(mut fresh, 2048, { (k: u64, mut row: [bool]) -> () =>
+            for i in 0..row.len() { if row[i] { let v = k * 2048 + i; row[i] = fans.size[v] > 0u32 && collapse_target(m.positions, tris, fans, v, eps).is_some() } }
         })
-    }
-    for _pass in 0..12 {
         let changed = false
         for v in 0..m.positions.len() {
             if !fresh[v] || fans.size[v] == 0u32 { continue }
-            fresh[v] = false
             if collapse_target(m.positions, tris, fans, v, eps) is .Some(u) {
                 // Faces that collapse already hold the coordinate of u.
                 let gone: Vec<Tri> = []
@@ -1360,7 +1368,7 @@ pub fn simplify_flat(m: Mesh, eps: f64) -> Mesh needs { std.tasks.Tasks } {
                 for i in fan { let t = tris[i]; if t.a == u || t.b == u || t.c == u { gone.push(t) } }
                 for i in fan {
                     let t = tris[i]
-                    for w in [t.a, t.b, t.c] { fresh[w] = true }
+                    for w in [t.a, t.b, t.c] { next[w] = true }
                     if t.a == u || t.b == u || t.c == u {
                         alive[i] = false
                         for w in [t.a, t.b, t.c] { if w != v { fans.drop(w, i) } }
@@ -1386,6 +1394,10 @@ pub fn simplify_flat(m: Mesh, eps: f64) -> Mesh needs { std.tasks.Tasks } {
             }
         }
         if !changed { break }
+        let old = fresh
+        fresh = next
+        next = old
+        for v in 0..next.len() { next[v] = false }
     }
     let n: u64 = 0
     for i in 0..tris.len() { if alive[i] { tris[n] = tris[i]; n = n + 1 } }
@@ -1598,19 +1610,23 @@ test "drilled plate" {
 }
 
 test "welding never opens a closed solid" {
+    provide { std.tasks.PoolTasks } {
     // A sliver thinner than the weld tolerance beside a large box.
     let m = box_mesh(1.0, 1.0, 1.0)
     m.append(box_mesh(1.0, 1.0, 1e-8).translate(v3(3.0, 0.0, 0.0)))
     m.append(box_mesh(1e-8, 1.0, 1.0).translate(v3(6.0, 0.0, 0.0)))
     assert is_closed_oriented(m) && is_closed_oriented(weld_closed(m))
+    }
 }
 
 test "tips that touch are separated" {
+    provide { std.tasks.PoolTasks } {
     // Two boxes that share one corner.
     let m = box_mesh(1.0, 1.0, 1.0)
     m.append(box_mesh(1.0, 1.0, 1.0).translate(v3(1.0, 1.0, 1.0)))
     m = weld_mesh(m)
     assert !is_closed_oriented(m) && is_closed_oriented(split_tips(m)) && split_tips(m).positions.len() == 16
+    }
 }
 
 test "manifold checks" {

@@ -1313,7 +1313,7 @@ fn step_material(c: Vec3, mut mats: Vec<Material>) -> u64 {
     mats.len() - 1
 }
 
-pub fn import_step(bytes: Vec<u8>, unit: f64, segs: u64) -> Imported fails { Bad } {
+pub fn import_step(bytes: Vec<u8>, unit: f64, segs: u64) -> Imported needs { std.tasks.Tasks } fails { Bad } {
     let f = read_step_file(bytes)?
     let colors = f.colors()?
     let bodies = f.bodies()?

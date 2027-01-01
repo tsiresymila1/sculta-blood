@@ -34,6 +34,7 @@ test "bodies keep their cavities" {
 }
 
 test "small files that unfold without end are refused" {
+    provide { std.tasks.PoolTasks } {
     let x = "<?xml version=\"1.0\"?><amf unit=\"meter\">"
     for i in 0..60 { x.push("<constellation id=\"${i}\"><instance objectid=\"${i + 1}\"/><instance objectid=\"${i + 1}\"/></constellation>") }
     x.push("<constellation id=\"60\"></constellation></amf>")
@@ -48,9 +49,11 @@ test "small files that unfold without end are refused" {
     }
     vox_chunk(mut b, "nGRP", [60u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8], [])
     assert (try import_file("a.vox", b, 1.0)).is_err()
+    }
 }
 
 test "a VOX file without palette has the usual colors" {
+    provide { std.tasks.PoolTasks } {
     let b: Vec<u8> = []
     b.push_bytes("VOX ")
     b.push_u32_le(150u32)
@@ -58,16 +61,19 @@ test "a VOX file without palette has the usual colors" {
     vox_chunk(mut b, "XYZI", [1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 216u8], [])
     let r = import_file("a.vox", b, 1.0)?
     assert vox_colors().len() == 255 && r.materials[0].color.dist(v3(238.0 / 255.0, 0.0, 0.0)) < 1e-9
+    }
 }
 
 test "USD headers, resets and nested shapes" {
+    provide { std.tasks.PoolTasks } {
     assert (usda_width("#usda 1.0\n(\n\tmetersPerUnit\t=\t1\n)\ndef Cube \"a\" {}\n")? - 2.0).abs() < 1e-9
     assert (usda_width("#usda 1.0\ndef Xform \"b\" {\n double3 xformOp:scale = (3, 3, 3)\n uniform token[] xformOpOrder = [\"xformOp:scale\"]\n def Cube \"a\" {\n uniform token[] xformOpOrder = [\"!resetXformStack!\"]\n }\n}\n")? - 0.02).abs() < 1e-9
     assert (try usda_width("#usda 1.0\n(metersPerUnit = )\ndef Cube \"a\" {}\n")).is_err()
     assert import_file("a.usda", std.bytes.of_str("#usda 1.0\ndef Cube \"a\" {\n def Cube \"b\" {}\n}\n"), 1.0)?.parts.len() == 2
+    }
 }
 
-fn usda_width(t: str) -> f64 fails { Bad } { import_file("a.usda", std.bytes.of_str(t), 1.0)?.mesh.bounds().size().x }
+fn usda_width(t: str) -> f64 needs { std.tasks.Tasks } fails { Bad } { import_file("a.usda", std.bytes.of_str(t), 1.0)?.mesh.bounds().size().x }
 
 test "drawings follow their styles" {
     provide { std.tasks.PoolTasks } {
