@@ -103,6 +103,8 @@ pub fn draw_svg(s: Scene) -> str {
 fn dim_text(x: f64) -> str { trim_num((x * 10000.0).round() / 10000.0) }
 
 test "blueprint has views and dimensions" {
+    provide { std.tasks.PoolTasks } {
     let t = draw_svg(run_ok("a = box(4, 2, 1) | cut(cyl(0.4, 3))")?.scene())
     assert t.contains("FRONT") && t.contains(">4<") && t.contains(">2<") && t.contains("stroke-dasharray")
+    }
 }

@@ -33,7 +33,7 @@ jobs:
           /tmp/blood/blood check
           /tmp/blood/blood lint
           /tmp/blood/blood test
-          /tmp/blood/blood build --release
+          /tmp/blood/blood build --release --lto thin
       - name: Test exported files
         env:
           DYLD_LIBRARY_PATH: ${{ github.workspace }}/desktop/vendor/wgpu-macos-aarch64/lib:${{ github.workspace }}/realtime/vendor/wgpu-macos-aarch64/lib:/opt/homebrew/lib
@@ -55,7 +55,7 @@ jobs:
       - name: Install deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxinerama-dev libwayland-dev libxkbcommon-dev
+          sudo apt-get install -y clang lld cmake ninja-build libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxinerama-dev libwayland-dev libxkbcommon-dev
       - name: Install SDL3
         run: |
           curl -L -o /tmp/sdl3.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-3.2.8/SDL3-3.2.8.tar.gz
@@ -78,7 +78,7 @@ jobs:
           /tmp/blood/blood --version
           /tmp/blood/blood check
           /tmp/blood/blood test
-          /tmp/blood/blood build --release
+          /tmp/blood/blood build --release --lto thin
       - name: Draw in a window and off screen
         env:
           LD_LIBRARY_PATH: /usr/local/lib:${{ github.workspace }}/realtime/vendor/wgpu-linux-x86_64/lib:${{ github.workspace }}/desktop/vendor/wgpu-linux-x86_64/lib

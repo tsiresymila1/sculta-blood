@@ -91,7 +91,7 @@ fn segments_distance(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> f64 {
 }
 
 // Volume shared by two solids; 0 when they only touch or a boolean fails.
-pub fn overlap_volume(a: Mesh, b: Mesh) -> f64 {
+pub fn overlap_volume(a: Mesh, b: Mesh) -> f64 needs { std.tasks.Tasks } {
     if !a.bounds().overlaps(b.bounds(), 0.0) { return 0.0 }
     let r = boolean(a, b, .Intersection) catch { Bad { .. } => Mesh.empty() }
     r.volume()
@@ -124,16 +124,20 @@ pub fn thinnest_wall(m: Mesh) -> f64 {
 }
 
 test "slices" {
+    provide { std.tasks.PoolTasks } {
     let ring = boolean(cyl_mesh(2.0, 1.0, 64), cyl_mesh(1.0, 2.0, 64), .Difference)?
     let s = slice_mesh(ring, 0.0)
     assert s.loops.len() == 2 && (s.area() - 3.0 * std.f64.PI).abs() < 0.05
     assert (slice_mesh(box_mesh(2.0, 2.0, 2.0), 0.5).area() - 4.0).abs() < 1e-6
+    }
 }
 
 test "clearance and walls" {
+    provide { std.tasks.PoolTasks } {
     let a = box_mesh(1.0, 1.0, 1.0)
     assert (clearance(a, a.translate(v3(1.5, 0.0, 0.0))) - 0.5).abs() < 1e-9
     assert clearance(a, a.translate(v3(0.5, 0.0, 0.0))) == 0.0
     let s = shell_solid(box_mesh(2.0, 2.0, 2.0), 0.1, true)?
     assert (thinnest_wall(s) - 0.1).abs() < 1e-6
+    }
 }

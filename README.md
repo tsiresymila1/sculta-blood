@@ -104,14 +104,14 @@ Un contour fermé devient un profil, un contour intérieur un trou. L'échelle v
 
 ## Construire et tester
 
-Prérequis : Blood 0.0.26, Clang 16+, SDL3 et wgpu-native.
+Prérequis : Blood 0.0.26, Clang 16+, SDL3 et wgpu-native. Une fois construit, le programme ne charge SDL3 que pour `view`.
 
 ```bash
 ./realtime/scripts/fetch_wgpu.sh
 mkdir -p desktop/vendor
 cp -R realtime/vendor/wgpu-macos-aarch64 desktop/vendor/   # exemple macOS arm64
 
-blood check && blood lint && blood test && blood build --release
+blood check && blood lint && blood test && blood build --release --lto thin   # sous Linux, --lto demande lld
 python3 scripts/test_exports.py ./sculta_blood
 ```
 
@@ -158,34 +158,36 @@ L'export suit la surface exacte de chaque face à travers les booléens, `bevel`
 
 ## Performances face à Sculta
 
-**En natif, Sculta reste plus rapide et plus économe.** Il va 2 à 4 fois plus vite sur les petits modèles, où sculta-blood passe une dizaine de millisecondes à s'assurer que le fichier est sur le disque, et environ 2 fois sur les grands. L'écart est faible sur l'union lissée à `voxel_size=3/64`. Il prend de 1,7 à 4,1 fois moins de mémoire. **En WASM, sculta-blood est plus rapide** sur les cinq modèles mesurés. Il accepte aussi des modèles et des réglages que Sculta refuse ou plafonne : 2500 trous en un appel, sphères de plus de 96 segments, `subsurf` au-delà du niveau 4.
+**Sur les gros modèles, sculta-blood est plus rapide** : 1,2 fois sur une plaque de 400 trous, 1,3 à 1,5 fois sur 500 à 2000 copies, 2,7 à 4,2 fois sur les unions lissées. **En WASM, il gagne sur les cinq modèles mesurés**, en temps (1,3 à 2,1 fois) comme en mémoire. Il accepte aussi des modèles et des réglages que Sculta refuse ou plafonne : 2500 trous en un appel, sphères de plus de 96 segments, `subsurf` au-delà du niveau 4.
 
-Sculta 0.5.1 (binaire officiel), Apple M1 Pro, 16 Go, macOS 26.4, le 1er janvier 2027. Le temps est celui de la commande entière, démarrage et écriture du fichier compris : le meilleur de 7 essais, car la machine faisait aussi autre chose. La mémoire est le maximum atteint, en médiane.
+**En natif, Sculta garde l'avantage ailleurs** : 3 à 6 ms de moins sur les petits modèles, 10 % sur une plaque de 100 trous, 1,2 à 1,7 fois plus rapide sur les autres formats que GLB, environ 2 fois sur les images en 512, et plus sur les grandes. Il prend aussi moins de mémoire, jusqu'à 2,7 fois, sauf sur les copies `inst`.
+
+Sculta 0.5.1 (binaire officiel), Apple M1 Pro, 16 Go, macOS 26.4, le 1er janvier 2027. Le temps est celui de la commande entière, démarrage et écriture du fichier compris : le meilleur de 7 essais, car la machine faisait aussi autre chose. La mémoire est le maximum atteint, en médiane. sculta-blood est construit avec `blood build --release --lto thin`.
 
 ### Modèles, exportés en GLB
 
 | Modèle | Réglage | Temps blood | Temps Sculta | Mémoire blood | Mémoire Sculta | Triangles blood | Triangles Sculta | Écart de volume |
 |---|---|---|---|---|---|---|---|---|
-| Démarrage | `box(1)` | 16 ms | 4 ms | 10 Mo | 3 Mo | 12 | 12 | 0,00 % |
-| Plaque percée | 100 trous | 98 ms | 42 ms | 46 Mo | 25 Mo | 13 212 | 13 212 | 0,00 % |
-| Plaque percée | 400 trous | 357 ms | 178 ms | 164 Mo | 65 Mo | 52 812 | 52 828 | 0,00 % |
-| Plaque percée | 2500 trous | 2,8 s | refusé | 717 Mo | – | 330 012 | – | – |
-| Sphère moins sphère | segs=48 | 24 ms | 8 ms | 18 Mo | 8 Mo | 3 064 | 3 064 | 0,00 % |
-| Sphère moins sphère | segs=96 | 47 ms | 16 ms | 41 Mo | 19 Mo | 11 982 | 11 982 | 0,00 % |
-| Sphère moins sphère | segs=256 (plafond Sculta) | 318 ms | 17 ms | 184 Mo | 19 Mo | 83 926 | 11 982 | 0,12 % |
-| Congé sur toutes les arêtes | segs=1 | 19 ms | 5 ms | 11 Mo | 4 Mo | 60 | 44 | 0,08 % |
-| Congé sur toutes les arêtes | segs=8 | 23 ms | 7 ms | 12 Mo | 7 Mo | 204 | 716 | 0,11 % |
-| Congé sur toutes les arêtes | segs=32 (plafond Sculta) | 38 ms | 6 ms | 13 Mo | 7 Mo | 780 | 716 | 0,17 % |
-| Subdivision `subsurf` | niveau 2 | 18 ms | 5 ms | 11 Mo | 3 Mo | 192 | 192 | 0,04 % |
-| Subdivision `subsurf` | niveau 4 | 18 ms | 5 ms | 13 Mo | 5 Mo | 3 072 | 3 072 | 0,00 % |
-| Subdivision `subsurf` | niveau 6 (plafond Sculta) | 43 ms | 6 ms | 59 Mo | 5 Mo | 49 152 | 3 072 | 0,39 % |
-| Union lissée | voxel_size=3/32 | 75 ms | 55 ms | 33 Mo | 8 Mo | 27 620 | 9 060 | 0,38 % |
-| Union lissée | voxel_size=3/64 | 230 ms | 220 ms | 96 Mo | 29 Mo | 115 948 | 35 688 | 0,07 % |
-| Union lissée | voxel_size=3/96 (plafond Sculta) | 441 ms | 282 ms | 190 Mo | 32 Mo | 258 876 | 50 868 | 0,01 % |
-| Engrenage percé | 24 dents | 36 ms | 10 ms | 14 Mo | 8 Mo | 1 664 | 1 280 | 0,60 % |
-| Engrenage percé | 120 dents | 42 ms | 18 ms | 24 Mo | 13 Mo | 6 848 | 3 008 | 0,12 % |
-| Copies `inst` | 500 sphères | 139 ms | 80 ms | 218 Mo | 94 Mo | 264 000 | 264 000 | 0,00 % |
-| Copies `inst` | 2000 sphères | 496 ms | 340 ms | 841 Mo | 381 Mo | 1 056 000 | 1 056 000 | 0,00 % |
+| Démarrage | `box(1)` | 7 ms | 4 ms | 7 Mo | 3 Mo | 12 | 12 | 0,00 % |
+| Plaque percée | 100 trous | 42 ms | 38 ms | 34 Mo | 24 Mo | 13 212 | 13 212 | 0,00 % |
+| Plaque percée | 400 trous | 134 ms | 160 ms | 118 Mo | 63 Mo | 52 812 | 52 828 | 0,00 % |
+| Plaque percée | 2500 trous | 895 ms | refusé | 808 Mo | – | 330 012 | – | – |
+| Sphère moins sphère | segs=48 | 11 ms | 8 ms | 11 Mo | 8 Mo | 3 064 | 3 064 | 0,00 % |
+| Sphère moins sphère | segs=96 | 20 ms | 16 ms | 19 Mo | 18 Mo | 11 982 | 11 982 | 0,00 % |
+| Sphère moins sphère | segs=256 (plafond Sculta) | 81 ms | 15 ms | 100 Mo | 18 Mo | 83 926 | 11 982 | 0,12 % |
+| Congé sur toutes les arêtes | segs=1 | 9 ms | 4 ms | 8 Mo | 4 Mo | 60 | 44 | 0,08 % |
+| Congé sur toutes les arêtes | segs=8 | 12 ms | 6 ms | 9 Mo | 7 Mo | 204 | 716 | 0,11 % |
+| Congé sur toutes les arêtes | segs=32 (plafond Sculta) | 23 ms | 6 ms | 10 Mo | 7 Mo | 780 | 716 | 0,17 % |
+| Subdivision `subsurf` | niveau 2 | 7 ms | 4 ms | 8 Mo | 3 Mo | 192 | 192 | 0,04 % |
+| Subdivision `subsurf` | niveau 4 | 8 ms | 5 ms | 9 Mo | 5 Mo | 3 072 | 3 072 | 0,00 % |
+| Subdivision `subsurf` | niveau 6 (plafond Sculta) | 23 ms | 5 ms | 35 Mo | 5 Mo | 49 152 | 3 072 | 0,39 % |
+| Union lissée | voxel_size=3/32 | 20 ms | 54 ms | 20 Mo | 8 Mo | 27 620 | 9 060 | 0,38 % |
+| Union lissée | voxel_size=3/64 | 52 ms | 218 ms | 63 Mo | 29 Mo | 115 948 | 35 688 | 0,07 % |
+| Union lissée | voxel_size=3/96 (plafond Sculta) | 96 ms | 272 ms | 127 Mo | 31 Mo | 258 876 | 50 868 | 0,01 % |
+| Engrenage percé | 24 dents | 10 ms | 10 ms | 9 Mo | 8 Mo | 1 664 | 1 280 | 0,60 % |
+| Engrenage percé | 120 dents | 19 ms | 18 ms | 14 Mo | 14 Mo | 6 848 | 3 008 | 0,12 % |
+| Copies `inst` | 500 sphères | 58 ms | 74 ms | 91 Mo | 95 Mo | 264 000 | 264 000 | 0,00 % |
+| Copies `inst` | 2000 sphères | 207 ms | 313 ms | 339 Mo | 379 Mo | 1 056 000 | 1 056 000 | 0,00 % |
 
 « Plafond Sculta » : il réduit le réglage demandé, donc calcule un modèle plus simple ; les temps ne se comparent pas. Les unions lissées et les engrenages n'ont pas le même maillage dans les deux programmes, d'où des nombres de triangles différents.
 
@@ -195,12 +197,12 @@ Plaque de 100 trous, 13 212 triangles.
 
 | Format | Temps blood | Temps Sculta | Fichier blood | Fichier Sculta |
 |---|---|---|---|---|
-| GLB | 123 ms | 43 ms | 467 ko | 462 ko |
-| STL | 123 ms | 38 ms | 661 ko | 661 ko |
-| 3MF | 106 ms | 36 ms | 1,0 Mo | 853 ko |
-| OBJ | 110 ms | 40 ms | 537 ko | 548 ko |
-| USDZ | 110 ms | 42 ms | 1,4 Mo | 486 ko |
-| STEP | 114 ms | 39 ms | 300 ko | 159 ko |
+| GLB | 42 ms | 38 ms | 467 ko | 462 ko |
+| STL | 42 ms | 34 ms | 661 ko | 661 ko |
+| 3MF | 47 ms | 34 ms | 1,0 Mo | 853 ko |
+| OBJ | 49 ms | 37 ms | 537 ko | 548 ko |
+| USDZ | 55 ms | 40 ms | 1,4 Mo | 486 ko |
+| STEP | 60 ms | 36 ms | 300 ko | 159 ko |
 
 ### Images
 
@@ -208,32 +210,32 @@ Même plaque, vue `iso`. Les rendus ne sont pas équivalents : `render` lance de
 
 | Image | Temps `render` | Temps `gpu` | Temps Sculta | Mémoire `render` | Mémoire `gpu` | Mémoire Sculta |
 |---|---|---|---|---|---|---|
-| 512 × 512 | 239 ms | 152 ms | 43 ms | 53 Mo | 69 Mo | 27 Mo |
-| 1024 × 1024 | 579 ms | 180 ms | 46 ms | 55 Mo | 76 Mo | 35 Mo |
-| 2048 × 2048 | 2,1 s | 225 ms | 61 ms | 84 Mo | 113 Mo | 54 Mo |
+| 512 × 512 | 83 ms | 80 ms | 40 ms | 40 Mo | 59 Mo | 24 Mo |
+| 1024 × 1024 | 138 ms | 96 ms | 43 ms | 49 Mo | 64 Mo | 31 Mo |
+| 2048 × 2048 | 321 ms | 151 ms | 54 ms | 71 Mo | 102 Mo | 53 Mo |
 
 ### WASM, dans Node 26
 
 | Modèle (WASM, Node) | Réglage | Temps blood | Temps Sculta | Mémoire blood | Mémoire Sculta |
 |---|---|---|---|---|---|
-| Démarrage | `box(1)` | 58 ms | 85 ms | 66 Mo | 100 Mo |
-| Plaque percée | 100 trous | 208 ms | 305 ms | 106 Mo | 199 Mo |
-| Plaque percée | 400 trous | 671 ms | 878 ms | 206 Mo | 220 Mo |
-| Sphère moins sphère | segs=48 | 97 ms | 122 ms | 84 Mo | 119 Mo |
-| Union lissée | voxel_size=3/64 | 330 ms | 603 ms | 146 Mo | 166 Mo |
+| Démarrage | `box(1)` | 52 ms | 77 ms | 66 Mo | 100 Mo |
+| Plaque percée | 100 trous | 156 ms | 279 ms | 95 Mo | 199 Mo |
+| Plaque percée | 400 trous | 368 ms | 646 ms | 159 Mo | 217 Mo |
+| Sphère moins sphère | segs=48 | 84 ms | 113 ms | 83 Mo | 118 Mo |
+| Union lissée | voxel_size=3/64 | 278 ms | 578 ms | 136 Mo | 166 Mo |
 
 ### Taille des programmes
 
 | Taille | sculta-blood | Sculta |
 |---|---|---|
-| Binaire macOS arm64 | 9,4 Mo, plus SDL3 (2,5 Mo) | 5,5 Mo |
+| Binaire macOS arm64 | 9,6 Mo, plus SDL3 (2,5 Mo) pour `view` | 5,5 Mo |
 | Module WASM | 3,7 Mo | 3,0 Mo |
 
 Pour refaire ces mesures : `python3 scripts/bench.py ./sculta_blood chemin/sculta chemin/node_modules/sculta-3d`.
 
 ## Limites
 
-Les plafonds sont des garde-fous contre la saturation de la mémoire : 50 millions de triangles par pièce, 268 mégapixels par image, 65 536 segments par cercle. Une plaque de 10 000 trous se calcule en une vingtaine de secondes.
+Les plafonds sont des garde-fous contre la saturation de la mémoire : 50 millions de triangles par pièce, 268 mégapixels par image, 65 536 segments par cercle. Une plaque de 10 000 trous se calcule en 4 à 5 secondes et demande 3 Go de mémoire.
 
 - Les pièces sont des maillages. À l'export STEP, cylindres, cônes, sphères, tores et congés redeviennent des surfaces exactes si `segs` vaut 16 ou plus. Filetages, engrenages, lofts, balayages et formes déformées ou décimées restent à facettes. Une pièce trop complexe à reconstruire est écrite en facettes, avec un message.
 - Un congé dont le rayon dépasse les détails voisins est refusé. Sur `bevel(all)`, les coins sont l'intersection des congés d'arêtes, pas une sphère.

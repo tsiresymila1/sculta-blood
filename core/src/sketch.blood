@@ -145,7 +145,7 @@ fn blocked(p: Vec<Vec2>, ring: Vec<u64>, a: u64, b: u64, c: u64) -> bool {
     false
 }
 
-pub fn extrude_mesh(s: Sketch, z0: f64, z1: f64) -> Mesh fails { Bad } {
+pub fn extrude_mesh(s: Sketch, z0: f64, z1: f64) -> Mesh needs { std.tasks.Tasks } fails { Bad } {
     let lo = std.f64.min(z0, z1)
     let hi = std.f64.max(z0, z1)
     if hi - lo <= 0.0 { fail Bad { msg: "extrusion height is zero" } }
@@ -214,7 +214,7 @@ fn footprint(m: Mesh) -> Sketch {
 }
 
 // 2D booleans reuse the solid kernel on unit-thick slabs.
-pub fn sketch_boolean(a: Sketch, b: Sketch, op: BoolOp) -> Sketch fails { Bad } {
+pub fn sketch_boolean(a: Sketch, b: Sketch, op: BoolOp) -> Sketch needs { std.tasks.Tasks } fails { Bad } {
     if a.loops.is_empty() { return if op == .Union { b.clone() } else { Sketch { loops: [] } } }
     if b.loops.is_empty() { return if op == .Intersection { Sketch { loops: [] } } else { a.clone() } }
     let grow = if op == .Difference { 0.5 } else { 0.0 }
@@ -273,7 +273,7 @@ pub fn round_corners(s: Sketch, r: f64, segs: u64) -> Sketch {
 
 // Move every edge outward by d. Growing unions the outline with a band around
 // it, and shrinking subtracts the band, so narrow parts merge or vanish.
-pub fn offset_sketch(s: Sketch, d: f64, round: bool, segs: u64) -> Sketch fails { Bad } {
+pub fn offset_sketch(s: Sketch, d: f64, round: bool, segs: u64) -> Sketch needs { std.tasks.Tasks } fails { Bad } {
     if d == 0.0 { return s.clone() }
     let out = s.clone()
     let op = if d > 0.0 { BoolOp.Union } else { BoolOp.Difference }
@@ -317,6 +317,7 @@ fn edge_band(a: Vec2, b: Vec2, c: Vec2, d: f64, round: bool, segs: u64) -> Vec<V
 fn sq(w: f64) -> Sketch { Sketch { loops: [rect_loop(w, w)] } }
 
 test "triangulation covers a region with holes" {
+    provide { std.tasks.PoolTasks } {
     let s = Sketch { loops: [rect_loop(10.0, 10.0)] }
     for c in [v2(-3.0, 0.0), v2(3.0, 0.0), v2(0.0, 3.0), v2(0.0, -3.0), v2(0.0, 0.0)] {
         s.loops.push(reversed(Sketch { loops: [circle_points(1.0, 24)] }.translate(c).loops[0]))
@@ -324,9 +325,11 @@ test "triangulation covers a region with holes" {
     let m = extrude_mesh(s, 0.0, 2.0) catch { Bad { .. } => Mesh.empty() }
     assert is_closed_oriented(m)
     assert (m.volume() - 2.0 * s.area()).abs() < 1e-9
+    }
 }
 
 test "triangulation of holes in rows" {
+    provide { std.tasks.PoolTasks } {
     // Holes level with each other and with the corners of the outline.
     for n in [16u64, 32, 48, 64] {
         let s = Sketch { loops: [rect_loop(80.0, 50.0), reversed(slot_loop(30.0, 10.0, n))] }
@@ -334,20 +337,25 @@ test "triangulation of holes in rows" {
         let m = extrude_mesh(s, 0.0, 1.0)?
         assert is_closed_oriented(m) && (m.volume() - s.area()).abs() < 1e-8 && !has_self_intersections(m)
     }
+    }
 }
 
 test "2d booleans" {
+    provide { std.tasks.PoolTasks } {
     let u = sketch_boolean(sq(2.0), sq(2.0).translate(v2(1.0, 1.0)), .Union) catch { Bad { .. } => sq(0.0) }
     assert (u.area() - 7.0).abs() < 1e-6
     let d = sketch_boolean(sq(4.0), sq(2.0), .Difference) catch { Bad { .. } => sq(0.0) }
     assert (d.area() - 12.0).abs() < 1e-6 && d.loops.len() == 2
+    }
 }
 
 test "offset and rounding" {
+    provide { std.tasks.PoolTasks } {
     let g = offset_sketch(sq(2.0), 0.5, false, 16) catch { Bad { .. } => sq(0.0) }
     assert (g.area() - 9.0).abs() < 1e-3
     let s = offset_sketch(sq(2.0), -0.5, false, 16) catch { Bad { .. } => sq(0.0) }
     assert (s.area() - 1.0).abs() < 1e-3
     let f = round_corners(sq(2.0), 0.5, 16)
     assert (f.area() - (4.0 - 0.25 * (4.0 - std.f64.PI))).abs() < 0.01
+    }
 }

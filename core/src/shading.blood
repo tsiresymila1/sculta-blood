@@ -10,9 +10,13 @@ fn luma(c: Vec3) -> f64 { 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z }
 // large flat faces stay flat next to narrow bevels.
 pub fn corner_normals(m: Mesh, angle: f64) -> Vec<Vec3> {
     let lim = deg_to_rad(angle).cos()
-    let face: Vec<Vec3> = []
-    let fans: Vec<Vec<(u64, f64)>> = []
-    for _p in m.positions { fans.push([]) }
+    let face = Vec.with_capacity<Vec3>(m.tris.len())
+    // Faces around each vertex, one run after the other.
+    let from = Vec.filled<u64>(m.positions.len() + 1, 0)
+    for t in m.tris { for v in [t.a, t.b, t.c] { from[v + 1] = from[v + 1] + 1 } }
+    for v in 0..m.positions.len() { from[v + 1] = from[v + 1] + from[v] }
+    let fill = from.clone()
+    let fans = Vec.filled<(u64, f64)>(3 * m.tris.len(), (0, 0.0))
     for i in 0..m.tris.len() {
         let t = m.tris[i]
         let area = m.normal(t).len()
@@ -20,15 +24,16 @@ pub fn corner_normals(m: Mesh, angle: f64) -> Vec<Vec3> {
         for q in [[t.a, t.b, t.c], [t.b, t.c, t.a], [t.c, t.a, t.b]] {
             let u = m.positions[q[1]].sub(m.positions[q[0]]).norm()
             let v = m.positions[q[2]].sub(m.positions[q[0]]).norm()
-            fans[q[0]].push((i, std.f64.clamp(u.dot(v), -1.0, 1.0).acos() * area))
+            fans[fill[q[0]]] = (i, std.f64.clamp(u.dot(v), -1.0, 1.0).acos() * area)
+            fill[q[0]] = fill[q[0]] + 1
         }
     }
-    let out: Vec<Vec3> = []
+    let out = Vec.with_capacity<Vec3>(3 * m.tris.len())
     for i in 0..m.tris.len() {
         let t = m.tris[i]
         for v in [t.a, t.b, t.c] {
             let n = Vec3.zero()
-            for q in fans[v] { if face[q.0].dot(face[i]) >= lim { n = n.add(face[q.0].scale(q.1)) } }
+            for w in from[v]..from[v + 1] { let q = fans[w]; if face[q.0].dot(face[i]) >= lim { n = n.add(face[q.0].scale(q.1)) } }
             let k = n.norm()
             out.push(if angle <= 0.0 || k.dot(face[i]) < 0.1 { face[i] } else { k })
         }

@@ -136,7 +136,7 @@ fn Reducer.collapse(mut r: Reducer, c: Collapse) -> bool {
             }
             let uv = t.uv_at(r.m.positions, c.to)
             let tint = pack_color(t.color_at(r.m.positions, c.to))
-            if t.a == v { t.a = c.a; t.uv.a = uv; t.tint.a = tint } else if t.b == v { t.b = c.a; t.uv.b = uv; t.tint.b = tint } else { t.c = c.a; t.uv.c = uv; t.tint.c = tint }
+            if t.a == v { t.a = c.a; t.uv.a = uv.thin(); t.tint.a = tint } else if t.b == v { t.b = c.a; t.uv.b = uv.thin(); t.tint.b = tint } else { t.c = c.a; t.uv.c = uv.thin(); t.tint.c = tint }
             r.m.tris[f] = t
             kept.push(f)
         }
@@ -151,7 +151,7 @@ fn Reducer.collapse(mut r: Reducer, c: Collapse) -> bool {
 }
 
 // Collapse edges until at most `target` faces are left, or no edge can go.
-pub fn decimate_mesh(input: Mesh, target: u64) -> Mesh fails { Bad } {
+pub fn decimate_mesh(input: Mesh, target: u64) -> Mesh needs { std.tasks.Tasks } fails { Bad } {
     let m = weld_closed(input)
     let why = manifold_error(m)
     if !why.is_empty() { fail Bad { msg: "decimate() needs a closed solid (${why}); try repair() first" } }
@@ -212,6 +212,7 @@ pub fn decimate_mesh(input: Mesh, target: u64) -> Mesh fails { Bad } {
 }
 
 test "decimate keeps shape, flat faces and materials" {
+    provide { std.tasks.PoolTasks } {
     let s = decimate_mesh(sphere_mesh(1.0, 96, 48), 1000)?
     assert is_closed_oriented(s) && s.tris.len() <= 1000 && (s.volume() - 4.18).abs() < 0.04
     assert !has_self_intersections(s)
@@ -229,4 +230,5 @@ test "decimate keeps shape, flat faces and materials" {
     let area: f64 = 0.0
     for t in p.tris { if t.mat == 1 { area = area + p.normal(t).len() / 2.0 } }
     assert is_closed_oriented(p) && p.tris.len() <= 60 && (area - 12.0).abs() < 1e-6
+    }
 }

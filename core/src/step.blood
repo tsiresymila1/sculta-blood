@@ -401,11 +401,17 @@ fn unrolled(q: Patch3, s: Option<Surf>, p: Vec3) -> Vec2 {
 
 // The final border curves of a face must not cross each other.
 fn borders_cross(b: Rebuild, frames: Vec<Option<Surf>>, chains: Vec<Chain3>, paths: Vec<Vec<Vec3>>) -> bool {
+    // Chains around each patch.
+    let around: Vec<Vec<u64>> = []
+    for _p in b.patches { around.push([]) }
+    for i in 0..chains.len() {
+        around[chains[i].g].push(i)
+        if chains[i].h != chains[i].g { around[chains[i].h].push(i) }
+    }
     for g in 0..b.patches.len() {
         let p: Vec<(Vec3, Vec3)> = []
         let q: Vec<(Vec2, Vec2)> = []
-        for i in 0..chains.len() {
-            if chains[i].g != g && chains[i].h != g { continue }
+        for i in around[g] {
             for k in 1..paths[i].len() {
                 p.push((paths[i][k - 1], paths[i][k]))
                 q.push((unrolled(b.patches[g], frames[g], paths[i][k - 1]), unrolled(b.patches[g], frames[g], paths[i][k])))
@@ -598,7 +604,7 @@ fn facet_shell(mut w: Step, m: Mesh) -> u64 {
 }
 
 // The file in millimeters, and the names of parts written as facets.
-pub fn export_step(s: Scene) -> (str, Vec<str>) fails { Bad } {
+pub fn export_step(s: Scene) -> (str, Vec<str>) needs { std.tasks.Tasks } fails { Bad } {
     let w = Step { out: "", id: 0 }
     let rough: Vec<str> = []
     let k = s.unit * 1000.0
@@ -667,11 +673,13 @@ pub fn export_step(s: Scene) -> (str, Vec<str>) fails { Bad } {
 }
 
 test "step rebuilds exact surfaces" {
+    provide { std.tasks.PoolTasks } {
     let s = run_ok("a = box(4, 4, 1) | cut(cyl(0.5, 3)) | add(cyl(0.8, 1, at=(1, 1, 0.8)))\nb = sphere(1, at=(9, 0, 0)) | cut(box(1, 1, 1, at=(9, 0, 1)))\nc = torus(2, 0.5) | rot(20, 0, 0) | move(0, 9, 0)\nd = box(2) | cut(box(1)) | move(9, 9, 0)")?.scene()
     let (t, rough) = export_step(s)?
     assert rough.is_empty()
     assert t.contains("CYLINDRICAL_SURFACE") && t.contains("SPHERICAL_SURFACE") && t.contains("TOROIDAL_SURFACE") && t.contains("CIRCLE(")
     assert t.contains("BREP_WITH_VOIDS") && t.contains("ORIENTED_CLOSED_SHELL") && !t.contains("POLY_LOOP")
+    }
 }
 
 test "arcs are found in outlines" {

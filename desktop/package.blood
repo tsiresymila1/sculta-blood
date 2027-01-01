@@ -8,27 +8,27 @@ Package {
         symbols: [
             "sculta_sdl_init_video", "sculta_sdl_quit",
             "sculta_create_window", "sculta_destroy_window",
-            "sculta_poll_view", "sculta_delay",
+            "sculta_poll_view", "sculta_delay", "sculta_save",
             "sculta_wgpu_init", "sculta_wgpu_set_images", "sculta_wgpu_set_env", "sculta_wgpu_set_glass", "sculta_wgpu_render_frame",
             "sculta_wgpu_capture", "sculta_wgpu_shutdown"
         ]
         macos: Link {
             c_sources: ["shim.c", "wgpu_shim.c"]
             c_flags: ["-I/opt/homebrew/include", "-Ivendor/wgpu-macos-aarch64/include"]
-            libs: ["SDL3", "wgpu_native"]
-            frameworks: ["Metal", "QuartzCore", "IOKit", "CoreFoundation", "Cocoa"]
+            libs: ["wgpu_native"]
+            frameworks: ["Metal", "QuartzCore", "CoreFoundation", "Foundation"]
             ld_flags: ["-L/opt/homebrew/lib", "-Wl,-rpath,/opt/homebrew/lib", "-Lvendor/wgpu-macos-aarch64/lib"]
         }
         linux: Link {
             c_sources: ["shim.c", "wgpu_shim.c"]
             c_flags: ["-I/usr/include/SDL3", "-I/usr/local/include", "-Ivendor/wgpu-linux-x86_64/include"]
-            libs: ["SDL3", "wgpu_native"]
+            libs: ["wgpu_native"]
             ld_flags: ["-L/usr/local/lib", "-Lvendor/wgpu-linux-x86_64/lib"]
         }
         windows: Link {
             c_sources: ["shim.c", "wgpu_shim.c"]
             c_flags: ["-Ivendor/wgpu-windows-x86_64-msvc/include"]
-            libs: ["SDL3", "wgpu_native"]
+            libs: ["wgpu_native"]
             ld_flags: ["-Lvendor/wgpu-windows-x86_64-msvc/lib"]
         }
     }

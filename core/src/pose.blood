@@ -156,6 +156,7 @@ fn Glb.bend_skin(g: Glb, skin: u64, pulls: Vec<Vec<Pull>>, world: Affine, mut ou
 }
 
 test "animated models hold still at one moment" {
+    provide { std.tasks.PoolTasks } {
     // A tetrahedron pulled half by a joint that slides along x, and a morph
     // target that lifts its last corner.
     let data: Vec<u8> = []
@@ -172,9 +173,11 @@ test "animated models hold still at one moment" {
         assert (m.bounds().min.x - q.1).abs() < 1e-6 && (m.bounds().size().y - q.2).abs() < 1e-6
     }
     assert (try import_file("m.gltf", std.bytes.of_str(json), 1.0, 8, Side { files, pose: .Some(Pose { time: 0.0, clip: "stop" }) })).is_err()
+    }
 }
 
 test "groups of a file keep their axes" {
+    provide { std.tasks.PoolTasks } {
     let s = Scene.of_mesh(box_mesh(1.0, 2.0, 3.0))
     s.items[0].group = "arm/hand"
     let turn = Affine.rotation(v3(1.0, 2.0, 3.0).norm(), 0.8)
@@ -185,4 +188,5 @@ test "groups of a file keep their axes" {
     let r = import_file("a.glb", export_scene(s, "glb")?, 1.0, 8, Side { frames: true })?
     assert (r.mesh.volume() - 6.0).abs() < 1e-5 && r.mesh.bounds().center().len() < 1e-5 && r.frames.len() == 2
     for f in r.frames { let e = if f.0 == "arm" { turn } else { lean }; assert f.1.t.dist(e.t) + f.1.cx.dist(e.cx) + f.1.cy.dist(e.cy) + f.1.cz.dist(e.cz) < 1e-5 }
+    }
 }

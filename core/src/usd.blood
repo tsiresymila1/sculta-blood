@@ -53,7 +53,7 @@ fn usd_mesh(s: Scene, it: Item, name: str, mut out: str) {
         normals.push("${usd_vec(usd_turn(corner[3 * i]))}, ${usd_vec(usd_turn(corner[3 * i + 1]))}, ${usd_vec(usd_turn(corner[3 * i + 2]))}")
         // The preview surface cannot multiply, so material colors are baked in.
         if painted { for q in [t.tint.a, t.tint.b, t.tint.c] { if !hues.is_empty() { hues.push(", ") }; hues.push(usd_vec(unpack_color(q).linear().mul(s.materials[t.mat].color.linear()))) } }
-        if textured { for q in [t.uv.a, t.uv.b, t.uv.c] { if !uvs.is_empty() { uvs.push(", ") }; uvs.push("(${fmt_f64(q.x)}, ${fmt_f64(q.y)})") } }
+        if textured { for q in [t.uv.a.wide(), t.uv.b.wide(), t.uv.c.wide()] { if !uvs.is_empty() { uvs.push(", ") }; uvs.push("(${fmt_f64(q.x)}, ${fmt_f64(q.y)})") } }
     }
     let sided = false
     for k in mats { if s.materials[k].double_sided { sided = true } }

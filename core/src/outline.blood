@@ -10,7 +10,7 @@ pub struct Outline { sketch: Sketch, notes: Vec<str> }
 // Contours collected while reading: closed ones, and pieces still to be joined.
 struct Drawing { closed: Vec<Vec<Vec2>>, open: Vec<Vec<Vec2>>, skipped: Vec<str>, segs: u64, points: u64, hatch: Vec<Vec<Vec2>>, drawn: bool }
 
-pub fn import_outline(path: str, bytes: Vec<u8>, unit: f64, segs: u64) -> Outline fails { Bad } {
+pub fn import_outline(path: str, bytes: Vec<u8>, unit: f64, segs: u64) -> Outline needs { std.tasks.Tasks } fails { Bad } {
     let d = Drawing { closed: [], open: [], skipped: [], segs, points: 0, hatch: [], drawn: false }
     let k = if extension(path) == "svg" { read_svg(bytes, mut d)? / unit } else { read_dxf(bytes, mut d, unit)? / unit }
     let box = Aabb.empty()
@@ -41,7 +41,7 @@ pub fn import_outline(path: str, bytes: Vec<u8>, unit: f64, segs: u64) -> Outlin
 
 // Profile from outlines in any order. Those that cross are merged: shapes
 // drawn the same way are joined, others are cut out of them.
-fn settled(input: Vec<Vec<Vec2>>, what: str) -> Sketch fails { Bad } {
+fn settled(input: Vec<Vec<Vec2>>, what: str) -> Sketch needs { std.tasks.Tasks } fails { Bad } {
     if first_crossing(input).is_none() { return nested(input) }
     let loops: Vec<Vec<Vec2>> = []
     for l in input { if first_crossing([l.clone()]).is_none() { loops.push(l.clone()) } else { for q in untangled(l) { loops.push(q.clone()) } } }
@@ -978,9 +978,10 @@ fn spline_points(d: Drawing, x: Vec<f64>, y: Vec<f64>, w: Vec<f64>, knots: Vec<f
     out
 }
 
-fn outline_of(path: str, text: str) -> Outline fails { Bad } { import_outline(path, std.bytes.of_str(text), 0.001, 64)? }
+fn outline_of(path: str, text: str) -> Outline needs { std.tasks.Tasks } fails { Bad } { import_outline(path, std.bytes.of_str(text), 0.001, 64)? }
 
 test "outlines that cross themselves" {
+    provide { std.tasks.PoolTasks } {
     let star: Vec<Vec2> = []
     for i in 0..5 { let a = std.f64.TAU * (2 * i).to_f64() / 5.0; star.push(v2(a.cos(), a.sin())) }
     // Ten corners once the inside is filled.
@@ -988,9 +989,11 @@ test "outlines that cross themselves" {
     assert s.loops.len() == 1 && s.loops[0].len() == 10 && (s.area() - 1.1226).abs() < 1e-3
     let eight = settled([[v2(0.0, 0.0), v2(2.0, 2.0), v2(2.0, 0.0), v2(0.0, 2.0)]], "eight")?
     assert eight.loops.len() == 2 && (eight.area() - 2.0).abs() < 1e-4 && is_closed_oriented(extrude_mesh(eight, 0.0, 1.0)?)
+    }
 }
 
 test "svg shapes, holes, units and transforms" {
+    provide { std.tasks.PoolTasks } {
     // 100 px wide page shown 50 mm wide: one user unit is half a millimeter.
     let page = "<svg xmlns='x' width=\"50mm\" height=\"50mm\" viewBox=\"0 0 100 100\">"
     let r = outline_of("a.svg", "${page}<path d='M0 0h24v24H0z' fill='none'/><g transform='translate(10,10)'><rect width='40' height='20'/><circle cx='20' cy='10' r='5'/></g></svg>")?
@@ -1015,6 +1018,7 @@ test "svg shapes, holes, units and transforms" {
     assert (outline_of("a.svg", "${mm}<rect width='9' height='9'/><rect x='5' y='5' width='9' height='9'/></svg>")?.sketch.area() - 146.0 * k * k).abs() < 1e-9
     let r2 = outline_of("a.svg", "${mm}<style>.no{fill:none}</style><defs><g id='two'><rect width='4' height='4'/></g></defs><use href='#two'/><use xlink:href='#two' x='20'/><rect class='no' width='90' height='90'/></svg>")?
     assert r2.sketch.loops.len() == 2 && (r2.sketch.area() - 32.0 * k * k).abs() < 1e-9
+    }
 }
 
 fn dxf_text(header: str, blocks: str, body: str) -> str {
@@ -1023,6 +1027,7 @@ fn dxf_text(header: str, blocks: str, body: str) -> str {
 }
 
 test "dxf entities, blocks and units" {
+    provide { std.tasks.PoolTasks } {
     // A slot from two lines and two arcs, in centimeters.
     let slot = "0 LINE 10 0 20 0 11 4 21 0 0 ARC 10 4 20 1 40 1 50 270 51 90 0 LINE 10 0 20 2 11 4 21 2 0 ARC 10 0 20 1 40 1 50 90 51 270"
     let s = outline_of("a.dxf", dxf_text("9 $$INSUNITS 70 5", "", slot))?
@@ -1036,9 +1041,11 @@ test "dxf entities, blocks and units" {
     let arc = "0 SPLINE 71 2 40 0 40 0 40 0 40 1 40 1 40 1 10 1 20 0 41 1 10 1 20 1 41 0.70710678 10 0 20 1 41 1 0 LINE 10 0 20 1 11 0 21 0 0 LINE 10 0 20 0 11 1 21 0"
     assert (outline_of("a.dxf", dxf_text("", "", arc))?.sketch.area() - std.f64.PI / 4.0).abs() < 2e-3
     assert (try outline_of("a.dxf", dxf_text("", "", "0 LINE 10 0 20 0 11 4 21 0"))).is_err()
+    }
 }
 
 test "broken drawings are rejected, never trusted" {
+    provide { std.tasks.PoolTasks } {
     let good: Vec<(str, str)> = [("a.svg", "<svg viewBox=\"0 0 9 9\"><g transform=\"rotate(3)\"><path d=\"M0 0h5v5a1 1 0 0 1-2 1z\"/></g></svg>"), ("a.dxf", dxf_text("", "0 BLOCK 2 H 0 CIRCLE 10 9 20 9 40 1 0 ENDBLK", "0 INSERT 2 H 0 LWPOLYLINE 70 1 10 0 20 0 42 1 10 4 20 0"))]
     for g in good {
         let b = std.bytes.of_str(g.1)
@@ -1047,5 +1054,6 @@ test "broken drawings are rejected, never trusted" {
             let _ = try import_outline(g.0, b[0..i].to_vec(), 0.001, 32)
             for x in [255u8, 57u8, 45u8, 60u8] { let odd = b.clone(); odd[i] = x; let _ = try import_outline(g.0, odd, 0.001, 32) }
         }
+    }
     }
 }

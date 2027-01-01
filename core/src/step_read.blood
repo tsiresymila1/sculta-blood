@@ -973,10 +973,10 @@ fn Brep.tessellate(mut b: Brep, face: u64, s: Shape3, zone: Vec<Contour>, size: 
         // Straight one way: long triangles along it are best.
         if (s.base is .Cylinder || s.base is .Cone || s.base is .Extruded { .. }) && !s.turned { scale.y = std.f64.min(scale.y, 2.0 * std.f64.min(step, wide.x) / std.f64.max(wide.y, 1e-300)) }
     }
-    let t = Fine { patch: Patch { ids: [], q: [], tris: [], fixed: Set.new(), at: Map.new() }, uv: [], n: [], scale }
+    let t = Fine { patch: Patch { ids: [], q: [], tris: [], nb: [] }, uv: [], n: [], scale }
     let loops: Vec<Vec<Vec2>> = []
     for c in zone { let from = t.uv.len(); for i in 0..c.q.len() { let _ = t.add(s, c.q[i], c.id[i]) }; loops.push(t.patch.q.slice(from, t.uv.len())) }
-    for q in triangulate(loops) { t.patch.put(t.patch.tris.len(), q[0], q[1], q[2]) }
+    t.patch.start(triangulate(loops))
     t.settle()
     // A regular grid on doubly curved surfaces of known shape.
     if s.base is .Sphere || s.base is .Torus {
@@ -1011,11 +1011,11 @@ fn Brep.tessellate(mut b: Brep, face: u64, s: Shape3, zone: Vec<Contour>, size: 
     if !flat {
         for _pass in 0..12 {
             let list: Vec<(u64, u64)> = []
-            for q in t.patch.tris { for e in [(q[0], q[1]), (q[1], q[2]), (q[2], q[0])] { if e.0 < e.1 && t.patch.at.contains(arc(e.1, e.0)) { list.push(e) } } }
+            for q in t.patch.tris { for e in [(q[0], q[1]), (q[1], q[2]), (q[2], q[0])] { if e.0 < e.1 && t.patch.find(e.1, e.0).is_some() { list.push(e) } } }
             let changed = false
             for e in list {
                 let (i, j) = e
-                if t.patch.ids[i] == t.patch.ids[j] || !t.patch.at.contains(arc(e.0, e.1)) || b.m.positions[t.patch.ids[i]].dist(b.m.positions[t.patch.ids[j]]) < 2e-4 * size { continue }
+                if t.patch.ids[i] == t.patch.ids[j] || t.patch.find(e.0, e.1).is_none() || b.m.positions[t.patch.ids[i]].dist(b.m.positions[t.patch.ids[j]]) < 2e-4 * size { continue }
                 let mid = t.uv[i].add(t.uv[j]).scale(0.5)
                 let coarse = bend(t.n[i], t.n[j]) > 1.6 * step
                 if !coarse && free { let n = s.normal(mid); coarse = std.f64.max(bend(t.n[i], n), bend(t.n[j], n)) > 1.2 * step }
@@ -1036,7 +1036,7 @@ fn Brep.tessellate(mut b: Brep, face: u64, s: Shape3, zone: Vec<Contour>, size: 
         let list: Vec<(u64, u64)> = []
         for q in t.patch.tris {
             for e in [(q[0], q[1]), (q[1], q[2]), (q[2], q[0])] {
-                if e.0 > e.1 || !t.patch.at.contains(arc(e.1, e.0)) { continue }
+                if e.0 > e.1 || t.patch.find(e.1, e.0).is_none() { continue }
                 // Beside a flat triangle at a pole, the edge is another one again.
                 if t.at_pole(e) || t.at_pole((e.1, e.0)) { continue }
                 let k = edge_key(t.patch.ids[e.0], t.patch.ids[e.1])
@@ -1045,7 +1045,7 @@ fn Brep.tessellate(mut b: Brep, face: u64, s: Shape3, zone: Vec<Contour>, size: 
         }
         if list.is_empty() { break }
         for e in list {
-            if !t.patch.at.contains(arc(e.0, e.1)) { continue }
+            if t.patch.find(e.0, e.1).is_none() { continue }
             let mid = t.uv[e.0].add(t.uv[e.1]).scale(0.5)
             let id = b.m.vertex(s.at(mid))
             t.patch.split_edge(e.0, e.1, t.add(s, mid, id))
@@ -1313,7 +1313,7 @@ fn step_material(c: Vec3, mut mats: Vec<Material>) -> u64 {
     mats.len() - 1
 }
 
-pub fn import_step(bytes: Vec<u8>, unit: f64, segs: u64) -> Imported fails { Bad } {
+pub fn import_step(bytes: Vec<u8>, unit: f64, segs: u64) -> Imported needs { std.tasks.Tasks } fails { Bad } {
     let f = read_step_file(bytes)?
     let colors = f.colors()?
     let bodies = f.bodies()?
@@ -1362,6 +1362,7 @@ pub fn import_step(bytes: Vec<u8>, unit: f64, segs: u64) -> Imported fails { Bad
 }
 
 test "step solids read back" {
+    provide { std.tasks.PoolTasks } {
     let s = run_ok("units(\"mm\")\na = box(4, 4, 1) | cut(cyl(0.5, 3)) | add(cyl(0.8, 1, at=(1, 1, 0.8)))\nb = sphere(1, at=(9, 0, 0)) | cut(box(1, 1, 1, at=(9, 0, 1)))\nc = torus(2, 0.5) | rot(20, 0, 0) | move(0, 9, 0)\nd = box(2) | cut(box(1)) | move(9, 9, 0)\ne = cone(1, 0, 2) | rot(0, 50, 0) | move(-9, 0, 0)\nf = box(3, 3, 1) | bevel(vertical, 0.4, segs=6) | cut(cone(0.3, 0.6, 2)) | move(-9, 9, 0)")?.scene()
     for it in s.items {
         let one = s.clone()
@@ -1375,9 +1376,11 @@ test "step solids read back" {
     let (text, _rough) = export_step(s)?
     let m = import_step(std.bytes.of_str(text), 0.0254, 32)?.mesh
     assert (m.volume() * 25.4 * 25.4 * 25.4 / s.merged().volume() - 1.0).abs() < 0.03
+    }
 }
 
 test "broken step files are rejected, never trusted" {
+    provide { std.tasks.PoolTasks } {
     let s = run_ok("a = cyl(1, 2, segs=16) | cut(box(1, 1, 3)) | bevel(top_rim, 0.1, segs=2)")?.scene()
     let good = std.bytes.of_str(export_step(s)?.0)
     assert import_step(good.clone(), 1.0, 8)?.mesh.tris.len() > 0
@@ -1387,9 +1390,11 @@ test "broken step files are rejected, never trusted" {
         for x in [57u8, 45u8, 35u8, 41u8, 36u8] { let odd = good.clone(); odd[at] = x; let _ = try import_step(odd, 1.0, 8) }
         at = at + 97
     }
+    }
 }
 
 test "odd but valid step files, and traps" {
+    provide { std.tasks.PoolTasks } {
     let s = run_ok("units(\"mm\")\na = box(2, 2, 2)")?.scene()
     let t = export_step(s)?.0
     let read = import_step(std.bytes.of_str(t.replace("sculta-blood solids", "DATA model")), 0.001, 16)?
@@ -1408,4 +1413,5 @@ test "odd but valid step files, and traps" {
     let first = t[shell..t.len()].find(",#") catch { NotFound {} => return }
     let cut = "${t[0..shell]}CLOSED_SHELL('',(#${t[shell + first + 2..t.len()]}"
     assert (try import_step(std.bytes.of_str(cut), 0.001, 16)).is_err()
+    }
 }

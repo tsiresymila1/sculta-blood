@@ -183,6 +183,20 @@ with tempfile.TemporaryDirectory() as tmp:
         run("render", script, root / "scene.png", "--scene", "--size", "160x120")
         assert (root / "scene.png").read_bytes()[:4] == b"\x89PNG"
 
+    # Parts left out are counted by name, whatever the number of copies.
+    two = 'a = box(1)\nb = box(1) | inst(at=[(0,0,0), (3,0,0)], name="copy")'
+    assert "1 more" in run("export", two, root / "last.glb").stderr
+    assert "more" not in run("export", two, root / "all.glb", "--scene").stderr
+
+    # A link is replaced by a private file, and its target stays as it was.
+    if sys.platform != "win32":
+        (root / "target.glb").write_bytes(b"old")
+        (root / "target.glb").chmod(0o644)
+        (root / "link.glb").symlink_to(root / "target.glb")
+        run("export", expr, root / "link.glb")
+        assert not (root / "link.glb").is_symlink() and (root / "link.glb").stat().st_mode & 0o777 == 0o600
+        assert (root / "target.glb").read_bytes() == b"old"
+
     # Failures name the problem and write nothing.
     bad = run("export", "box(1) | shel(0.1)", root / "none.stl", succeeds=False)
     assert "did you mean 'shell'" in bad.stderr and not (root / "none.stl").exists()

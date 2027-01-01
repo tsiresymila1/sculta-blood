@@ -168,13 +168,13 @@ pub fn icosphere_mesh(r: f64, levels: u64) -> Mesh {
 fn split_four(t: Tri, q: Vec<u64>, mut out: Mesh) {
     let (ca, cb, cc) = (unpack_color(t.tint.a), unpack_color(t.tint.b), unpack_color(t.tint.c))
     let (cx, cy, cz) = (pack_color(ca.lerp(cb, 0.5)), pack_color(cb.lerp(cc, 0.5)), pack_color(cc.lerp(ca, 0.5)))
-    let x = t.uv.a.add(t.uv.b).scale(0.5)
-    let y = t.uv.b.add(t.uv.c).scale(0.5)
-    let z = t.uv.c.add(t.uv.a).scale(0.5)
-    out.tris.push(Tri { a: t.a, b: q[0], c: q[2], mat: t.mat, uv: Uvs { a: t.uv.a, b: x, c: z }, tint: Tint { a: t.tint.a, b: cx, c: cz } })
-    out.tris.push(Tri { a: q[0], b: t.b, c: q[1], mat: t.mat, uv: Uvs { a: x, b: t.uv.b, c: y }, tint: Tint { a: cx, b: t.tint.b, c: cy } })
-    out.tris.push(Tri { a: q[2], b: q[1], c: t.c, mat: t.mat, uv: Uvs { a: z, b: y, c: t.uv.c }, tint: Tint { a: cz, b: cy, c: t.tint.c } })
-    out.tris.push(Tri { a: q[0], b: q[1], c: q[2], mat: t.mat, uv: Uvs { a: x, b: y, c: z }, tint: Tint { a: cx, b: cy, c: cz } })
+    let x = t.uv.a.wide().add(t.uv.b.wide()).scale(0.5)
+    let y = t.uv.b.wide().add(t.uv.c.wide()).scale(0.5)
+    let z = t.uv.c.wide().add(t.uv.a.wide()).scale(0.5)
+    out.tris.push(Tri { a: t.a, b: q[0], c: q[2], mat: t.mat, uv: uvs_of(t.uv.a.wide(), x, z), tint: Tint { a: t.tint.a, b: cx, c: cz } })
+    out.tris.push(Tri { a: q[0], b: t.b, c: q[1], mat: t.mat, uv: uvs_of(x, t.uv.b.wide(), y), tint: Tint { a: cx, b: t.tint.b, c: cy } })
+    out.tris.push(Tri { a: q[2], b: q[1], c: t.c, mat: t.mat, uv: uvs_of(z, y, t.uv.c.wide()), tint: Tint { a: cz, b: cy, c: t.tint.c } })
+    out.tris.push(Tri { a: q[0], b: q[1], c: q[2], mat: t.mat, uv: uvs_of(x, y, z), tint: Tint { a: cx, b: cy, c: cz } })
 }
 
 // Split every triangle in four at its edge midpoints.
@@ -551,11 +551,12 @@ pub fn facets_mesh(points: Vec<Vec3>, faces: Vec<Vec<u64>>) -> Mesh fails { Bad 
     m
 }
 
-fn solid_near(m: Mesh, volume: f64, rel: f64) -> bool {
+fn solid_near(m: Mesh, volume: f64, rel: f64) -> bool needs { std.tasks.Tasks } {
     is_closed_oriented(m) && !has_self_intersections(m) && (m.volume() - volume).abs() <= rel * volume
 }
 
 test "primitives are closed solids of the right volume" {
+    provide { std.tasks.PoolTasks } {
     let pi = std.f64.PI
     assert solid_near(box_mesh(4.0, 2.0, 0.5), 4.0, 1e-9)
     assert solid_near(cyl_mesh(1.0, 2.0, 64), 2.0 * pi, 0.01)
@@ -566,17 +567,21 @@ test "primitives are closed solids of the right volume" {
     assert solid_near(torus_mesh(2.0, 0.5, 64, 32), pi * pi, 0.02)
     assert solid_near(revolve_mesh([v2(5.0, 0.0), v2(10.0, 0.0), v2(10.0, 5.0), v2(5.0, 5.0), v2(5.0, 0.0)], 96), pi * 375.0, 0.01)
     assert solid_near(thread_mesh(1.0, 1.2, 0.3, 4.0), pi * 1.2 * 1.2, 0.3)
+    }
 }
 
 test "gears of any tooth count are simple outlines" {
+    provide { std.tasks.PoolTasks } {
     for z in [6u64, 20, 42, 120, 300] {
         let m = extrude_mesh(Sketch { loops: [gear_loop(z, 1.0, 20.0)] }, 0.0, 1.0)?
         let r = z.to_f64() / 2.0
         assert is_closed_oriented(m) && !has_self_intersections(m) && (m.volume() / (std.f64.PI * r * r) - 1.0).abs() < 0.2
     }
+    }
 }
 
 test "swept solids" {
+    provide { std.tasks.PoolTasks } {
     let ell: Vec<Vec3> = [v3(0.0, 0.0, 0.0), v3(4.0, 0.0, 0.0), v3(4.0, 4.0, 0.0)]
     let m = tube_mesh(ell, 0.5, 32, false) catch { Bad { .. } => Mesh.empty() }
     assert solid_near(m, std.f64.PI * 0.25 * 8.0, 0.02)
@@ -587,4 +592,5 @@ test "swept solids" {
     assert is_closed_oriented(handle) && handle.volume() > 0.0
     let lofted = loft_mesh([(0.0, circle_points(1.0, 24)), (2.0, [v2(-1.0, -1.0), v2(1.0, -1.0), v2(1.0, 1.0), v2(-1.0, 1.0)])], 32) catch { Bad { .. } => Mesh.empty() }
     assert is_closed_oriented(lofted) && lofted.volume() > 5.0
+    }
 }

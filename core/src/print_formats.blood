@@ -5,7 +5,7 @@ namespace sculta_core
 
 const MODEL_SPEC: str = "http://schemas.microsoft.com/3dmanufacturing"
 
-fn export_3mf(s: Scene) -> Vec<u8> fails { Bad } {
+fn export_3mf(s: Scene) -> Vec<u8> needs { std.tasks.Tasks } fails { Bad } {
     let x = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<model unit=\"${unit_name(s.unit)}\" xmlns=\"${MODEL_SPEC}/core/2015/02\" xmlns:m=\"${MODEL_SPEC}/material/2015/02\"><resources><basematerials id=\"1\">"
     for m in s.materials { x.push("<base name=\"${xml_text(m.name)}\" displaycolor=\"${hex_color(m.color, m.alpha)}\"/>") }
     x.push("</basematerials>")
@@ -39,7 +39,7 @@ fn export_3mf(s: Scene) -> Vec<u8> fails { Bad } {
             if pics.lookup(k.texture) is .Some(pic) {
                 let g = maps.remove(pic).unwrap_or((next, "", 0))
                 if g.0 == next { next = next + 1 }
-                for q in [t.uv.a, t.uv.b, t.uv.c] { g.1.push("<m:tex2coord u=\"${fmt_f64(q.x)}\" v=\"${fmt_f64(q.y)}\"/>") }
+                for q in [t.uv.a.wide(), t.uv.b.wide(), t.uv.c.wide()] { g.1.push("<m:tex2coord u=\"${fmt_f64(q.x)}\" v=\"${fmt_f64(q.y)}\"/>") }
                 body.push(" pid=\"${g.0}\" p1=\"${g.2}\" p2=\"${g.2 + 1}\" p3=\"${g.2 + 2}\"/>")
                 g.2 = g.2 + 3
                 maps.insert(pic, g)
@@ -210,8 +210,8 @@ fn Model3.triangle(mut d: Model3, tag: str, usual: (str, str), paints: Map<str, 
             if i >= uv.len() || j >= uv.len() || k >= uv.len() { fail bad_file("3MF") }
             if image != NO_IMAGE {
                 t.mat = add_material(mut d.mats, Material { name: "picture", color: v3(1.0, 1.0, 1.0), texture: image })
-                t.uv = Uvs { a: uv[i], b: uv[j], c: uv[k] }
-                if !t.has_uvs() { t.uv = Uvs { a: v2(1.0, 0.0), b: v2(1.0, 0.0), c: v2(1.0, 0.0) } }
+                t.uv = uvs_of(uv[i], uv[j], uv[k])
+                if !t.has_uvs() { t.uv = uvs_of(v2(1.0, 0.0), v2(1.0, 0.0), v2(1.0, 0.0)) }
             }
         }
     }
@@ -257,7 +257,7 @@ fn amf_unit(name: str) -> f64 { if name == "inch" { 0.0254 } else if name == "me
 
 fn amf_color(c: Vec3, a: f64) -> str { "<color><r>${fmt_f64(c.x)}</r><g>${fmt_f64(c.y)}</g><b>${fmt_f64(c.z)}</b><a>${fmt_f64(a)}</a></color>" }
 
-fn export_amf(s: Scene) -> str fails { Bad } {
+fn export_amf(s: Scene) -> str needs { std.tasks.Tasks } fails { Bad } {
     // Centimeters are not an AMF unit.
     let unit = "millimeter"
     let k = s.unit / 0.001

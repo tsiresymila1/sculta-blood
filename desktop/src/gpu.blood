@@ -7,6 +7,7 @@ extern service Sdl {
     fn destroy_window(win: u64) = "sculta_destroy_window"
     fn poll_view(mut out: [f32]) = "sculta_poll_view"
     fn delay(ms: u32) = "sculta_delay"
+    fn save(path: [u8], data: [u8]) -> i32 = "sculta_save"
     fn wgpu_init(win: u64, width: u32, height: u32, vertices: [f32]) -> u64 = "sculta_wgpu_init"
     fn wgpu_set_images(ctx: u64, size: u32, colors: [u8], pixels: [u8]) -> i32 = "sculta_wgpu_set_images"
     fn wgpu_set_env(ctx: u64, width: u32, height: u32, pixels: [f32]) -> i32 = "sculta_wgpu_set_env"
@@ -66,7 +67,7 @@ fn load_scene(s: sculta_core.Scene, floor: bool) -> Load {
                     push3(mut l.data, sculta_core.v3(m.roughness, m.metallic, if m.pattern == "wood" { -m.pattern_scale } else if m.pattern == "checker" { m.pattern_scale } else { 0.0 }))
                     push3(mut l.data, m.emissive.linear().scale(m.emissive_strength))
                     l.data.push(1.0f32)
-                    let uv = [t.uv.a, t.uv.b, t.uv.c][k]
+                    let uv = [t.uv.a.wide(), t.uv.b.wide(), t.uv.c.wide()][k]
                     l.data.push(uv.x.to_f32())
                     l.data.push((1.0 - uv.y).to_f32())
                     for id in [m.texture, m.normal_map, m.rough_map, m.emissive_map] { l.data.push(if id == sculta_core.NO_IMAGE { -1.0f32 } else { layer_of(pics, id) }) }
@@ -156,7 +157,7 @@ fn shoot(ctx: u64, p: Vec<f32>, w: u64, h: u64) -> Vec<u8> needs { Sdl } fails {
 }
 
 // One frame rendered off screen, as RGBA bytes.
-pub fn capture(whole: sculta_core.Scene, o: sculta_core.RenderOptions) -> Vec<u8> needs { Sdl } fails { sculta_core.Bad } {
+pub fn capture(whole: sculta_core.Scene, o: sculta_core.RenderOptions) -> Vec<u8> needs { std.tasks.Tasks, Sdl } fails { sculta_core.Bad } {
     if o.samples > 0 { fail sculta_core.Bad { msg: "--samples is for the render command; gpu draws one frame" } }
     let s = sculta_core.scene_for(whole, o)?
     let quad = o.view == "quad"
@@ -180,7 +181,7 @@ pub fn capture(whole: sculta_core.Scene, o: sculta_core.RenderOptions) -> Vec<u8
 
 // Interactive window: drag or arrows orbit, wheel or +/- zooms, space spins.
 // `frames` above 0 closes the window after that many frames.
-pub fn view(whole: sculta_core.Scene, o: sculta_core.RenderOptions, frames: u64) needs { Sdl } fails { sculta_core.Bad } {
+pub fn view(whole: sculta_core.Scene, o: sculta_core.RenderOptions, frames: u64) needs { std.tasks.Tasks, Sdl } fails { sculta_core.Bad } {
     if o.view == "quad" { fail sculta_core.Bad { msg: "the window shows one view; quad is for render and gpu" } }
     let s = sculta_core.scene_for(whole, o)?
     let start = sculta_core.camera_for(s, o.view, 4.0 / 3.0)?
