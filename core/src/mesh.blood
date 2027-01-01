@@ -178,6 +178,8 @@ pub fn Mesh.rotate(m: Mesh, axis: u64, degrees: f64) -> Mesh {
 pub fn Mesh.append(mut m: Mesh, other: Mesh) {
     let base = m.positions.len()
     let first = m.surfs.len()
+    // Grow once per copy at most, and by half when many follow.
+    if m.tris.len() + other.tris.len() > 1024 && m.tris.is_empty() { m.tris.reserve(other.tris.len()); m.positions.reserve(other.positions.len()) }
     for p in other.positions { m.positions.push(p) }
     for s in other.surfs { m.surfs.push(s) }
     for t in other.tris { m.tris.push(Tri { a: t.a + base, b: t.b + base, c: t.c + base, mat: t.mat, uv: t.uv, surf: shifted(t, first, other.surfs.len()), tint: t.tint }) }

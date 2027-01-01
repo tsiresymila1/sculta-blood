@@ -113,12 +113,34 @@ pub fn Session.part(s: Session, name: str) -> Option<Item> {
 }
 
 fn Session.scene_with(s: Session, names: Vec<str>) -> Scene {
-    let items: Vec<Item> = []
+    let l: Vec<(Item, Copies)> = []
     for n in names {
         let .Some(it) = s.part(n) else { continue }
-        let copies = Copies { name: "", count: 0 }
-        if s.st.vars.get_view(n) is .Some(.Solid { p }) { copies = p.copies.clone() }
-        if copies.count < 1 || it.mesh.tris.len() % copies.count != 0 { items.push(it.clone()); continue }
+        if s.st.vars.get_view(n) is .Some(v) { if v is .Solid { p } { l.push((it, p.copies.clone())) } }
+    }
+    s.arrange(move l)
+}
+
+// The scene of a session that is done: parts move there instead of being
+// copied.
+pub fn Session.hand_over(mut s: Session, all: bool) -> Scene {
+    let l: Vec<(Item, Copies)> = []
+    let names: Vec<str> = if all { s.st.parts.clone() } else { [s.st.last.clone()] }
+    for n in names {
+        let old = s.st.vars.remove(n)
+        if move old is .Some(v) { if move v is .Solid { p } {
+            let copies = p.copies.clone()
+            l.push((Item { name: n.clone(), group: p.group.clone(), smooth: p.smooth, pivot: p.pivot.unwrap_or(s.st.pivot), decals: p.decals.clone(), tangents: p.tangents, intent: p.intent.clone(), mesh: p.mesh }, copies))
+        } }
+    }
+    s.arrange(move l)
+}
+
+fn Session.arrange(s: Session, move list: Vec<(Item, Copies)>) -> Scene {
+    let items: Vec<Item> = []
+    for q in move list {
+        let (it, copies) = q
+        if copies.count < 1 || it.mesh.tris.len() % copies.count != 0 { items.push(it); continue }
         let each = it.mesh.tris.len() / copies.count
         for k in 0..copies.count {
             let one = it.clone()
@@ -145,6 +167,8 @@ fn Session.scene_with(s: Session, names: Vec<str>) -> Scene {
 
 // Every named part, without `_` helpers.
 pub fn Session.scene(s: Session) -> Scene { s.scene_with(s.st.parts) }
+
+pub fn Session.part_count(s: Session) -> u64 { s.st.parts.len() }
 
 // Only the part assigned last.
 pub fn Session.target(s: Session) -> Scene {
@@ -196,7 +220,8 @@ fn Session.exec(mut s: Session, stmt: Stmt) fails { Bad } {
             if name == "pi" || name == "true" || name == "false" { fail Bad { msg: "'${name}' is a constant" } }
             let v = s.eval(value)?
             // A list of solids is their union wherever a solid is expected.
-            let v2 = if v is .List { items } { if !items.is_empty() && items[0] is .Solid { .. } && !name.starts_with("_") { Value.Solid { p: s.as_part(v, name)? } } else { v.clone() } } else { v.clone() }
+            let solids = if v is .List { items } { !items.is_empty() && items[0] is .Solid { .. } && !name.starts_with("_") } else { false }
+            let v2 = if solids { Value.Solid { p: s.take_part(move v, name)? } } else { v }
             if v2 is .Nothing { fail Bad { msg: "the right side of '${name} =' has no value" } }
             s.assign(name, v2)
         }
@@ -614,7 +639,15 @@ fn axis_index(t: str, what: str) -> u64 fails { Bad } {
 
 // Union of many solids; copies with disjoint boxes are simply collected.
 // Copies side by side, overlapping or not.
-fn joined(list: Vec<Mesh>) -> Mesh { let out = Mesh.empty(); for m in list { out.append(m) }; out }
+fn joined(list: Vec<Mesh>) -> Mesh {
+    let out = Mesh.empty()
+    let (faces, points) = (0u64, 0u64)
+    for m in list { faces = faces + m.tris.len(); points = points + m.positions.len() }
+    out.tris.reserve(faces)
+    out.positions.reserve(points)
+    for m in list { out.append(m) }
+    out
+}
 
 // Union of any number of solids. Those that meet no other are only appended;
 // the rest are joined in pairs within their group.
@@ -668,6 +701,12 @@ fn Session.as_part(s: Session, v: Value, what: str) -> Part fails { Bad } {
     fail Bad { msg: "${what} needs a solid, got ${kind_of(v)}" }
 }
 
+// The same, without a copy when the value is a solid itself.
+fn Session.take_part(s: Session, move v: Value, what: str) -> Part fails { Bad } {
+    if v is .Solid { .. } { if move v is .Solid { p } { return p }; fail Bad { msg: what.clone() } }
+    s.as_part(v, what)?
+}
+
 // cut([a, b, c]) takes the others out of the first.
 fn Session.cut_list(s: Session, v: Value) -> Part fails { Bad } {
     let .List { items } = v else { fail Bad { msg: "cut() needs a solid to remove" } }
@@ -679,7 +718,9 @@ fn Session.cut_list(s: Session, v: Value) -> Part fails { Bad } {
     p
 }
 
-fn Session.mesh(s: Session, b: Bound, i: u64) -> Mesh fails { Bad } { s.as_part(b.need(i)?, b.what(i))?.mesh }
+fn Session.mesh(s: Session, b: Bound, i: u64) -> Mesh fails { Bad } {
+    if b.vals[i] is .Some(v) { if v is .Solid { p } { return p.mesh.clone() } }
+    s.as_part(b.need(i)?, b.what(i))?.mesh }
 
 // at= takes one point or a list of points.
 fn placements(v: Option<Value>, what: str) -> Vec<Vec3> fails { Bad } {
@@ -712,7 +753,7 @@ fn copies(m: Mesh, at: Vec<Vec3>) -> Mesh fails { Bad } {
     union_all(list)?
 }
 
-fn Session.call(mut s: Session, called: str, move a: Args, subject: Option<Value>) -> Value fails { Bad } {
+fn Session.call(mut s: Session, called: str, move a: Args, move subject: Option<Value>) -> Value fails { Bad } {
     let name = called.clone()
     if s.st.macros.lookup(called).is_none() {
         let old = ["hollow_cyl", "bspline", "facts", "unit", "anchor", "bake_color"]
@@ -720,21 +761,27 @@ fn Session.call(mut s: Session, called: str, move a: Args, subject: Option<Value
     }
     if s.st.macros.lookup(name) is .Some(m) { return s.call_macro(name, m, a, subject)? }
     if subject.is_none() {
-        if s.math(name, a)? is .Some(v) { return v }
-        if s.profile(name, a)? is .Some(v) { return v }
-        if s.primitive(name, a)? is .Some(v) { return v }
-        if s.command(name, a)? is .Some(v) { return v }
+        let done = s.math(name, a)?
+        if move done is .Some(v) { return v }
+        let done = s.profile(name, a)?
+        if move done is .Some(v) { return v }
+        let done = s.primitive(name, a)?
+        if move done is .Some(v) { return v }
+        let done = s.command(name, a)?
+        if move done is .Some(v) { return v }
     }
     if library_macro(name) is .Some(m) { return s.call_macro(name, m, a, subject)? }
     // Operators also accept their subject as the first argument.
     let sub: Value = Value.Nothing
-    if subject is .Some(v) { sub = v.clone() } else {
+    if move subject is .Some(v) { sub = v } else {
         if a.pos.is_empty() { fail unknown_function(name) }
         sub = a.pos[0].clone()
         a.pos = a.pos.slice(1, a.pos.len())
     }
-    if s.flat_op(name, sub, a)? is .Some(v) { return v }
-    if s.solid_op(name, sub, a)? is .Some(v) { return v }
+    let done = s.flat_op(name, sub, a)?
+    if move done is .Some(v) { return v }
+    let made = s.solid_op(name, move sub, move a)?
+    if move made is .Some(v) { return v }
     fail unknown_function(name)
 }
 
@@ -1078,7 +1125,7 @@ fn round_each(p: Vec<Vec2>, r: Vec<f64>, segs: u64) -> Vec<Vec2> {
     out
 }
 
-fn Session.solid(s: Session, m: Mesh) -> Value { Value.Solid { p: Part { mesh: m.clone(), smooth: s.st.smooth } } }
+fn Session.solid(s: Session, move m: Mesh) -> Value { Value.Solid { p: Part { mesh: m, smooth: s.st.smooth } } }
 
 fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fails { Bad } {
     let a = input.clone()
@@ -1373,7 +1420,7 @@ fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fa
         let lift = number(z, "${name}(): 'z0'")? - m.bounds().min.z
         for i in 0..where_.len() { where_[i].z = lift }
     }
-    .Some(s.solid(copies(m, where_)?))
+    .Some(s.solid(move copies(m, where_)?))
 }
 
 // "origin" gives a group from a file its own place back.
@@ -1475,22 +1522,24 @@ fn Bound.unit_range(b: Bound, i: u64, d: f64) -> f64 fails { Bad } {
 }
 
 // Operators on a solid. The subject keeps its group and shading settings.
-fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Option<Value> fails { Bad } {
+fn Session.solid_op(mut s: Session, name: str, move sub: Value, move a: Args) -> Option<Value> fails { Bad } {
     let known = " add union cut sub diff intersect smooth_add sadd smooth_cut scut smooth_intersect sintersect bevel shell offset solidify extrude inset grid_on map_surface tangents decal_anchor intent subsurf subdiv move translate rot rotate scale align align_z0 on place_on mirror array pattern_linear radial pattern_radial mat material color vcolor pivot imprint smooth flat deform bisect repair remesh decimate lod group inst instance uv_map box_uv unwrap uv "
     if !known.contains(" ${name} ") { return .None }
-    let part = s.as_part(sub, "${name}()")?
+    // union([a, b]) has nothing left to combine.
+    if a.pos.is_empty() && a.keys.is_empty() && sub is .List { .. } && " cut sub diff ".contains(" ${name} ") { return .Some(Value.Solid { p: s.cut_list(sub)? }) }
+    let listed = sub is .List { .. }
+    let part = s.take_part(move sub, "${name}()")?
     let moves = " move translate rot rotate scale align align_z0 on place_on ".contains(" ${name} ")
     if !moves && !" mat material color vcolor group pivot smooth flat uv_map box_uv unwrap uv tangents intent decal_anchor ".contains(" ${name} ") { part.copies = Copies { name: "", count: 0 } }
-    let m = part.mesh.clone()
+    // Operators that leave the shape alone work in place.
+    let m = if " mat material color group pivot smooth flat intent ".contains(" ${name} ") { Mesh.empty() } else if " vcolor uv_map box_uv unwrap uv tangents decal_anchor ".contains(" ${name} ") { part.mesh.clone() } else { std.mem.replace(mut part.mesh, Mesh.empty()) }
     // Decals ride along as loose points.
     let loose = m.positions.len()
     if moves { if part.tangents is .Some(q) { let _ = m.vertex(q.origin); let _ = m.vertex(q.origin.add(q.axis)) } }
     let first = m.positions.len()
     if moves { for d in part.decals { for p in d.points() { let _ = m.vertex(p) } } }
-    let a = input.clone()
     if name == "add" || name == "union" || name == "cut" || name == "sub" || name == "diff" || name == "intersect" {
-        // union([a, b]) has nothing left to combine.
-        if name != "intersect" && a.pos.is_empty() && a.keys.is_empty() && sub is .List { .. } { return .Some(Value.Solid { p: if name == "union" || name == "add" { part } else { s.cut_list(sub)? } }) }
+        if name != "intersect" && a.pos.is_empty() && a.keys.is_empty() && listed { part.mesh = m; return .Some(Value.Solid { p: part }) }
         let b = bind(name, "other|b at rot|rotate", a)?
         let tool = s.mesh(b, 0)?
         if b.vals[2] is .Some(r) { tool = turn(tool, to_vec3(r, b.what(2))?) }
@@ -1756,6 +1805,8 @@ fn Session.solid_op(mut s: Session, name: str, sub: Value, input: Args) -> Optio
         let sizes: Vec<Vec3> = if b.vals[2] is .Some(v) { if v is .Num { v: x } { [v3(x, x, x)] } else { per_copy(v, at.len(), b.what(2))? } } else { [v3(1.0, 1.0, 1.0)] }
         part.mesh = Mesh.empty()
         room_for(m.tris.len().to_f64() * at.len().to_f64(), "inst()")?
+        part.mesh.tris.reserve(m.tris.len() * at.len())
+        part.mesh.positions.reserve(m.positions.len() * at.len())
         let marks = Mesh.empty()
         for d in part.decals { for p in d.points() { let _ = marks.vertex(p) } }
         if part.tangents is .Some(q) { let _ = marks.vertex(q.origin); let _ = marks.vertex(q.origin.add(q.axis)) }

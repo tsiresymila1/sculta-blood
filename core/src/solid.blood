@@ -117,15 +117,14 @@ fn half_edges(m: Mesh) -> Option<Map<(u64, u64), u64>> {
 // Directed edges by their first vertex: the second one and the face, sorted.
 struct Fans { from: Vec<u64>, out: Vec<(u64, u64)> }
 
-fn Fans.new(m: Mesh) -> Fans {
-    let n = m.positions.len()
+fn Fans.new(tris: Vec<Tri>, n: u64) -> Fans {
     let from = Vec.filled<u64>(n + 1, 0)
-    for t in m.tris { for v in [t.a, t.b, t.c] { from[v + 1] = from[v + 1] + 1 } }
+    for t in tris { for v in [t.a, t.b, t.c] { from[v + 1] = from[v + 1] + 1 } }
     for v in 0..n { from[v + 1] = from[v + 1] + from[v] }
     let fill = from.clone()
-    let out = Vec.filled<(u64, u64)>(3 * m.tris.len(), (0, 0))
-    for i in 0..m.tris.len() {
-        let t = m.tris[i]
+    let out = Vec.filled<(u64, u64)>(3 * tris.len(), (0, 0))
+    for i in 0..tris.len() {
+        let t = tris[i]
         for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] { out[fill[e.0]] = (e.1, i); fill[e.0] = fill[e.0] + 1 }
     }
     for v in 0..n {
@@ -158,7 +157,7 @@ fn Fans.find(s: Fans, a: u64, b: u64) -> Option<u64> {
 // Why a mesh is not a closed oriented 2-manifold; empty when it is one.
 pub fn manifold_error(m: Mesh) -> str {
     if m.tris.is_empty() { return "mesh is empty" }
-    let he = Fans.new(m)
+    let he = Fans.new(m.tris, m.positions.len())
     for v in 0..m.positions.len() {
         for i in he.from[v]..he.from[v + 1] {
             let w = he.out[i].0
@@ -318,13 +317,13 @@ struct Arr {
     in_face: Vec<Vec<u64>>
     segs: Vec<Vec<(u64, u64)>>
     coplanar: Vec<Vec<u64>>
-    cut: Set<(u64, u64)>
     // Points and constraints of each face, for quick lookups.
     // Faces that hold a vertex strictly inside, mostly none or one.
     within: Vec<Vec<u64>>
     // Edges that hold a vertex between their ends.
     lies: Vec<Vec<u64>>
-    drawn: Set<(u64, (u64, u64))>
+    // Lines drawn on faces, by their lower vertex: the other end and the face.
+    lines: Vec<Vec<(u64, u64)>>
     eps: f64
 }
 
@@ -343,7 +342,8 @@ fn Arr.build(a: Mesh, b: Mesh, eps: f64) -> Arr {
     }
     let surfs = a.surfs.clone()
     let tags: Vec<u64> = []
-    for q in b.surfs { tags.push(add_surf(mut surfs, q)) }
+    // Surfaces of one solid differ already.
+    for q in b.surfs { let same: u64 = 0; for i in 0..a.surfs.len() { if same_surf(a.surfs[i], q) { same = i + 1; break } }; if same == 0 { surfs.push(q); same = surfs.len() }; tags.push(same) }
     let tris = a.tris.clone()
     for t in b.tris { tris.push(Tri { a: map[t.a], b: map[t.b], c: map[t.c], mat: t.mat, uv: t.uv, surf: if t.surf == 0 || t.surf > tags.len() { 0 } else { tags[t.surf - 1] }, tint: t.tint }) }
     let ids: Map<(u64, u64), u64> = Map.new()
@@ -369,7 +369,7 @@ fn Arr.build(a: Mesh, b: Mesh, eps: f64) -> Arr {
     let within: Vec<Vec<u64>> = []
     let lies: Vec<Vec<u64>> = []
     for _q in p { within.push([]); lies.push([]) }
-    Arr { p, surfs, tris, na: a.tris.len(), edge_of, edges, on_edge, in_face, segs, coplanar, cut: Set.new(), within, lies, drawn: Set.new(), eps }
+    Arr { p, surfs, tris, na: a.tris.len(), edge_of, edges, on_edge, in_face, segs, coplanar, within, lies, lines: [], eps }
 }
 
 fn Arr.edge_has(s: Arr, e: u64, v: u64) -> bool {
@@ -490,8 +490,15 @@ fn Arr.face_points(s: Arr, f: u64) -> Vec<u64> {
 fn Arr.add_seg(mut s: Arr, f: u64, a: u64, b: u64) {
     if a == b { return }
     let k = edge_key(a, b)
-    if s.drawn.insert((f, k)) { s.segs[f].push(k) }
-    let _ = s.cut.insert(k)
+    while s.lines.len() < s.p.len() { s.lines.push([]) }
+    if !s.lines[k.0].contains((k.1, f)) { s.lines[k.0].push((k.1, f)); s.segs[f].push(k) }
+}
+
+// Whether the surfaces of both solids meet along this edge.
+fn Arr.is_cut(s: Arr, k: (u64, u64)) -> bool {
+    if k.0 >= s.lines.len() { return false }
+    for l in s.lines[k.0] { if l.0 == k.1 { return true } }
+    false
 }
 
 // Link the shared points of a line in order, as constraints on face f.
@@ -873,7 +880,8 @@ pub fn project2(p: Vec3, n: Vec3) -> Vec2 {
     if up { v2(x, y) } else { v2(y, x) }
 }
 
-fn Arr.split_face(s: Arr, f: u64, mut out: Vec<Tri>) -> bool {
+// `slot` is scratch room: the place of a vertex in the patch.
+fn Arr.split_face(s: Arr, f: u64, mut slot: Vec<u64>, mut out: Vec<Tri>) -> bool {
     let t = s.tris[f]
     let e = s.edge_of[f]
     if s.in_face[f].is_empty() && s.on_edge[e[0]].is_empty() && s.on_edge[e[1]].is_empty() && s.on_edge[e[2]].is_empty() {
@@ -910,11 +918,10 @@ fn Arr.split_face(s: Arr, f: u64, mut out: Vec<Tri>) -> bool {
         near = patch.star[id]
     }
     patch.relax()
-    let local: Map<u64, u64> = Map.new()
-    for i in 0..patch.ids.len() { local.insert(patch.ids[i], i) }
+    for i in 0..patch.ids.len() { slot[patch.ids[i]] = i }
     for g in s.segs[f] {
-        let .Some(a) = local.lookup(g.0) else { return false }
-        let .Some(b) = local.lookup(g.1) else { return false }
+        let (a, b) = (slot[g.0], slot[g.1])
+        if a >= patch.ids.len() || patch.ids[a] != g.0 || b >= patch.ids.len() || patch.ids[b] != g.1 { return false }
         if !patch.constrain(a, b, s.eps) { return false }
     }
     patch.relax()
@@ -976,33 +983,33 @@ fn Arr.collect(s: Arr, first: bool, other: Mesh, op: BoolOp, fill_mat: u64, mut 
     let subs: Vec<Tri> = []
     let src: Vec<u64> = []
     let range = if first { 0..s.na } else { s.na..s.tris.len() }
+    let slot = Vec.filled<u64>(s.p.len(), 0)
     for f in range {
-        if !s.split_face(f, mut subs) { return false }
+        if !s.split_face(f, mut slot, mut subs) { return false }
         while src.len() < subs.len() { src.push(f) }
     }
     let parent: Vec<u64> = []
-    let open: Map<(u64, u64), u64> = Map.new()
+    for i in 0..subs.len() { parent.push(i) }
+    let fans = Fans.new(subs, s.p.len())
     for i in 0..subs.len() {
-        parent.push(i)
         let t = subs[i]
         for e in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] {
-            let k = edge_key(e.0, e.1)
-            if s.cut.contains(k) { continue }
-            if open.lookup(k) is .Some(j) { join_sets(mut parent, i, j) } else { open.insert(k, i) }
+            if e.0 > e.1 && fans.find(e.1, e.0) is .Some(j) { if !s.is_cut((e.1, e.0)) { join_sets(mut parent, i, j) } }
         }
     }
     // Largest triangle of each patch decides for the whole patch.
-    let rep: Map<u64, (f64, u64)> = Map.new()
+    let rep = Vec.filled<(f64, u64)>(subs.len(), (-1.0, 0))
     for i in 0..subs.len() {
         let t = subs[i]
         let area = s.p[t.b].sub(s.p[t.a]).cross(s.p[t.c].sub(s.p[t.a])).len()
         let r = find_set(mut parent, i)
-        if area > rep.lookup(r).unwrap_or((-1.0, 0)).0 { rep.insert(r, (area, i)) }
+        if area > rep[r].0 { rep[r] = (area, i) }
     }
     let bodies = shell_boxes(other)
-    let keep: Map<u64, bool> = Map.new()
-    for r in rep.keys_view() {
-        let i = rep.lookup(r).unwrap_or((0.0, 0)).1
+    let keep = Vec.filled<bool>(subs.len(), false)
+    for r in 0..subs.len() {
+        if rep[r].0 < 0.0 { continue }
+        let i = rep[r].1
         let t = subs[i]
         let c = s.p[t.a].add(s.p[t.b]).add(s.p[t.c]).scale(1.0 / 3.0)
         let n = s.p[t.b].sub(s.p[t.a]).cross(s.p[t.c].sub(s.p[t.a]))
@@ -1016,10 +1023,10 @@ fn Arr.collect(s: Arr, first: bool, other: Mesh, op: BoolOp, fill_mat: u64, mut 
             let inside = turns > 0.5
             if op == .Union { !inside } else if op == .Intersection { inside } else if first { !inside } else { inside }
         }
-        keep.insert(r, wanted)
+        keep[r] = wanted
     }
     for i in 0..subs.len() {
-        if keep.lookup(find_set(mut parent, i)).unwrap_or(false) {
+        if keep[find_set(mut parent, i)] {
             let t = subs[i]
             let mat = if first || t.mat != 0 { t.mat } else { fill_mat }
             let k = Tri { a: t.a, b: t.b, c: t.c, mat, uv: t.uv, surf: t.surf, tint: t.tint }

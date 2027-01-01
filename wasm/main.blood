@@ -30,7 +30,7 @@ pub fn answer(request: str) -> Vec<u8> needs { std.tasks.Tasks } fails { sculta_
     }
     s.run(sculta_core.from_dialect(text(v, "script", ""), text(v, "dialect", "pipe"))?)?
     let all = if v.get_view("all") is .Some(x) { x.as_bool().unwrap_or(true) } else { true }
-    let scene = if all { s.scene() } else { s.target() }
+    let scene = s.hand_over(all)
     if output == "inspect" { return std.bytes.of_str(sculta_core.inspect_scene(scene)) }
     if output == "lint" { return std.bytes.of_str(std.text.join(sculta_core.lint_scene(scene), "\n")) }
     if output == "png" {

@@ -137,14 +137,14 @@ fn open_input(arg: str, whole: bool, dialect: str, unit: str, extrude: f64) -> s
 
 // Every part, one named part, or the part assigned last.
 pub fn pick(s: sculta_core.Session, part: str, all: bool) -> sculta_core.Scene fails { sculta_core.Bad } {
-    let whole = s.scene()
     if !part.is_empty() {
         let .Some(it) = s.part(part) else { fail bad("no part named '${part}'") }
-        whole.items = [it]
-        return whole
+        let one = s.target()
+        one.items = [it]
+        return one
     }
-    if whole.items.is_empty() { fail bad("the script defines no part") }
-    if all { whole } else { s.target() }
+    if s.part_count() == 0 { fail bad("the script defines no part") }
+    if all { s.scene() } else { s.target() }
 }
 
 fn run_command(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks, sculta_desktop.gpu.Sdl } fails { std.sys.IoError, sculta_core.Bad } {
@@ -173,8 +173,11 @@ fn run_command(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Task
         std.sys.Stdio.write_out("no findings\n")?
         return
     }
-    let scene = pick(s, o.part, o.scene)?
-    let hidden = s.scene().items.len() - scene.items.len()
+    if s.part_count() == 0 { fail bad("the script defines no part") }
+    let scene = if o.part.is_empty() { s.hand_over(o.scene) } else { pick(s, o.part, o.scene)? }
+    let hidden = s.part_count() - std.num.min(scene.items.len(), s.part_count())
+    // The scene is all that is left to write.
+    s = sculta_core.Session.new()
     if hidden > 0 && o.part.is_empty() { std.sys.Stdio.eprintln("note: using part '${scene.items[0].name}'; add --scene to include ${hidden} more") }
     let r = o.render.clone()
     if !o.env.is_empty() { r.env = sculta_core.parse_hdr(read_file(o.env)?)? }

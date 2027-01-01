@@ -349,7 +349,7 @@ fn glb_blocks(s: Scene, alone: bool) -> (str, Vec<u8>) {
         for t in it.mesh.tris { if !mats.contains(t.mat) { mats.push(t.mat) } }
         for mat in mats {
             // Vertices split where normals differ.
-            let ids: Map<((u64, i64, i64, i64), (i64, i64, u32)), u32> = Map.new()
+            let ids = Splits3.new(it.mesh.positions.len())
             let pos: Vec<u8> = []
             let nor: Vec<u8> = []
             let tex: Vec<u8> = []
@@ -370,10 +370,8 @@ fn glb_blocks(s: Scene, alone: bool) -> (str, Vec<u8>) {
                     let uv = if textured { [t.uv.a, t.uv.b, t.uv.c][k] } else { v2(0.0, 0.0) }
                     let hue = [t.tint.a, t.tint.b, t.tint.c][k]
                     // Mirrored textures need vertices of their own for tangents.
-                    let key = glb_key(v, n, uv, if along_u { hue | t.uv_side() } else { hue })
-                    let id = ids.lookup(key).unwrap_or(ids.len().to_u32())
-                    if id.to_u64() == ids.len() {
-                        ids.insert(key, id)
+                    let (id, fresh) = ids.place(v, glb_key(n, uv, if along_u { hue | t.uv_side() } else { hue }))
+                    if fresh {
                         let p = it.mesh.positions[v].sub(origin).scale(s.unit)
                         let q = v3(p.x.to_f32().to_f64(), p.z.to_f32().to_f64(), (0.0 - p.y).to_f32().to_f64())
                         box = box.include_point(q)
@@ -386,7 +384,7 @@ fn glb_blocks(s: Scene, alone: bool) -> (str, Vec<u8>) {
                         if textured { push_f32(mut tex, uv.x); push_f32(mut tex, 1.0 - uv.y) }
                         if painted { let c = unpack_color(hue).linear(); push_f32(mut hues, c.x); push_f32(mut hues, c.y); push_f32(mut hues, c.z) }
                     }
-                    idx.push_u32_le(id)
+                    idx.push_u32_le(id.to_u32())
                     count = count + 1
                 }
             }
@@ -476,13 +474,41 @@ fn base64_text(b: Vec<u8>) -> str {
 }
 
 // Vertex key of a corner, shared with the buffers above.
-fn glb_key(v: u64, n: Vec3, uv: Vec2, hue: u32) -> ((u64, i64, i64, i64), (i64, i64, u32)) { ((v, (n.x * 1000.0).round().to_i64(), (n.y * 1000.0).round().to_i64(), (n.z * 1000.0).round().to_i64()), ((uv.x * 1e6).round().to_i64(), (uv.y * 1e6).round().to_i64(), hue)) }
+@derive(Copy, Eq)
+struct CornerKey { u: i64, v: i64, x: i32, y: i32, z: i32, hue: u32 }
+
+fn glb_key(n: Vec3, uv: Vec2, hue: u32) -> CornerKey { CornerKey { u: (uv.x * 1e6).round().to_i64(), v: (uv.y * 1e6).round().to_i64(), x: (n.x * 1000.0).round().to_i32(), y: (n.y * 1000.0).round().to_i32(), z: (n.z * 1000.0).round().to_i32(), hue } }
+
+// Vertices written for each vertex of the mesh, in chains: few differ.
+struct Splits3 { head: Vec<u32>, next: Vec<u32>, keys: Vec<CornerKey> }
+
+const LAST: u32 = 4294967295u32
+
+fn Splits3.new(n: u64) -> Splits3 { Splits3 { head: Vec.filled<u32>(n, LAST), next: [], keys: [] } }
+
+fn Splits3.len(s: Splits3) -> u64 { s.keys.len() }
+
+fn Splits3.find(s: Splits3, v: u64, k: CornerKey) -> Option<u64> {
+    let i = s.head[v]
+    while i != LAST { let j = i.to_u64(); if s.keys[j] == k { return .Some(j) }; i = s.next[j] }
+    .None
+}
+
+// Number of the vertex, and whether it is new.
+fn Splits3.place(mut s: Splits3, v: u64, k: CornerKey) -> (u64, bool) {
+    if s.find(v, k) is .Some(j) { return (j, false) }
+    let id = s.keys.len()
+    s.next.push(s.head[v])
+    s.head[v] = id.to_u32()
+    s.keys.push(k)
+    (id, true)
+}
 
 // Top bit when the texture is mirrored on this face.
 fn Tri.uv_side(t: Tri) -> u32 { if t.uv.b.sub(t.uv.a).cross(t.uv.c.sub(t.uv.a)) < 0.0 { 2147483648u32 } else { 0u32 } }
 
 // Direction of the texture's u at each vertex, and the side v lies on.
-fn glb_tangents(it: Item, mat: u64, normals: Vec<Vec3>, ids: Map<((u64, i64, i64, i64), (i64, i64, u32)), u32>) -> Vec<u8> {
+fn glb_tangents(it: Item, mat: u64, normals: Vec<Vec3>, ids: Splits3) -> Vec<u8> {
     let m = it.mesh.clone()
     let sum = Vec.filled<Vec3>(ids.len(), Vec3.zero())
     let side = Vec.filled<f64>(ids.len(), 0.0)
@@ -497,7 +523,7 @@ fn glb_tangents(it: Item, mat: u64, normals: Vec<Vec3>, ids: Map<((u64, i64, i64
         for c in 0..3 {
             let v = [t.a, t.b, t.c][c]
             let n = normals[3 * i + c]
-            let id = ids.lookup(glb_key(v, n, [t.uv.a, t.uv.b, t.uv.c][c], [t.tint.a, t.tint.b, t.tint.c][c] | t.uv_side())).unwrap_or(0u32).to_u64()
+            let id = ids.find(v, glb_key(n, [t.uv.a, t.uv.b, t.uv.c][c], [t.tint.a, t.tint.b, t.tint.c][c] | t.uv_side())).unwrap_or(0)
             let w = u
             if it.tangents is .Some(q) { if q.radial { w = q.axis.cross(m.positions[v].sub(q.origin)).norm() } }
             sum[id] = sum[id].add(w)
