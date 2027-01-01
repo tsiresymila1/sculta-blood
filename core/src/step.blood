@@ -106,7 +106,7 @@ fn settle(rules: Vec<Rule>, from: Vec3) -> (Vec3, f64) {
         if err < 1e-14 { break }
         let d = solve_offsets(rows)
         p = p.add(d)
-        if d.len() < 1e-15 { break }
+        if d.len() < 1e-15 * (1.0 + p.len()) { break }
     }
     (p, err)
 }
@@ -411,9 +411,17 @@ fn borders_cross(b: Rebuild, frames: Vec<Option<Surf>>, chains: Vec<Chain3>, pat
                 q.push((unrolled(b.patches[g], frames[g], paths[i][k - 1]), unrolled(b.patches[g], frames[g], paths[i][k])))
             }
         }
-        for i in 0..p.len() {
-            for j in i + 1..p.len() {
-                if !crosses(q[i].0, q[i].1, q[j].0, q[j].1) { continue }
+        // From left to right, against the pieces that still reach this far.
+        let order: Vec<u64> = []
+        for i in 0..p.len() { order.push(i) }
+        order.sort_by({ (i: u64, j: u64) -> std.Ordering => order_f64(std.f64.min(q[i].0.x, q[i].1.x), std.f64.min(q[j].0.x, q[j].1.x)) })
+        let live: Vec<u64> = []
+        for i in order {
+            let left = std.f64.min(q[i].0.x, q[i].1.x)
+            live.retain({ (j: u64) -> bool => std.f64.max(q[j].0.x, q[j].1.x) >= left })
+            live.push(i)
+            for j in live {
+                if j == i || std.f64.max(q[i].0.y, q[i].1.y) < std.f64.min(q[j].0.y, q[j].1.y) || std.f64.max(q[j].0.y, q[j].1.y) < std.f64.min(q[i].0.y, q[i].1.y) || !crosses(q[i].0, q[i].1, q[j].0, q[j].1) { continue }
                 let near = std.f64.min(std.f64.min(p[i].0.dist(p[j].0), p[i].0.dist(p[j].1)), std.f64.min(p[i].1.dist(p[j].0), p[i].1.dist(p[j].1)))
                 if near > b.tol { return true }
             }

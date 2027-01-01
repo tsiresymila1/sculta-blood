@@ -112,18 +112,21 @@ fn selector(sel: str, n: Vec3) -> bool fails { Bad } {
 // Smallest displacement that best moves a point by `want` along each normal:
 // pseudo-inverse of the normal equations through Jacobi rotations.
 fn solve_offsets(rows: Vec<(Vec3, f64)>) -> Vec3 {
-    let a: Vec<Vec3> = [Vec3.zero(), Vec3.zero(), Vec3.zero()]
+    let a: [Vec3; 3] = [Vec3.zero(), Vec3.zero(), Vec3.zero()]
     let r = Vec3.zero()
     for q in rows {
         for i in 0..3 { a[i] = a[i].add(q.0.scale(q.0.at(i))) }
         r = r.add(q.0.scale(q.1))
     }
-    let e: Vec<Vec3> = [unit_axis(0), unit_axis(1), unit_axis(2)]
+    let e: [Vec3; 3] = [unit_axis(0), unit_axis(1), unit_axis(2)]
+    let tiny = 1e-16 * (a[0].x + a[1].y + a[2].z)
     for _sweep in 0..12 {
+        let turned = false
         for p in 0..2 {
             for q in p + 1..3 {
                 let off = e[p].dot(apply3(a, e[q]))
-                if off.abs() < 1e-18 { continue }
+                if off.abs() <= tiny { continue }
+                turned = true
                 let d = e[q].dot(apply3(a, e[q])) - e[p].dot(apply3(a, e[p]))
                 let t = 0.5 * std.f64.atan2(2.0 * off, d)
                 let u = e[p].scale(t.cos()).sub(e[q].scale(t.sin()))
@@ -132,6 +135,7 @@ fn solve_offsets(rows: Vec<(Vec3, f64)>) -> Vec3 {
                 e[q] = v
             }
         }
+        if !turned { break }
     }
     let x = Vec3.zero()
     for v in e {
@@ -141,7 +145,7 @@ fn solve_offsets(rows: Vec<(Vec3, f64)>) -> Vec3 {
     x
 }
 
-fn apply3(a: Vec<Vec3>, v: Vec3) -> Vec3 { a[0].scale(v.x).add(a[1].scale(v.y)).add(a[2].scale(v.z)) }
+fn apply3(a: [Vec3; 3], v: Vec3) -> Vec3 { a[0].scale(v.x).add(a[1].scale(v.y)).add(a[2].scale(v.z)) }
 
 // Move every face along its normal by d, keeping the topology.
 pub fn offset_mesh(m: Mesh, d: f64, open_top: bool) -> Mesh {

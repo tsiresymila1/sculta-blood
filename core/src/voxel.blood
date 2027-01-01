@@ -8,70 +8,142 @@ struct Field {
     d: Vec<f64>
 }
 
-fn closest_distance(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> f64 {
-    let ab = b.sub(a)
-    let ac = c.sub(a)
-    let ap = p.sub(a)
-    let n = ab.cross(ac)
-    let nn = n.dot(n)
-    if nn > 0.0 {
-        let u = ab.cross(ap).dot(n)
-        let v = c.sub(b).cross(p.sub(b)).dot(n)
-        let w = a.sub(c).cross(p.sub(c)).dot(n)
-        if u >= 0.0 && v >= 0.0 && w >= 0.0 { return (ap.dot(n)).abs() / nn.sqrt() }
-    }
-    std.f64.min(segment_distance(p, a, b), std.f64.min(segment_distance(p, b, c), segment_distance(p, c, a)))
-}
+// Triangles of a solid in a tree of boxes, and where columns along z cross it.
+struct Depths { w: World, hits: Vec<Vec<f64>>, n: [u64; 3], origin: Vec3, h: f64 }
 
-fn segment_distance(p: Vec3, a: Vec3, b: Vec3) -> f64 {
-    let d = b.sub(a)
-    let t = std.f64.clamp(p.sub(a).dot(d) / std.f64.max(d.dot(d), 1e-300), 0.0, 1.0)
-    p.dist(a.add(d.scale(t)))
-}
-
-// Exact near the surface (within `band`), signed `band` elsewhere.
-fn sample_mesh(m: Mesh, box: Aabb, h: f64, n: [u64; 3], band: f64) -> Field {
-    let f = Field { n: [n[0], n[1], n[2]], origin: box.min, h, d: Vec.filled<f64>(n[0] * n[1] * n[2], band) }
-    // Columns along z collect surface crossings for the sign.
-    let hits: Vec<Vec<f64>> = []
-    for _i in 0..n[0] * n[1] { hits.push([]) }
+fn Depths.new(m: Mesh, origin: Vec3, h: f64, n: [u64; 3]) -> Depths {
+    let d = Depths { w: build_world(Scene.of_mesh(m), RenderOptions { ground: false }), hits: [], n: [n[0], n[1], n[2]], origin, h }
+    for _i in 0..n[0] * n[1] { d.hits.push([]) }
     for t in m.tris {
-        let a = m.positions[t.a].sub(box.min)
-        let b = m.positions[t.b].sub(box.min)
-        let c = m.positions[t.c].sub(box.min)
+        let a = m.positions[t.a].sub(origin)
+        let b = m.positions[t.b].sub(origin)
+        let c = m.positions[t.c].sub(origin)
         let lo = Aabb { min: a, max: a }.include_point(b).include_point(c)
-        let (i0, i1) = (grid_low(lo.min.x - band, h), grid_high(lo.max.x + band, h, n[0]))
-        let (j0, j1) = (grid_low(lo.min.y - band, h), grid_high(lo.max.y + band, h, n[1]))
-        let (k0, k1) = (grid_low(lo.min.z - band, h), grid_high(lo.max.z + band, h, n[2]))
-        for j in j0..j1 {
-            for i in i0..i1 {
-                for k in k0..k1 {
-                    let id = (k * n[1] + j) * n[0] + i
-                    let d = closest_distance(v3(i.to_f64() * h, j.to_f64() * h, k.to_f64() * h), a, b, c)
-                    if d < f.d[id] { f.d[id] = d }
-                }
+        for j in grid_low(lo.min.y - h, h)..grid_high(lo.max.y, h, n[1]) {
+            for i in grid_low(lo.min.x - h, h)..grid_high(lo.max.x, h, n[0]) {
                 // A tiny shear keeps columns off edges and vertices.
                 let q = v2(i.to_f64() * h + h * 1.37e-5, j.to_f64() * h + h * 2.11e-5)
                 let u = orient2(v2(a.x, a.y), v2(b.x, b.y), q)
                 let v = orient2(v2(b.x, b.y), v2(c.x, c.y), q)
                 let w = orient2(v2(c.x, c.y), v2(a.x, a.y), q)
                 if (u > 0.0 && v > 0.0 && w > 0.0) || (u < 0.0 && v < 0.0 && w < 0.0) {
-                    hits[j * n[0] + i].push((v * a.z + w * b.z + u * c.z) / (u + v + w))
+                    d.hits[j * n[0] + i].push((v * a.z + w * b.z + u * c.z) / (u + v + w))
                 }
             }
         }
     }
-    for j in 0..n[1] {
-        for i in 0..n[0] {
-            let col = hits[j * n[0] + i].view_of()
-            for k in 0..n[2] {
-                let above: u64 = 0
-                for z in col { if z > k.to_f64() * h { above = above + 1 } }
-                let id = (k * n[1] + j) * n[0] + i
-                if above % 2 == 1 { f.d[id] = -f.d[id] }
-            }
+    d
+}
+
+// Signed distance at a grid point, negative inside. `near` is at least the
+// distance, for a quick search.
+fn Depths.at(d: Depths, i: u64, j: u64, k: u64, near: f64) -> f64 {
+    let z = k.to_f64() * d.h
+    let above: u64 = 0
+    for q in d.hits[j * d.n[0] + i] { if q > z { above = above + 1 } }
+    let s = d.w.distance(d.origin.add(v3(i.to_f64() * d.h, j.to_f64() * d.h, z)), near)
+    if above % 2 == 1 { -s } else { s }
+}
+
+fn box_distance2(b: Aabb, p: Vec3) -> f64 {
+    let x = std.f64.max(std.f64.max(b.min.x - p.x, p.x - b.max.x), 0.0)
+    let y = std.f64.max(std.f64.max(b.min.y - p.y, p.y - b.max.y), 0.0)
+    let z = std.f64.max(std.f64.max(b.min.z - p.z, p.z - b.max.z), 0.0)
+    x * x + y * y + z * z
+}
+
+// Distance from a point to the nearest triangle, at most about `near`.
+fn World.distance(w: World, p: Vec3, near: f64) -> f64 {
+    let nodes = w.nodes.view_of()
+    let wedges = w.wedges.view_of()
+    let best = near * near * 1.0000001
+    let stack: [(u64, f64); 64] = [(0, 0.0); 64]
+    let top: u64 = 1
+    while top > 0 {
+        top = top - 1
+        let (id, far) = stack[top]
+        if far > best { continue }
+        let n = nodes[id]
+        if n.count > 0 {
+            for i in n.at..n.at + n.count { best = std.f64.min(best, wedges[i].distance2(p)) }
+            continue
         }
+        // The nearer child is searched first.
+        let (x, y) = (box_distance2(nodes[id + 1].box, p), box_distance2(nodes[n.at].box, p))
+        let first = if x <= y { (id + 1, x) } else { (n.at, y) }
+        let last = if x <= y { (n.at, y) } else { (id + 1, x) }
+        if last.1 <= best { stack[top] = last; top = top + 1 }
+        if first.1 <= best { stack[top] = first; top = top + 1 }
     }
+    best.sqrt()
+}
+
+// Squared distance, by the corner, side or face the point lies against.
+fn Wedge.distance2(t: Wedge, p: Vec3) -> f64 {
+    let ap = p.sub(t.p)
+    let (ab, ac) = (t.e1, t.e2)
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap))
+    if d1 <= 0.0 && d2 <= 0.0 { return ap.dot(ap) }
+    let bp = ap.sub(ab)
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp))
+    if d3 >= 0.0 && d4 <= d3 { return bp.dot(bp) }
+    let vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 { let q = ap.sub(ab.scale(d1 / (d1 - d3))); return q.dot(q) }
+    let cp = ap.sub(ac)
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp))
+    if d6 >= 0.0 && d5 <= d6 { return cp.dot(cp) }
+    let vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 { let q = ap.sub(ac.scale(d2 / (d2 - d6))); return q.dot(q) }
+    let va = d3 * d6 - d5 * d4
+    if va <= 0.0 && d4 >= d3 && d5 >= d6 { let q = bp.sub(ac.sub(ab).scale((d4 - d3) / ((d4 - d3) + (d5 - d6)))); return q.dot(q) }
+    let n = ab.cross(ac)
+    let x = ap.dot(n)
+    x * x / std.f64.max(n.dot(n), 1e-300)
+}
+
+fn closest_distance(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> f64 { Wedge { p: a, e1: b.sub(a), e2: c.sub(a) }.distance2(p).sqrt() }
+
+// How two solids mix. Every mix changes no faster than the distance itself.
+struct Mix { op: BoolOp, r: f64 }
+
+fn Mix.of(s: Mix, x: f64, y: f64) -> f64 { if s.op == .Union { smooth_min(x, y, s.r) } else if s.op == .Intersection { -smooth_min(-x, -y, s.r) } else { -smooth_min(-x, y, s.r) } }
+
+// Field of one solid, or of two mixed. Only blocks that the surface may pass
+// are worked out; others keep the sign with a value too far for a crossing.
+fn sample_mesh(a: Mesh, b: Option<(Mesh, Mix)>, box: Aabb, h: f64, n: [u64; 3]) -> Field {
+    let f = Field { n: [n[0], n[1], n[2]], origin: box.min, h, d: Vec.filled<f64>(n[0] * n[1] * n[2], 2.0 * h) }
+    let da = Depths.new(a, box.min, h, n)
+    let db: Option<Depths> = if b is .Some(q) { .Some(Depths.new(q.0, box.min, h, n)) } else { .None }
+    let mix = if b is .Some(q) { q.1 } else { Mix { op: .Union, r: 1.0 } }
+    let size: u64 = 4
+    // From the middle to the farthest point of a block and its neighbours.
+    let reach = (size.to_f64() / 2.0 + 1.0) * 1.7320508075688774 * h
+    for bk in 0..(n[2] + size - 1) / size { for bj in 0..(n[1] + size - 1) / size {
+        // Distances at the last block bound the next.
+        let (na, nb) = (1e150f64, 1e150f64)
+        for bi in 0..(n[0] + size - 1) / size {
+            let (ci, cj, ck) = (std.num.min(bi * size + size / 2, n[0] - 1), std.num.min(bj * size + size / 2, n[1] - 1), std.num.min(bk * size + size / 2, n[2] - 1))
+            let x = da.at(ci, cj, ck, na)
+            let y: f64 = 0.0
+            if db is .Some(q) { y = q.at(ci, cj, ck, nb) }
+            let step = size.to_f64() * h
+            na = x.abs() + step
+            nb = y.abs() + step
+            let v = if db.is_some() { mix.of(x, y) } else { x }
+            let far = v.abs() > reach
+            for k in bk * size..std.num.min((bk + 1) * size, n[2]) { for j in bj * size..std.num.min((bj + 1) * size, n[1]) {
+                let row = (k * n[1] + j) * n[0]
+                if far { if v < 0.0 { for i in bi * size..std.num.min((bi + 1) * size, n[0]) { f.d[row + i] = -2.0 * h } }; continue }
+                let (pa, pb) = (x.abs() + reach, y.abs() + reach)
+                for i in bi * size..std.num.min((bi + 1) * size, n[0]) {
+                    let s = da.at(i, j, k, pa)
+                    pa = s.abs() + h
+                    if db is .Some(q) { let t = q.at(i, j, k, pb); pb = t.abs() + h; s = mix.of(s, t) }
+                    f.d[row + i] = s
+                }
+            } }
+        }
+    } }
     f
 }
 
@@ -170,15 +242,7 @@ pub fn smooth_boolean(a: Mesh, b: Mesh, op: BoolOp, radius: f64, res: u64) -> Me
     let h = std.f64.max(s.x, std.f64.max(s.y, s.z)) / res.to_f64()
     let (box, n) = grid_for(Aabb { min: whole.min.sub(v3(r, r, r).scale(0.25)), max: whole.max.add(v3(r, r, r).scale(0.25)) }, h)
     if n[0].to_f64() * n[1].to_f64() * n[2].to_f64() > 200000000.0 { fail Bad { msg: "a blend on ${n[0]} x ${n[1]} x ${n[2]} voxels needs too much memory; use a lower res= or a larger voxel_size=" } }
-    let band = r + 2.5 * h
-    let fa = sample_mesh(a, box, h, n, band)
-    let fb = sample_mesh(b, box, h, n, band)
-    for i in 0..fa.d.len() {
-        let x = fa.d[i]
-        let y = fb.d[i]
-        fa.d[i] = if op == .Union { smooth_min(x, y, r) } else if op == .Intersection { -smooth_min(-x, -y, r) } else { -smooth_min(-x, y, r) }
-    }
-    let out = polygonize(fa)
+    let out = polygonize(sample_mesh(a, .Some((b.clone(), Mix { op, r })), box, h, n))
     out.set_material(a.tris[0].mat)
     out
 }
@@ -189,7 +253,7 @@ pub fn remesh(m: Mesh, voxel: f64) -> Mesh fails { Bad } {
     if !(m.diag() / h < 1e6) { fail Bad { msg: "voxel size ${h} is too small for this part" } }
     let (box, n) = grid_for(m.bounds(), h)
     if n[0].to_f64() * n[1].to_f64() * n[2].to_f64() > 500000000.0 { fail Bad { msg: "voxel size ${h} is too small for this part" } }
-    let out = polygonize(sample_mesh(m, box, h, n, 2.5 * h))
+    let out = polygonize(sample_mesh(m, .None, box, h, n))
     out.set_material(m.tris[0].mat)
     out
 }
