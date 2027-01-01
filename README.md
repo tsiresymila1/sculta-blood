@@ -226,8 +226,8 @@ Même plaque, vue `iso`. Les rendus ne sont pas équivalents : `render` lance de
 
 | Taille | sculta-blood | Sculta |
 |---|---|---|
-| Binaire macOS arm64 | 9,3 Mo, plus SDL3 (2,5 Mo) | 5,5 Mo |
-| Module WASM | 3,6 Mo | 3,0 Mo |
+| Binaire macOS arm64 | 9,4 Mo, plus SDL3 (2,5 Mo) | 5,5 Mo |
+| Module WASM | 3,7 Mo | 3,0 Mo |
 
 Pour refaire ces mesures : `python3 scripts/bench.py ./sculta_blood chemin/sculta chemin/node_modules/sculta-3d`.
 
