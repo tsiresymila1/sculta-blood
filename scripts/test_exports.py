@@ -123,6 +123,15 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "two.sculta").write_text('a = box(9)\nload_scene(path="two.step")')
     assert len(re.findall(r"closed=ok", run("inspect", root / "two.sculta").stdout)) == 3
 
+    # Files keep the access their owner chose; new ones are private.
+    if sys.platform != "win32":
+        kept = root / "kept.stl"
+        run("export", "box(1)", kept)
+        assert kept.stat().st_mode & 0o077 == 0
+        kept.chmod(0o640)
+        run("export", "box(2)", kept)
+        assert kept.stat().st_mode & 0o777 == 0o640
+
     # Packed files made by other programs.
     for name in ("draco.glb", "meshopt.glb", "box.usdc"):
         out = run("inspect", examples / "formats" / name).stdout

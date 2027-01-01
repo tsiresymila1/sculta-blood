@@ -94,3 +94,20 @@ test "marks stay on the faces that were chosen" {
     assert refused("p = box(4, 4, 1) | imprint(rect2d(1, 1, at=(-1, 0)), tag=\"patch\") | imprint(circle2d(0.25, at=(1, 0)), faces=\"patch\", tag=\"second\")")
     let _ = run_ok("p = box(4, 4, 1) | imprint(rect2d(1, 1, at=(-1, 0)), tag=\"patch\") | imprint(circle2d(0.25, at=(-1, 0)), faces=\"patch\", tag=\"second\")")?
 }
+
+test "scattered bodies do not overflow the tree" {
+    // Each body is much closer to the next than to the one before.
+    let m = Mesh.empty()
+    let x: f64 = 1.0
+    for _i in 0..100 { m.append(box_mesh(0.2 * x, 0.2 * x, 0.2 * x).translate(v3(x, 0.0, 0.0))); x = x * 0.4 }
+    let d = Depths.new(m, Vec3.zero(), 1.0, [2, 2, 2])
+    assert d.at(0, 0, 0, 1e150).abs() < 1e-9 && (d.at(1, 1, 0, 1e150) - 0.9).abs() < 1e-9
+    let w = build_world(Scene.of_mesh(m), RenderOptions { ground: false })
+    assert w.trace(v3(-1.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), 1e30, false).t < 1.2
+}
+
+test "exact points come with their own error" {
+    let rules: Vec<Rule> = [Rule.On { s: Surf { kind: .Sphere, o: v3(900.0, 0.0, 0.0), x: unit_axis(0), y: unit_axis(1), z: unit_axis(2), r: 1.0, k: 0.0 } }, Rule.Flat { o: v3(900.0, 0.0, 0.5), n: unit_axis(2) }]
+    let (p, err) = settle(rules, v3(900.9, 0.1, 0.4))
+    assert err == settle_error(rules, p) && err < 1e-9
+}
