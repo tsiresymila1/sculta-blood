@@ -768,6 +768,9 @@ fn render_view(w: World, cam: Camera, o: RenderOptions) -> Vec<u8> needs { std.t
     let gain = o.exposure
     let wire = o.mode == "wire"
     let out = Vec.filled<u8>(width * o.height * 4, 255u8)
+    // Display curve, as a table.
+    let curve = Vec.with_capacity<f64>(4097)
+    for i in 0..4097 { curve.push(to_srgb(i.to_f64() / 4096.0)) }
     // The first rays of a preview all leave from the eye: drawing the
     // triangles tells what they meet.
     let drawn: Option<Rows> = if samples == 0 && !clear && !wire { w.project(cam.eye, right, up, back, k, half, o.height) } else { .None }
@@ -842,9 +845,11 @@ fn render_view(w: World, cam: Camera, o: RenderOptions) -> Vec<u8> needs { std.t
             let m = if clear { std.f64.max(cover, 1.0) } else { n.to_f64() }
             let c = sum.scale(1.0 / m)
             if samples > 0 { c = v3(film(c.x), film(c.y), film(c.z)) }
-            row[x * 4] = to_byte(to_srgb(c.x))
-            row[x * 4 + 1] = to_byte(to_srgb(c.y))
-            row[x * 4 + 2] = to_byte(to_srgb(c.z))
+            for q in 0..3 {
+                let e = std.f64.clamp(c.at(q), 0.0, 1.0) * 4096.0
+                let n = std.num.min(e.to_u64(), 4095)
+                row[x * 4 + q] = to_byte(curve[n] + (curve[n + 1] - curve[n]) * (e - n.to_f64()))
+            }
             row[x * 4 + 3] = if clear { to_byte(cover / n.to_f64()) } else { 255u8 }
         }
     })
