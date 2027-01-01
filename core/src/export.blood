@@ -482,8 +482,6 @@ fn glb_key(n: Vec3, uv: Vec2, hue: u32) -> CornerKey { CornerKey { u: (uv.x * 1e
 // Vertices written for each vertex of the mesh, in chains: few differ.
 struct Splits3 { head: Vec<u32>, next: Vec<u32>, keys: Vec<CornerKey> }
 
-const LAST: u32 = 4294967295u32
-
 fn Splits3.new(n: u64) -> Splits3 { Splits3 { head: Vec.filled<u32>(n, LAST), next: [], keys: [] } }
 
 fn Splits3.len(s: Splits3) -> u64 { s.keys.len() }
