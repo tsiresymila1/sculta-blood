@@ -18,9 +18,9 @@ fn Mesh.polygon(mut m: Mesh, q: Polygon) {
     for t in parts {
         let o = Tri { a: q.ids[t[0]], b: q.ids[t[1]], c: q.ids[t[2]], mat: q.mat }
         if q.uvs.len() == n {
-            o.uv = Uvs { a: q.uvs[t[0]], b: q.uvs[t[1]], c: q.uvs[t[2]] }
+            o.uv = uvs_of(q.uvs[t[0]], q.uvs[t[1]], q.uvs[t[2]])
             // All zero means "none": move one whole repeat away.
-            if !o.has_uvs() { o.uv = Uvs { a: v2(1.0, 0.0), b: v2(1.0, 0.0), c: v2(1.0, 0.0) } }
+            if !o.has_uvs() { o.uv = uvs_of(v2(1.0, 0.0), v2(1.0, 0.0), v2(1.0, 0.0)) }
         }
         if q.hues.len() == n { o.tint = Tint { a: q.hues[t[0]], b: q.hues[t[1]], c: q.hues[t[2]] } }
         m.tris.push(o)

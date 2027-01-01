@@ -522,7 +522,7 @@ fn Glb.draco(mut g: Glb, p: std.json.Value, q: std.json.Value, mut out: Mesh) ->
         if a >= points || b >= points || c >= points { fail draco_bad() }
         let t = Tri { a: base + a, b: base + b, c: base + c, mat }
         if !hues.is_empty() { t.tint = Tint { a: hues[a], b: hues[b], c: hues[c] } }
-        if !uvs.is_empty() { t.uv = Uvs { a: uvs[a], b: uvs[b], c: uvs[c] }; if !t.has_uvs() { t.uv = Uvs { a: v2(1.0, 0.0), b: v2(1.0, 0.0), c: v2(1.0, 0.0) } } }
+        if !uvs.is_empty() { t.uv = uvs_of(uvs[a], uvs[b], uvs[c]); if !t.has_uvs() { t.uv = uvs_of(v2(1.0, 0.0), v2(1.0, 0.0), v2(1.0, 0.0)) } }
         out.tris.push(t)
     }
     pulls
@@ -603,9 +603,9 @@ fn Glb.visit(mut g: Glb, id: u64, parent: Affine, path: str, depth: u64) fails {
                     let t = Tri { a: base + a, b: base + b, c: base + c, mat }
                     if !hues.is_empty() { t.tint = Tint { a: hues[a], b: hues[b], c: hues[c] } }
                     if !uvs.is_empty() {
-                        t.uv = Uvs { a: uvs[a], b: uvs[b], c: uvs[c] }
+                        t.uv = uvs_of(uvs[a], uvs[b], uvs[c])
                         // All zero means "none": move one whole repeat away.
-                        if !t.has_uvs() { t.uv = Uvs { a: v2(1.0, 0.0), b: v2(1.0, 0.0), c: v2(1.0, 0.0) } }
+                        if !t.has_uvs() { t.uv = uvs_of(v2(1.0, 0.0), v2(1.0, 0.0), v2(1.0, 0.0)) }
                     }
                     out.tris.push(t)
                 }

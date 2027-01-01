@@ -98,7 +98,7 @@ pub fn export_obj(s: Scene, mtl: str) -> str {
         for i in 0..it.mesh.tris.len() {
             let t = it.mesh.tris[i]
             let vt = s.materials[t.mat].textured()
-            if vt { for q in [t.uv.a, t.uv.b, t.uv.c] { out.push("vt ${fmt_f64(q.x)} ${fmt_f64(q.y)}\n") }; coords = coords + 3 }
+            if vt { for q in [t.uv.a.wide(), t.uv.b.wide(), t.uv.c.wide()] { out.push("vt ${fmt_f64(q.x)} ${fmt_f64(q.y)}\n") }; coords = coords + 3 }
             let vn: Vec<u64> = []
             for k in 0..3 {
                 let n = normals[3 * i + k]
@@ -367,7 +367,7 @@ fn glb_blocks(s: Scene, alone: bool) -> (str, Vec<u8>) {
                 for k in 0..3 {
                     let v = [t.a, t.b, t.c][k]
                     let n = normals[i * 3 + k]
-                    let uv = if textured { [t.uv.a, t.uv.b, t.uv.c][k] } else { v2(0.0, 0.0) }
+                    let uv = if textured { [t.uv.a.wide(), t.uv.b.wide(), t.uv.c.wide()][k] } else { v2(0.0, 0.0) }
                     let hue = [t.tint.a, t.tint.b, t.tint.c][k]
                     // Mirrored textures need vertices of their own for tangents.
                     let (id, fresh) = ids.place(v, glb_key(n, uv, if along_u { hue | t.uv_side() } else { hue }))
@@ -503,7 +503,7 @@ fn Splits3.place(mut s: Splits3, v: u64, k: CornerKey) -> (u64, bool) {
 }
 
 // Top bit when the texture is mirrored on this face.
-fn Tri.uv_side(t: Tri) -> u32 { if t.uv.b.sub(t.uv.a).cross(t.uv.c.sub(t.uv.a)) < 0.0 { 2147483648u32 } else { 0u32 } }
+fn Tri.uv_side(t: Tri) -> u32 { if t.uv.b.wide().sub(t.uv.a.wide()).cross(t.uv.c.wide().sub(t.uv.a.wide())) < 0.0 { 2147483648u32 } else { 0u32 } }
 
 // Direction of the texture's u at each vertex, and the side v lies on.
 fn glb_tangents(it: Item, mat: u64, normals: Vec<Vec3>, ids: Splits3) -> Vec<u8> {
@@ -515,13 +515,13 @@ fn glb_tangents(it: Item, mat: u64, normals: Vec<Vec3>, ids: Splits3) -> Vec<u8>
         let t = m.tris[i]
         if t.mat != mat { continue }
         let (e1, e2) = (m.positions[t.b].sub(m.positions[t.a]), m.positions[t.c].sub(m.positions[t.a]))
-        let (d1, d2) = (t.uv.b.sub(t.uv.a), t.uv.c.sub(t.uv.a))
+        let (d1, d2) = (t.uv.b.wide().sub(t.uv.a.wide()), t.uv.c.wide().sub(t.uv.a.wide()))
         let k = d1.cross(d2)
         let u = e1.scale(d2.y).sub(e2.scale(d1.y)).norm().scale(if k < 0.0 { -1.0 } else { 1.0 })
         for c in 0..3 {
             let v = [t.a, t.b, t.c][c]
             let n = normals[3 * i + c]
-            let id = ids.find(v, glb_key(n, [t.uv.a, t.uv.b, t.uv.c][c], [t.tint.a, t.tint.b, t.tint.c][c] | t.uv_side())).unwrap_or(0)
+            let id = ids.find(v, glb_key(n, [t.uv.a.wide(), t.uv.b.wide(), t.uv.c.wide()][c], [t.tint.a, t.tint.b, t.tint.c][c] | t.uv_side())).unwrap_or(0)
             let w = u
             if it.tangents is .Some(q) { if q.radial { w = q.axis.cross(m.positions[v].sub(q.origin)).norm() } }
             sum[id] = sum[id].add(w)

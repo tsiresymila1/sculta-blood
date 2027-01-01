@@ -1274,8 +1274,10 @@ fn try_boolean(a: Mesh, b: Mesh, op: BoolOp, eps: f64) -> Option<Mesh> needs { s
     let .Some(out) = raw_boolean(a, b, op, eps) else { return .None }
     if out.tris.is_empty() { return .Some(out) }
     if !is_closed_oriented(out) { return .None }
-    let clean = simplify_flat(out, eps)
-    .Some(if is_closed_oriented(clean) { clean } else { out })
+    out.simplify(eps)
+    if is_closed_oriented(out) { return .Some(out) }
+    // Rare: tidying broke it, so keep it as it was.
+    raw_boolean(a, b, op, eps)
 }
 
 fn check_operand(m: Mesh, name: str) needs { std.tasks.Tasks } fails { Bad } {
@@ -1346,8 +1348,10 @@ fn Around.drop(mut a: Around, v: u64, i: u64) {
 }
 
 // Remove vertices that sit inside a flat region or on a straight crease.
-pub fn simplify_flat(m: Mesh, eps: f64) -> Mesh needs { std.tasks.Tasks } {
-    let tris = m.tris.clone()
+pub fn simplify_flat(m: Mesh, eps: f64) -> Mesh needs { std.tasks.Tasks } { let out = m.clone(); out.simplify(eps); out }
+
+fn Mesh.simplify(mut m: Mesh, eps: f64) needs { std.tasks.Tasks } {
+    let tris = std.mem.take(mut m.tris)
     let alive = Vec.filled<bool>(tris.len(), true)
     let fans = Around.new(tris, m.positions.len())
     // Only vertices that can go, or lie beside a change, are worth a look.
@@ -1383,7 +1387,7 @@ pub fn simplify_flat(m: Mesh, eps: f64) -> Mesh needs { std.tasks.Tasks } {
                             let at = v2(0.0, 0.0)
                             let hue = 16777215u32
                             for g in gone { let k = tri_normal(m.positions, g).norm().dot(n) + (if kin(g, t) { 4.0 } else { 0.0 }); if k > best { best = k; at = g.uv_of(u); hue = g.tint_of(u) } }
-                            if t.a == v { uv.a = at; tint.a = hue } else if t.b == v { uv.b = at; tint.b = hue } else { uv.c = at; tint.c = hue }
+                            if t.a == v { uv.a = at.thin(); tint.a = hue } else if t.b == v { uv.b = at.thin(); tint.b = hue } else { uv.c = at.thin(); tint.c = hue }
                         }
                         tris[i] = Tri { a: if t.a == v { u } else { t.a }, b: if t.b == v { u } else { t.b }, c: if t.c == v { u } else { t.c }, mat: t.mat, uv, surf: t.surf, tint }
                         fans.add(u, i)
@@ -1402,9 +1406,8 @@ pub fn simplify_flat(m: Mesh, eps: f64) -> Mesh needs { std.tasks.Tasks } {
     let n: u64 = 0
     for i in 0..tris.len() { if alive[i] { tris[n] = tris[i]; n = n + 1 } }
     tris.truncate(n)
-    let out = Mesh { positions: m.positions.clone(), tris, surfs: m.surfs.clone() }
-    out.tidy()
-    out
+    m.tris = tris
+    m.tidy()
 }
 
 fn plane_through(p: Vec<Vec3>, t: Tri, v: u64, n: Vec3, eps: f64) -> bool {
@@ -1419,7 +1422,7 @@ fn same_mapping(p: Vec<Vec3>, r: Tri, t: Tri) -> bool {
     for v in [t.a, t.b, t.c] {
         let x = r.uv_at(p, p[v])
         let y = t.uv_of(v)
-        if x.sub(y).len() > 1e-6 * (1.0 + y.len()) { return false }
+        if x.sub(y).len() > 4e-6 * (1.0 + y.len()) { return false }
     }
     true
 }

@@ -1765,8 +1765,8 @@ fn Session.solid_op(mut s: Session, name: str, move sub: Value, move a: Args) ->
                 let t = m.tris[i]
                 let q: Vec<Vec2> = []
                 for k in 0..3 { q.push(to_vec2(s.at_corner(call, m.positions[[t.a, t.b, t.c][k]], normals[3 * i + k])?, "unwrap(): the result of 'fn'")?) }
-                part.mesh.tris[i].uv = Uvs { a: q[0], b: q[1], c: q[2] }
-                if !part.mesh.tris[i].has_uvs() { part.mesh.tris[i].uv = Uvs { a: v2(1.0, 0.0), b: v2(1.0, 0.0), c: v2(1.0, 0.0) } }
+                part.mesh.tris[i].uv = uvs_of(q[0], q[1], q[2])
+                if !part.mesh.tris[i].has_uvs() { part.mesh.tris[i].uv = uvs_of(v2(1.0, 0.0), v2(1.0, 0.0), v2(1.0, 0.0)) }
             }
         } else if b.vals[3].is_some() { fail Bad { msg: "unwrap(): 'faces' goes with 'fn'" } } else { unwrap_uvs(mut part.mesh, std.f64.clamp(b.num_or(0, 45.0)?, 1.0, 89.0), std.f64.clamp(b.num_or(1, 0.01)?, 0.0, 0.2)) }
     } else if name == "repair" {

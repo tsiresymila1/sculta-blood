@@ -67,7 +67,7 @@ fn load_scene(s: sculta_core.Scene, floor: bool) -> Load {
                     push3(mut l.data, sculta_core.v3(m.roughness, m.metallic, if m.pattern == "wood" { -m.pattern_scale } else if m.pattern == "checker" { m.pattern_scale } else { 0.0 }))
                     push3(mut l.data, m.emissive.linear().scale(m.emissive_strength))
                     l.data.push(1.0f32)
-                    let uv = [t.uv.a, t.uv.b, t.uv.c][k]
+                    let uv = [t.uv.a.wide(), t.uv.b.wide(), t.uv.c.wide()][k]
                     l.data.push(uv.x.to_f32())
                     l.data.push((1.0 - uv.y).to_f32())
                     for id in [m.texture, m.normal_map, m.rough_map, m.emissive_map] { l.data.push(if id == sculta_core.NO_IMAGE { -1.0f32 } else { layer_of(pics, id) }) }

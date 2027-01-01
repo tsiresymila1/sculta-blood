@@ -109,7 +109,7 @@ pub fn export_dae(s: Scene, stem: str) -> str {
         let nor: Vec<f64> = []
         for p in corner { nor.push(p.x); nor.push(p.y); nor.push(p.z) }
         let uvs: Vec<f64> = []
-        for t in it.mesh.tris { for q in [t.uv.a, t.uv.b, t.uv.c] { uvs.push(q.x); uvs.push(q.y) } }
+        for t in it.mesh.tris { for q in [t.uv.a.wide(), t.uv.b.wide(), t.uv.c.wide()] { uvs.push(q.x); uvs.push(q.y) } }
         x.push("<geometry id=\"g${k}\" name=\"${xml_text(it.name)}\"><mesh>${dae_source("g${k}-p", pos, "XYZ")}${dae_source("g${k}-n", nor, "XYZ")}${dae_source("g${k}-t", uvs, "ST")}${if hues.is_empty() { "" } else { dae_source("g${k}-c", hues, "RGB") }}<vertices id=\"g${k}-v\"><input semantic=\"POSITION\" source=\"#g${k}-p\"/></vertices>")
         for i in part_materials(it.mesh) {
             let n: u64 = 0
@@ -336,7 +336,7 @@ pub fn export_fbx(s: Scene) -> Vec<u8> fails { Bad } {
             ids.push(t.a.to_i64())
             ids.push(t.b.to_i64())
             ids.push(-t.c.to_i64() - 1)
-            for q in [t.uv.a, t.uv.b, t.uv.c] { uvs.push(q.x); uvs.push(q.y) }
+            for q in [t.uv.a.wide(), t.uv.b.wide(), t.uv.c.wide()] { uvs.push(q.x); uvs.push(q.y) }
             let slot: u64 = 0
             while own[slot] != t.mat { slot = slot + 1 }
             slots.push(slot.to_i64())

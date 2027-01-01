@@ -12,7 +12,7 @@ fn box_axes(n: Vec3) -> (Vec3, Vec3) {
 
 fn box_uv(m: Mesh, t: Tri, scale: f64) -> Uvs {
     let (x, y) = box_axes(m.normal(t))
-    Uvs { a: flat_uv(m.positions[t.a], x, y, scale), b: flat_uv(m.positions[t.b], x, y, scale), c: flat_uv(m.positions[t.c], x, y, scale) }
+    uvs_of(flat_uv(m.positions[t.a], x, y, scale), flat_uv(m.positions[t.b], x, y, scale), flat_uv(m.positions[t.c], x, y, scale))
 }
 
 // The offset keeps a face at the origin distinct from "no coordinates".
@@ -59,7 +59,7 @@ pub fn map_uvs(mut m: Mesh, mode: str, axis: u64, scale: f64) fails { Bad } {
                 q.push(v2((u + 0.5) * turns, h))
             }
         }
-        m.tris[i].uv = Uvs { a: q[0], b: q[1], c: q[2] }
+        m.tris[i].uv = uvs_of(q[0], q[1], q[2])
     }
 }
 
@@ -104,7 +104,7 @@ pub fn unwrap_uvs(mut m: Mesh, angle: f64, margin: f64) {
                 hi = v2(std.f64.max(hi.x, p.x), std.f64.max(hi.y, p.y))
                 q.push(p)
             }
-            m.tris[i].uv = Uvs { a: q[0], b: q[1], c: q[2] }
+            m.tris[i].uv = uvs_of(q[0], q[1], q[2])
             for k in [edge_key(t.a, t.b), edge_key(t.b, t.c), edge_key(t.c, t.a)] {
                 let .Some(l) = near.get_view(k) else { continue }
                 for j in l { if chart[j] == NONE && normals[j].norm().dot(n) >= lim { chart[j] = id; queue.push(j) } }
@@ -140,7 +140,7 @@ pub fn unwrap_uvs(mut m: Mesh, angle: f64, margin: f64) {
     for i in 0..m.tris.len() {
         let u = m.tris[i].uv
         let o = at[chart[i]]
-        m.tris[i].uv = Uvs { a: u.a.add(o).scale(k), b: u.b.add(o).scale(k), c: u.c.add(o).scale(k) }
+        m.tris[i].uv = uvs_of(u.a.wide().add(o).scale(k), u.b.wide().add(o).scale(k), u.c.wide().add(o).scale(k))
     }
 }
 
@@ -149,8 +149,8 @@ test "unwrap stays in the unit square without overlap" {
     unwrap_uvs(mut m, 45.0, 0.01)
     let sum: f64 = 0.0
     for t in m.tris {
-        for q in [t.uv.a, t.uv.b, t.uv.c] { assert q.x >= 0.0 && q.x <= 1.0 && q.y >= 0.0 && q.y <= 1.0 }
-        let a = orient2(t.uv.a, t.uv.b, t.uv.c)
+        for q in [t.uv.a.wide(), t.uv.b.wide(), t.uv.c.wide()] { assert q.x >= 0.0 && q.x <= 1.0 && q.y >= 0.0 && q.y <= 1.0 }
+        let a = orient2(t.uv.a.wide(), t.uv.b.wide(), t.uv.c.wide())
         assert a > 0.0
         sum = sum + a / 2.0
     }
@@ -167,7 +167,7 @@ test "coordinates survive booleans" {
         let n = r.normal(t).norm()
         if n.x.abs() + n.y.abs() + n.z.abs() > 1.0001 || !t.has_uvs() { continue }
         let want = box_uv(r, t, 0.5)
-        assert want.a.sub(t.uv.a).len() < 1e-9 && want.b.sub(t.uv.b).len() < 1e-9 && want.c.sub(t.uv.c).len() < 1e-9
+        assert want.a.wide().sub(t.uv.a.wide()).len() < 1e-6 && want.b.wide().sub(t.uv.b.wide()).len() < 1e-6 && want.c.wide().sub(t.uv.c.wide()).len() < 1e-6
         seen = seen + 1
     }
     assert seen > 20

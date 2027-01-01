@@ -6,7 +6,17 @@ pub struct Bad { msg: str }
 // Texture coordinates of the three corners, v pointing up. All zero means the
 // face has none.
 @derive(Copy)
-pub struct Uvs { a: Vec2, b: Vec2, c: Vec2 }
+pub struct Uvs { a: Uv, b: Uv, c: Uv }
+
+// One texture coordinate; single precision keeps large meshes small.
+@derive(Copy)
+pub struct Uv { x: f32, y: f32 }
+
+pub fn Uv.wide(q: Uv) -> Vec2 { v2(q.x.to_f64(), q.y.to_f64()) }
+
+pub fn Vec2.thin(q: Vec2) -> Uv { Uv { x: q.x.to_f32(), y: q.y.to_f32() } }
+
+pub fn uvs_of(a: Vec2, b: Vec2, c: Vec2) -> Uvs { Uvs { a: a.thin(), b: b.thin(), c: c.thin() } }
 
 // Display colors of the three corners, 0xBBGGRR. They multiply the material
 // color, so white leaves a face as it is.
@@ -19,7 +29,7 @@ pub fn pack_color(c: Vec3) -> u32 { to_byte(c.x).to_u32() | (to_byte(c.y).to_u32
 
 pub fn unpack_color(c: u32) -> Vec3 { v3((c & 255u32).to_f64(), ((c >> 8) & 255u32).to_f64(), ((c >> 16) & 255u32).to_f64()).scale(1.0 / 255.0) }
 
-pub const NO_UVS: Uvs = Uvs { a: Vec2 { x: 0.0, y: 0.0 }, b: Vec2 { x: 0.0, y: 0.0 }, c: Vec2 { x: 0.0, y: 0.0 } }
+pub const NO_UVS: Uvs = Uvs { a: Uv { x: 0.0f32, y: 0.0f32 }, b: Uv { x: 0.0f32, y: 0.0f32 }, c: Uv { x: 0.0f32, y: 0.0f32 } }
 
 @derive(Copy)
 pub struct Tri {
@@ -39,11 +49,11 @@ pub fn Tri.turned(t: Tri) -> Tri { Tri { a: t.a, b: t.c, c: t.b, mat: t.mat, uv:
 
 pub fn Tri.has_uvs(t: Tri) -> bool {
     let u = t.uv
-    u.a.x != 0.0 || u.a.y != 0.0 || u.b.x != 0.0 || u.b.y != 0.0 || u.c.x != 0.0 || u.c.y != 0.0
+    u.a.x != 0.0f32 || u.a.y != 0.0f32 || u.b.x != 0.0f32 || u.b.y != 0.0f32 || u.c.x != 0.0f32 || u.c.y != 0.0f32
 }
 
 // Texture coordinate at a corner given by vertex index.
-pub fn Tri.uv_of(t: Tri, v: u64) -> Vec2 { if t.a == v { t.uv.a } else if t.b == v { t.uv.b } else { t.uv.c } }
+pub fn Tri.uv_of(t: Tri, v: u64) -> Vec2 { if t.a == v { t.uv.a.wide() } else if t.b == v { t.uv.b.wide() } else { t.uv.c.wide() } }
 
 pub fn Tri.painted(t: Tri) -> bool { t.tint != NO_TINT }
 
@@ -71,7 +81,7 @@ pub fn Tri.color_at(t: Tri, p: Vec<Vec3>, x: Vec3) -> Vec3 {
 // Triangle over other vertices in the plane of t, with everything t carries.
 pub fn Tri.piece(t: Tri, p: Vec<Vec3>, a: u64, b: u64, c: u64) -> Tri {
     let out = Tri { a, b, c, mat: t.mat, surf: t.surf }
-    if t.has_uvs() { out.uv = Uvs { a: t.uv_at(p, p[a]), b: t.uv_at(p, p[b]), c: t.uv_at(p, p[c]) } }
+    if t.has_uvs() { out.uv = uvs_of(t.uv_at(p, p[a]), t.uv_at(p, p[b]), t.uv_at(p, p[c])) }
     if t.painted() { out.tint = Tint { a: pack_color(t.color_at(p, p[a])), b: pack_color(t.color_at(p, p[b])), c: pack_color(t.color_at(p, p[c])) } }
     out
 }
@@ -79,7 +89,7 @@ pub fn Tri.piece(t: Tri, p: Vec<Vec3>, a: u64, b: u64, c: u64) -> Tri {
 // Coordinate at a point in the plane of the face, inside or outside it.
 pub fn Tri.uv_at(t: Tri, p: Vec<Vec3>, x: Vec3) -> Vec2 {
     let (u, v) = t.shares(p, x)
-    t.uv.a.add(t.uv.b.sub(t.uv.a).scale(u)).add(t.uv.c.sub(t.uv.a).scale(v))
+    t.uv.a.wide().add(t.uv.b.wide().sub(t.uv.a.wide()).scale(u)).add(t.uv.c.wide().sub(t.uv.a.wide()).scale(v))
 }
 
 pub struct Mesh {

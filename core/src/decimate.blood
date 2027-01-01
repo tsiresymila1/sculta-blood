@@ -136,7 +136,7 @@ fn Reducer.collapse(mut r: Reducer, c: Collapse) -> bool {
             }
             let uv = t.uv_at(r.m.positions, c.to)
             let tint = pack_color(t.color_at(r.m.positions, c.to))
-            if t.a == v { t.a = c.a; t.uv.a = uv; t.tint.a = tint } else if t.b == v { t.b = c.a; t.uv.b = uv; t.tint.b = tint } else { t.c = c.a; t.uv.c = uv; t.tint.c = tint }
+            if t.a == v { t.a = c.a; t.uv.a = uv.thin(); t.tint.a = tint } else if t.b == v { t.b = c.a; t.uv.b = uv.thin(); t.tint.b = tint } else { t.c = c.a; t.uv.c = uv.thin(); t.tint.c = tint }
             r.m.tris[f] = t
             kept.push(f)
         }

@@ -45,7 +45,7 @@ fn vrml_shape(s: Scene, m: Mesh, origin: Vec3, mat: u64, stem: str, smooth: f64,
             index.push(" ")
         }
         index.push("-1 ")
-        if k.texture != NO_IMAGE { for q in [t.uv.a, t.uv.b, t.uv.c] { uvs.push("${fmt_f64(q.x)} ${fmt_f64(q.y)}, ") } }
+        if k.texture != NO_IMAGE { for q in [t.uv.a.wide(), t.uv.b.wide(), t.uv.c.wide()] { uvs.push("${fmt_f64(q.x)} ${fmt_f64(q.y)}, ") } }
         if painted { for q in [t.tint.a, t.tint.b, t.tint.c] { hues.push(xyz(unpack_color(q).mul(k.color), " ")); hues.push(", ") } }
         count.push("${3 * n} ${3 * n + 1} ${3 * n + 2} -1 ")
         n = n + 1

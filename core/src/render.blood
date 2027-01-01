@@ -263,13 +263,13 @@ fn World.surface(w: World, o: Vec3, d: Vec3, h: Hit) -> Surface {
     let rough = m.roughness
     let glow = m.emissive.linear().scale(m.emissive_strength)
     if m.textured() {
-        let uv = f.uv.a.scale(1.0 - h.u - h.v).add(f.uv.b.scale(h.u)).add(f.uv.c.scale(h.v))
+        let uv = f.uv.a.wide().scale(1.0 - h.u - h.v).add(f.uv.b.wide().scale(h.u)).add(f.uv.c.wide().scale(h.v))
         if m.texture != NO_IMAGE { color = color.mul(w.texel(m.texture, uv, true)) }
         if m.emissive_map != NO_IMAGE { glow = glow.mul(w.texel(m.emissive_map, uv, true)) }
         if m.rough_map != NO_IMAGE { let q = w.texel(m.rough_map, uv, false); rough = rough * q.y; metal = metal * q.z }
         if m.normal_map != NO_IMAGE {
-            let d1 = f.uv.b.sub(f.uv.a)
-            let d2 = f.uv.c.sub(f.uv.a)
+            let d1 = f.uv.b.wide().sub(f.uv.a.wide())
+            let d2 = f.uv.c.wide().sub(f.uv.a.wide())
             let det = d1.cross(d2)
             if det.abs() > 1e-30 {
                 let x = f.e1.scale(d2.y).sub(f.e2.scale(d1.y)).scale(1.0 / det)
