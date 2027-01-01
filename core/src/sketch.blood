@@ -327,12 +327,14 @@ test "triangulation covers a region with holes" {
 }
 
 test "triangulation of holes in rows" {
+    provide { std.tasks.PoolTasks } {
     // Holes level with each other and with the corners of the outline.
     for n in [16u64, 32, 48, 64] {
         let s = Sketch { loops: [rect_loop(80.0, 50.0), reversed(slot_loop(30.0, 10.0, n))] }
         for x in [-32.0f64, -16.0, 16.0, 32.0] { for y in [-17.0f64, 0.0, 17.0] { if y != 0.0 || x.abs() > 20.0 { s.loops.push(reversed(Sketch { loops: [circle_points(2.2, n)] }.translate(v2(x, y)).loops[0])) } } }
         let m = extrude_mesh(s, 0.0, 1.0)?
         assert is_closed_oriented(m) && (m.volume() - s.area()).abs() < 1e-8 && !has_self_intersections(m)
+    }
     }
 }
 

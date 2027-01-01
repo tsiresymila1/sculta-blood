@@ -32,7 +32,7 @@ fn border_loops(m: Mesh, faces: Vec<u64>) -> Vec<Vec<u64>> fails { Bad } {
 
 // Shrink each flat patch of the selection by `w` and move it by `d`: the
 // strip around it becomes slanted walls.
-pub fn inset_faces(input: Mesh, picked: Vec<u64>, w: f64, d: f64) -> Mesh fails { Bad } {
+pub fn inset_faces(input: Mesh, picked: Vec<u64>, w: f64, d: f64) -> Mesh needs { std.tasks.Tasks } fails { Bad } {
     let m = input.clone()
     if w <= 0.0 && d == 0.0 { return m }
     let tol = 1e-6 * m.diag()
@@ -130,7 +130,7 @@ pub fn grid_mesh(input: Mesh, picked: Vec<u64>, du: f64, dv: f64, w: f64, d: f64
 
 // Give an open surface a wall: from (offset - 1) / 2 to (offset + 1) / 2 times
 // `t` along its normals, mitred where faces meet.
-pub fn thicken(input: Mesh, t: f64, offset: f64, what: str) -> Mesh fails { Bad } {
+pub fn thicken(input: Mesh, t: f64, offset: f64, what: str) -> Mesh needs { std.tasks.Tasks } fails { Bad } {
     let n = input.positions.len()
     let rows = Vec.filled<Vec<(Vec3, f64)>>(n, [])
     for q in input.tris {
@@ -168,7 +168,7 @@ pub fn thicken(input: Mesh, t: f64, offset: f64, what: str) -> Mesh fails { Bad 
 }
 
 // Open tube through sections, with a wall of width t inside the outlines.
-pub fn loft_wall(rings: Vec<Vec<Vec3>>, t: f64) -> Mesh fails { Bad } {
+pub fn loft_wall(rings: Vec<Vec<Vec3>>, t: f64) -> Mesh needs { std.tasks.Tasks } fails { Bad } {
     let k = rings[0].len()
     let n = rings.len()
     let m = Mesh.empty()

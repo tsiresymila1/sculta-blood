@@ -25,13 +25,9 @@ pub fn valid_coordinates(m: Mesh) -> bool {
     true
 }
 
-struct Welder {
-    points: Vec<Vec3>
-    cells: Map<(i64, i64, i64), Vec<u64>>
-    tol: f64
-}
+struct Welder { points: Vec<Vec3>, cells: Map<(i64, i64, i64), u64>, next: Vec<u64>, tol: f64 }
 
-fn Welder.new(tol: f64) -> Welder { Welder { points: [], cells: Map.new(), tol } }
+fn Welder.new(tol: f64) -> Welder { Welder { points: [], cells: Map.new(), next: [], tol } }
 
 fn cell_of(x: f64, tol: f64) -> i64 { (x / (tol * 4.0)).floor().to_i64() }
 
@@ -41,11 +37,12 @@ fn Welder.find(w: Welder, p: Vec3) -> Option<u64> {
     for x in cell_of(p.x - w.tol, w.tol)..=cell_of(p.x + w.tol, w.tol) {
         for y in cell_of(p.y - w.tol, w.tol)..=cell_of(p.y + w.tol, w.tol) {
             for z in cell_of(p.z - w.tol, w.tol)..=cell_of(p.z + w.tol, w.tol) {
-                if w.cells.get_view((x, y, z)) is .Some(ids) {
-                    for id in ids {
-                        let d = w.points[id].dist(p)
-                        if d <= best_d { best = .Some(id); best_d = d }
-                    }
+                // Points of one cell form a chain.
+                let id = w.cells.lookup((x, y, z)).unwrap_or(NONE)
+                while id != NONE {
+                    let d = w.points[id].dist(p)
+                    if d < best_d || (d == best_d && id < best.unwrap_or(NONE)) { best = .Some(id); best_d = d }
+                    id = w.next[id]
                 }
             }
         }
@@ -58,9 +55,8 @@ fn Welder.insert(mut w: Welder, p: Vec3) -> u64 {
     let id = w.points.len()
     w.points.push(p)
     let key = (cell_of(p.x, w.tol), cell_of(p.y, w.tol), cell_of(p.z, w.tol))
-    let ids: Vec<u64> = w.cells.remove(key).unwrap_or([])
-    ids.push(id)
-    w.cells.insert(key, ids)
+    w.next.push(w.cells.lookup(key).unwrap_or(NONE))
+    w.cells.insert(key, id)
     id
 }
 
@@ -260,42 +256,80 @@ fn tri_box(p: Vec<Vec3>, t: Tri) -> Aabb {
     Aabb { min: p[t.a], max: p[t.a] }.include_point(p[t.b]).include_point(p[t.c])
 }
 
-// Triangle index pairs (i in a, j in b) with overlapping boxes: sweep along x.
-pub fn box_pairs(p: Vec<Vec3>, a: Vec<Tri>, b: Vec<Tri>, eps: f64) -> Vec<(u64, u64)> {
-    let boxes: Vec<Aabb> = []
-    for t in a { boxes.push(tri_box(p, t)) }
-    for t in b { boxes.push(tri_box(p, t)) }
-    let na = a.len()
-    let order: Vec<u64> = []
-    for i in 0..boxes.len() { order.push(i) }
-    order.sort_by({ (i: u64, j: u64) -> std.Ordering => order_f64(boxes[i].min.x, boxes[j].min.x) })
-    let live_a: Vec<u64> = []
-    let live_b: Vec<u64> = []
+// Triangle index pairs (i in a, j in b) with overlapping boxes.
+pub fn box_pairs(p: Vec<Vec3>, a: Vec<Tri>, b: Vec<Tri>, eps: f64) -> Vec<(u64, u64)> needs { std.tasks.Tasks } {
+    let (ba, bb): (Vec<Aabb>, Vec<Aabb>) = ([], [])
+    let (ra, rb) = (Aabb.empty(), Aabb.empty())
+    ba.reserve(a.len())
+    bb.reserve(b.len())
+    for t in a { let q = tri_box(p, t); ba.push(q); ra = ra.join(q) }
+    for t in b { let q = tri_box(p, t); bb.push(q); rb = rb.join(q) }
+    // Most faces are far from the other solid.
+    let (ia, ib): (Vec<u32>, Vec<u32>) = ([], [])
+    for i in 0..ba.len() { if ba[i].overlaps(rb, eps) { ia.push(i.to_u32()) } }
+    for i in 0..bb.len() { if bb[i].overlaps(ra, eps) { ib.push(i.to_u32()) } }
+    if ia.is_empty() || ib.is_empty() { return [] }
+    // A tree over the longer list, searched with each box of the other.
+    let swap = ia.len() > ib.len()
+    if swap { let x = ia; ia = ib; ib = x }
+    let few = ia
+    let tree = if swap { BoxTree.new(ba, move ib) } else { BoxTree.new(bb, move ib) }
+    let runs: Vec<(u64, u64)> = []
+    let step = std.num.max(few.len() / 64, 500)
+    for r in 0..(few.len() + step - 1) / step { runs.push((r * step, std.num.min((r + 1) * step, few.len()))) }
+    let parts = std.tasks.par_map_dynamic(runs, 1, { (r: (u64, u64)) -> Vec<(u64, u64)> =>
+        let out: Vec<(u64, u64)> = []
+        if swap { for k in r.0..r.1 { tree.meet(bb, ba, few[k].to_u64(), true, eps, mut out) } } else { for k in r.0..r.1 { tree.meet(ba, bb, few[k].to_u64(), false, eps, mut out) } }
+        out
+    })
     let out: Vec<(u64, u64)> = []
-    for i in order {
-        let bi = boxes[i]
-        if i < na {
-            sweep(mut live_b, boxes, bi, eps, i, true, na, mut out)
-            live_a.push(i)
-        } else {
-            sweep(mut live_a, boxes, bi, eps, i, false, na, mut out)
-            live_b.push(i)
-        }
-    }
+    let n: u64 = 0
+    for q in parts { n = n + q.len() }
+    out.reserve(n)
+    for q in move parts { for x in q { out.push(x) } }
     out
 }
 
-fn sweep(mut live: Vec<u64>, boxes: Vec<Aabb>, b: Aabb, eps: f64, i: u64, i_is_a: bool, na: u64, mut out: Vec<(u64, u64)>) {
-    let k: u64 = 0
-    while k < live.len() {
-        let j = live[k]
-        if boxes[j].max.x + eps < b.min.x {
-            live[k] = live[live.len() - 1]
-            live.truncate(live.len() - 1)
-        } else {
-            if boxes[j].overlaps(b, eps) { out.push(if i_is_a { (i, j - na) } else { (j, i - na) }) }
-            k = k + 1
-        }
+// Boxes in boxes: a node is followed by its first half, `at` is the second, or
+// the start of a run of `count` items.
+struct BoxTree { nodes: Vec<Node3>, items: Vec<u32> }
+
+fn BoxTree.new(boxes: Vec<Aabb>, move items: Vec<u32>) -> BoxTree {
+    let t = BoxTree { nodes: [], items }
+    t.split(boxes, 0, t.items.len(), 0)
+    t
+}
+
+fn BoxTree.split(mut t: BoxTree, boxes: Vec<Aabb>, lo: u64, hi: u64, depth: u64) {
+    let (box, mid) = (Aabb.empty(), Aabb.empty())
+    for i in lo..hi { let q = boxes[t.items[i].to_u64()]; box = box.join(q); mid = mid.include_point(q.min.add(q.max)) }
+    let id = t.nodes.len()
+    t.nodes.push(Node3 { box, at: lo, count: hi - lo, axis: 0 })
+    if hi - lo <= 6 { return }
+    let axis = mid.size().main_axis()
+    let half = mid.center().at(axis)
+    let (i, j) = (lo, hi)
+    while i < j {
+        let q = boxes[t.items[i].to_u64()]
+        if q.min.at(axis) + q.max.at(axis) < half { i = i + 1 } else { j = j - 1; let x = t.items[i]; t.items[i] = t.items[j]; t.items[j] = x }
+    }
+    let cut = if i == lo || i == hi || depth > 32 { (lo + hi) / 2 } else { i }
+    t.split(boxes, lo, cut, depth + 1)
+    t.nodes[id] = Node3 { box, at: t.nodes.len(), count: 0, axis }
+    t.split(boxes, cut, hi, depth + 1)
+}
+
+fn BoxTree.meet(t: BoxTree, from: Vec<Aabb>, to: Vec<Aabb>, i: u64, swap: bool, eps: f64, mut out: Vec<(u64, u64)>) {
+    let b = from[i]
+    let stack: [u64; 64] = [0; 64]
+    let top: u64 = 1
+    while top > 0 {
+        top = top - 1
+        let id = stack[top]
+        let n = t.nodes[id]
+        if !n.box.overlaps(b, eps) { continue }
+        if n.count == 0 { stack[top] = n.at; stack[top + 1] = id + 1; top = top + 2; continue }
+        for k in n.at..n.at + n.count { let j = t.items[k].to_u64(); if to[j].overlaps(b, eps) { out.push(if swap { (j, i) } else { (i, j) }) } }
     }
 }
 
@@ -378,13 +412,16 @@ struct Arr {
 fn Arr.build(a: Mesh, b: Mesh, eps: f64) -> Arr {
     let w = Welder.new(eps)
     let p = a.positions.clone()
-    for q in a.positions { let _ = w.insert(q) }
+    // Only points near the other solid can meet one of its points.
+    let (ra, rb) = (a.bounds(), b.bounds())
+    let back: Vec<u64> = []
+    for i in 0..p.len() { if rb.overlaps(Aabb { min: p[i], max: p[i] }, eps) { if w.insert(p[i]) == back.len() { back.push(i) } } }
     // Snap b onto a's vertices; distinct vertices of b stay distinct.
     let map: Vec<u64> = []
     let used: Set<u64> = Set.new()
     for q in b.positions {
-        let hit = w.find(q)
-        let id = if hit is .Some(h) { if h < a.positions.len() && a.positions[h].dist(q) <= eps && !used.contains(h) { h } else { p.len() } } else { p.len() }
+        let hit = if ra.overlaps(Aabb { min: q, max: q }, eps) { w.find(q) } else { Option<u64>.None }
+        let id = if hit is .Some(k) { let h = back[k]; if a.positions[h].dist(q) <= eps && !used.contains(h) { h } else { p.len() } } else { p.len() }
         if id == p.len() { p.push(q) } else { let _ = used.insert(id) }
         map.push(id)
     }
@@ -1161,13 +1198,23 @@ fn apart(p: Vec<Vec3>, t: Tri, w: [Vec3; 4], u: Tri, gap: f64) -> bool {
 }
 
 // Pairs of faces, one of each solid, that may meet.
-fn Arr.meeting(s: Arr) -> Vec<(u64, u64)> {
+fn Arr.meeting(s: Arr) -> Vec<(u64, u64)> needs { std.tasks.Tasks } {
     let (ta, tb) = (s.tris.slice(0, s.na), s.tris.slice(s.na, s.tris.len()))
     // Large faces have boxes that overlap much more than the faces do.
     let out: Vec<(u64, u64)> = []
-    let walls: Vec<[Vec3; 4]> = []
-    for t in s.tris { walls.push(walls_of(s.p, t)) }
-    for q in box_pairs(s.p, ta, tb, s.eps * 2.0) { if !apart(s.p, ta[q.0], walls[q.0], tb[q.1], s.eps * 4.0) && !apart(s.p, tb[q.1], walls[q.1 + s.na], ta[q.0], s.eps * 4.0) { out.push(q) } }
+    let near = box_pairs(s.p, ta, tb, s.eps * 2.0)
+    let runs: Vec<(u64, u64)> = []
+    for r in 0..(near.len() + 4095) / 4096 { runs.push((r * 4096, std.num.min((r + 1) * 4096, near.len()))) }
+    let parts = std.tasks.par_map_dynamic(runs, 1, { (r: (u64, u64)) -> Vec<(u64, u64)> =>
+        let l: Vec<(u64, u64)> = []
+        for k in r.0..r.1 {
+            let q = near[k]
+            let (t, u) = (ta[q.0], tb[q.1])
+            if !apart(s.p, t, walls_of(s.p, t), u, s.eps * 4.0) && !apart(s.p, u, walls_of(s.p, u), t, s.eps * 4.0) { l.push(q) }
+        }
+        l
+    })
+    for l in parts { for q in l { out.push(q) } }
     out
 }
 
@@ -1457,7 +1504,7 @@ fn segment_crosses(a: Vec3, b: Vec3, p: Vec3, q: Vec3, r: Vec3) -> bool {
 }
 
 // Two faces without a common vertex cross each other.
-pub fn has_self_intersections(m: Mesh) -> bool {
+pub fn has_self_intersections(m: Mesh) -> bool needs { std.tasks.Tasks } {
     let p = m.positions.view_of()
     for q in box_pairs(m.positions, m.tris, m.tris, 0.0) {
         if q.0 >= q.1 { continue }
@@ -1567,6 +1614,7 @@ test "tips that touch are separated" {
 }
 
 test "manifold checks" {
+    provide { std.tasks.PoolTasks } {
     let a = box_mesh(2.0, 2.0, 2.0)
     let pinch = a.clone()
     pinch.append(a.translate(v3(2.0, 2.0, 2.0)))
@@ -1578,6 +1626,7 @@ test "manifold checks" {
     crossed.append(a.translate(v3(0.7, 0.4, 0.3)))
     assert has_self_intersections(crossed) && !has_self_intersections(a)
     assert !valid_coordinates(a.translate(v3(1e9, 0.0, 0.0)))
+    }
 }
 
 test "a plate with hundreds of holes" {

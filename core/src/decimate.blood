@@ -212,6 +212,7 @@ pub fn decimate_mesh(input: Mesh, target: u64) -> Mesh fails { Bad } {
 }
 
 test "decimate keeps shape, flat faces and materials" {
+    provide { std.tasks.PoolTasks } {
     let s = decimate_mesh(sphere_mesh(1.0, 96, 48), 1000)?
     assert is_closed_oriented(s) && s.tris.len() <= 1000 && (s.volume() - 4.18).abs() < 0.04
     assert !has_self_intersections(s)
@@ -229,4 +230,5 @@ test "decimate keeps shape, flat faces and materials" {
     let area: f64 = 0.0
     for t in p.tris { if t.mat == 1 { area = area + p.normal(t).len() / 2.0 } }
     assert is_closed_oriented(p) && p.tris.len() <= 60 && (area - 12.0).abs() < 1e-6
+    }
 }

@@ -3,7 +3,7 @@ namespace sculta_core
 // Free deformations, surface marks, scattered points and baked light.
 
 // Move the vertices; exact surfaces no longer apply.
-fn reshaped(m: Mesh, to: Vec<Vec3>) -> Mesh fails { Bad } {
+fn reshaped(m: Mesh, to: Vec<Vec3>) -> Mesh needs { std.tasks.Tasks } fails { Bad } {
     let out = m.clone()
     out.positions = to.clone()
     out.forget_surfs()
@@ -24,7 +24,7 @@ pub fn shear_mesh(m: Mesh, axis: u64, dir: u64, slope: f64) -> Mesh {
 }
 
 // Lay the axis of the part along a path, stretched to its length.
-pub fn curve_mesh(m: Mesh, axis: u64, path: Vec<Vec3>, subdivs: u64) -> Mesh fails { Bad } {
+pub fn curve_mesh(m: Mesh, axis: u64, path: Vec<Vec3>, subdivs: u64) -> Mesh needs { std.tasks.Tasks } fails { Bad } {
     let pts: Vec<Vec3> = []
     for p in path { if pts.is_empty() || p.dist(pts[pts.len() - 1]) > 1e-9 { pts.push(p) } }
     if pts.len() < 2 { fail Bad { msg: "deform(\"curve\"): 'path' needs at least two different points" } }
@@ -65,7 +65,7 @@ pub fn curve_mesh(m: Mesh, axis: u64, path: Vec<Vec3>, subdivs: u64) -> Mesh fai
 }
 
 // Drag the eight corners of the bounding box; x varies first, then y, then z.
-pub fn lattice_mesh(m: Mesh, corners: Vec<Vec3>, subdivs: u64) -> Mesh fails { Bad } {
+pub fn lattice_mesh(m: Mesh, corners: Vec<Vec3>, subdivs: u64) -> Mesh needs { std.tasks.Tasks } fails { Bad } {
     if corners.len() != 8 { fail Bad { msg: "deform(\"lattice\") needs exactly 8 corners, got ${corners.len()}" } }
     let b = m.bounds()
     let s = b.size()
@@ -99,7 +99,7 @@ fn value_noise(p: Vec3, seed: u64) -> f64 {
 }
 
 // Push the surface in and out by up to `amount`, in bumps about `scale` wide.
-pub fn noise_mesh(m: Mesh, amount: f64, scale: f64, octaves: u64, seed: u64) -> Mesh fails { Bad } {
+pub fn noise_mesh(m: Mesh, amount: f64, scale: f64, octaves: u64, seed: u64) -> Mesh needs { std.tasks.Tasks } fails { Bad } {
     let out = m.clone()
     for k in 0..3 { out = refine(out, k, 0.3 * scale)? }
     let n = Vec.filled<Vec3>(out.positions.len(), Vec3.zero())
@@ -220,6 +220,7 @@ pub fn hidden_sky(m: Mesh, normals: Vec<Vec3>) -> Vec<f64> {
 }
 
 test "free deformations" {
+    provide { std.tasks.PoolTasks } {
     let b = box_mesh(1.0, 1.0, 4.0)
     let s = shear_mesh(b, 2, 0, 0.5)
     assert is_closed_oriented(s) && (s.volume() - 4.0).abs() < 1e-9 && (s.bounds().size().x - 3.0).abs() < 1e-9 && s.bounds().min.x == -0.5
@@ -233,6 +234,7 @@ test "free deformations" {
     let r = noise_mesh(sphere_mesh(2.0, 48, 24), 0.1, 1.0, 3, 7)?
     assert is_closed_oriented(r) && (r.volume() / 33.51 - 1.0).abs() < 0.1 && r.bounds().size().x < 4.21
     assert (try curve_mesh(b, 2, [v3(0.0, 0.0, 0.0)], 8)).is_err() && (try noise_mesh(b, 5.0, 0.4, 1, 1)).is_err()
+    }
 }
 
 test "scatter, imprint and baked light" {
