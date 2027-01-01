@@ -74,10 +74,12 @@ pub fn text_sketch(text: str, height: f64) -> Sketch fails { Bad } {
 }
 
 test "every glyph extrudes to a closed solid" {
+    provide { std.tasks.PoolTasks } {
     let all = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-+.,:/!?=()_#%&'"
     for i in 0..all.len() {
         let m = extrude_mesh(text_sketch(all[i..i + 1].clone(), 1.0)?, 0.0, 0.2)?
         assert is_closed_oriented(m) && m.volume() > 0.0
+    }
     }
 }
 '''

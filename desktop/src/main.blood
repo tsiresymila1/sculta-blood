@@ -176,7 +176,8 @@ fn run_command(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Task
     }
     if s.part_count() == 0 { fail bad("the script defines no part") }
     let scene = if o.part.is_empty() { s.hand_over(o.scene) } else { pick(s, o.part, o.scene)? }
-    let hidden = s.part_count() - std.num.min(scene.items.len(), s.part_count())
+    // Counted by name: a part may hold several copies.
+    let hidden = if o.scene { 0 } else { s.part_count() - 1 }
     // The scene is all that is left to write.
     s = sculta_core.Session.new()
     if hidden > 0 && o.part.is_empty() { std.sys.Stdio.eprintln("note: using part '${scene.items[0].name}'; add --scene to include ${hidden} more") }

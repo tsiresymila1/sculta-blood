@@ -51,7 +51,8 @@ int32_t sculta_save(const uint8_t *name, size_t length, const uint8_t *data, siz
     if (fd < 0) { free(path); return -1; }
     struct stat old;
     int ok = 1;
-    if (stat(path, &old) == 0) ok = S_ISREG(old.st_mode) && fchmod(fd, old.st_mode & 0777) == 0;
+    /* A link is replaced, so the rights of its target say nothing. */
+    if (lstat(path, &old) == 0 && !S_ISLNK(old.st_mode)) ok = S_ISREG(old.st_mode) && fchmod(fd, old.st_mode & 0777) == 0;
     while (ok && size > 0) {
         ssize_t n = write(fd, data, size > 1 << 30 ? 1 << 30 : size);
         if (n < 0 && errno == EINTR) continue;

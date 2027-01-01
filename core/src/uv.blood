@@ -88,6 +88,8 @@ pub fn unwrap_uvs(mut m: Mesh, angle: f64, margin: f64) {
         let (bx, _by) = box_axes(n)
         let y = n.cross(bx).norm()
         let x = y.cross(n)
+        // Measured from the chart, since single precision is fine only near zero.
+        let from = m.positions[m.tris[s].a]
         let lo = v2(1e300, 1e300)
         let hi = v2(-1e300, -1e300)
         chart[s] = id
@@ -99,7 +101,8 @@ pub fn unwrap_uvs(mut m: Mesh, angle: f64, margin: f64) {
             let t = m.tris[i]
             let q: Vec<Vec2> = []
             for v in [t.a, t.b, t.c] {
-                let p = v2(m.positions[v].dot(x), m.positions[v].dot(y))
+                let d = m.positions[v].sub(from)
+                let p = v2(d.dot(x), d.dot(y))
                 lo = v2(std.f64.min(lo.x, p.x), std.f64.min(lo.y, p.y))
                 hi = v2(std.f64.max(hi.x, p.x), std.f64.max(hi.y, p.y))
                 q.push(p)
@@ -155,6 +158,12 @@ test "unwrap stays in the unit square without overlap" {
         sum = sum + a / 2.0
     }
     assert sum > 0.4 && sum < 1.0
+}
+
+test "unwrap keeps its precision far from the origin" {
+    let m = box_mesh(1.0, 2.0, 3.0).translate(v3(1e8, 0.0, -1e8))
+    unwrap_uvs(mut m, 45.0, 0.01)
+    for t in m.tris { assert orient2(t.uv.a.wide(), t.uv.b.wide(), t.uv.c.wide()) > 1e-3 }
 }
 
 test "coordinates survive booleans" {

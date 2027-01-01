@@ -5,6 +5,7 @@ struct Field {
     n: [u64; 3]
     origin: Vec3
     h: f64
+    // Distances in voxels, so that any size of part fits in single precision.
     d: Vec<f32>
 }
 
@@ -114,7 +115,7 @@ fn Mix.of(s: Mix, x: f64, y: f64) -> f64 { if s.op == .Union { smooth_min(x, y, 
 // Field of one solid, or of two mixed. Only blocks that the surface may pass
 // are worked out; others keep the sign with a value too far for a crossing.
 fn sample_mesh(a: Mesh, b: Option<(Mesh, Mix)>, box: Aabb, h: f64, n: [u64; 3]) -> Field needs { std.tasks.Tasks } {
-    let f = Field { n: [n[0], n[1], n[2]], origin: box.min, h, d: Vec.filled<f32>(n[0] * n[1] * n[2], (2.0 * h).to_f32()) }
+    let f = Field { n: [n[0], n[1], n[2]], origin: box.min, h, d: Vec.filled<f32>(n[0] * n[1] * n[2], 2.0f32) }
     let da = Depths.new(a, box.min, h, n)
     let db: Option<Depths> = if b is .Some(q) { .Some(Depths.new(q.0, box.min, h, n)) } else { .None }
     let mix = if b is .Some(q) { q.1 } else { Mix { op: .Union, r: 1.0 } }
@@ -138,13 +139,13 @@ fn sample_mesh(a: Mesh, b: Option<(Mesh, Mix)>, box: Aabb, h: f64, n: [u64; 3]) 
             let far = v.abs() > reach
             for k in bk * size..std.num.min((bk + 1) * size, n[2]) { for j in bj * size..std.num.min((bj + 1) * size, n[1]) {
                 let row = ((k - bk * size) * n[1] + j) * n[0]
-                if far { if v < 0.0 { for i in bi * size..std.num.min((bi + 1) * size, n[0]) { slab[row + i] = (-2.0 * h).to_f32() } }; continue }
+                if far { if v < 0.0 { for i in bi * size..std.num.min((bi + 1) * size, n[0]) { slab[row + i] = -2.0f32 } }; continue }
                 let (pa, pb) = (x.abs() + reach, y.abs() + reach)
                 for i in bi * size..std.num.min((bi + 1) * size, n[0]) {
                     let s = da.at(i, j, k, pa)
                     pa = s.abs() + h
                     if db is .Some(q) { let t = q.at(i, j, k, pb); pb = t.abs() + h; s = mix.of(s, t) }
-                    slab[row + i] = s.to_f32()
+                    slab[row + i] = (s / h).to_f32()
                 }
             } }
         }
@@ -307,5 +308,12 @@ test "remesh and smooth union" {
     assert is_closed_oriented(soft) && soft.volume() > hard.volume()
     let cut = solid_or_empty(try smooth_boolean(s, b, .Difference, 0.3, 18))
     assert is_closed_oriented(cut) && cut.volume() < s.volume()
+    }
+}
+
+test "tiny solids keep their inside" {
+    provide { std.tasks.PoolTasks } {
+        let m = remesh(box_mesh(1e-46, 1e-46, 1e-46), 1e-47)?
+        assert !m.tris.is_empty()
     }
 }

@@ -1803,6 +1803,7 @@ fn Session.solid_op(mut s: Session, name: str, move sub: Value, move a: Args) ->
         let at = placements(b.vals[0].clone(), b.what(0))?
         let turns: Vec<Vec3> = if b.vals[1] is .Some(v) { per_copy(v, at.len(), b.what(1))? } else { [Vec3.zero()] }
         let sizes: Vec<Vec3> = if b.vals[2] is .Some(v) { if v is .Num { v: x } { [v3(x, x, x)] } else { per_copy(v, at.len(), b.what(2))? } } else { [v3(1.0, 1.0, 1.0)] }
+        for k in sizes { if k.x <= 0.0 || k.y <= 0.0 || k.z <= 0.0 { fail Bad { msg: "inst(): 'scale' must be greater than 0" } } }
         part.mesh = Mesh.empty()
         room_for(m.tris.len().to_f64() * at.len().to_f64(), "inst()")?
         part.mesh.tris.reserve(m.tris.len() * at.len())
@@ -1814,7 +1815,6 @@ fn Session.solid_op(mut s: Session, name: str, move sub: Value, move a: Args) ->
         let frames: Vec<Tangents> = []
         for i in 0..at.len() {
             let k = sizes[i % sizes.len()]
-            if k.x <= 0.0 || k.y <= 0.0 || k.z <= 0.0 { fail Bad { msg: "inst(): 'scale' must be greater than 0" } }
             part.mesh.append(turn(m.transform(Affine.scaling(k)), turns[i % turns.len()]).translate(at[i]))
             let to = turn(marks.transform(Affine.scaling(k)), turns[i % turns.len()]).translate(at[i]).positions
             for j in 0..part.decals.len() { stickers.push(part.decals[j].moved(to.slice(4 * j, 4 * j + 4))) }
