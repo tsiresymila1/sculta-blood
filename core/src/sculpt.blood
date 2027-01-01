@@ -136,7 +136,7 @@ pub fn scatter_points(m: Mesh, faces: Vec<u64>, count: u64, seed: u64) -> Vec<Ve
 
 // Draw closed outlines on flat faces: the shape stays, and the faces inside
 // get the material `mat_of` returns for the one they had.
-pub fn imprint_mesh(input: Mesh, s: Sketch, faces: Vec<u64>, mark: Map<u64, u64>) -> Mesh fails { Bad } {
+pub fn imprint_mesh(input: Mesh, s: Sketch, faces: Vec<u64>, mark: Map<u64, u64>) -> Mesh needs { std.tasks.Tasks } fails { Bad } {
     let m = input.clone()
     let depth = 1e-3 * m.diag()
     // One frame per plane, with the coordinates of the drawing.
@@ -236,6 +236,7 @@ test "free deformations" {
 }
 
 test "scatter, imprint and baked light" {
+    provide { std.tasks.PoolTasks } {
     let s = run_ok("p = box(4, 4, 1)\nn = len(scatter(p, 50, faces=top))\nm = box(4, 4, 1) | imprint(circle2d(1, at=(0.5, 0), segs=48)) | mat(\"gold\", color=(1, 0.8, 0.2), faces=\"imprint\")\ndef glow(p, n) = (p[0]/4 + 0.5, 0, n[2] > 0.5)\nq = box(4, 4, 1) | vcolor(fn=glow)\nc = box(4, 4, 2) | cut(box(2, 2, 2, at=(0, 0, 1))) | vcolor((1, 1, 1), ao=1)\nassert n == 50")?
     let sc = s.scene()
     let m = sc.items[1].mesh.clone()
@@ -250,4 +251,5 @@ test "scatter, imprint and baked light" {
     let (floor, rim) = (1.0f64, 0.0f64)
     for t in c.tris { if c.normal(t).norm().z < 0.9 { continue }; for v in [t.a, t.b, t.c] { let k = unpack_color(t.tint_of(v)).x; if c.positions[v].z.abs() < 1e-9 { floor = std.f64.min(floor, k) } else { rim = std.f64.max(rim, k) } } }
     assert floor < 0.6 && rim > 0.95
+    }
 }

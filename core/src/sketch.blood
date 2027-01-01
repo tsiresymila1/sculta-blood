@@ -214,7 +214,7 @@ fn footprint(m: Mesh) -> Sketch {
 }
 
 // 2D booleans reuse the solid kernel on unit-thick slabs.
-pub fn sketch_boolean(a: Sketch, b: Sketch, op: BoolOp) -> Sketch fails { Bad } {
+pub fn sketch_boolean(a: Sketch, b: Sketch, op: BoolOp) -> Sketch needs { std.tasks.Tasks } fails { Bad } {
     if a.loops.is_empty() { return if op == .Union { b.clone() } else { Sketch { loops: [] } } }
     if b.loops.is_empty() { return if op == .Intersection { Sketch { loops: [] } } else { a.clone() } }
     let grow = if op == .Difference { 0.5 } else { 0.0 }
@@ -273,7 +273,7 @@ pub fn round_corners(s: Sketch, r: f64, segs: u64) -> Sketch {
 
 // Move every edge outward by d. Growing unions the outline with a band around
 // it, and shrinking subtracts the band, so narrow parts merge or vanish.
-pub fn offset_sketch(s: Sketch, d: f64, round: bool, segs: u64) -> Sketch fails { Bad } {
+pub fn offset_sketch(s: Sketch, d: f64, round: bool, segs: u64) -> Sketch needs { std.tasks.Tasks } fails { Bad } {
     if d == 0.0 { return s.clone() }
     let out = s.clone()
     let op = if d > 0.0 { BoolOp.Union } else { BoolOp.Difference }
@@ -337,17 +337,21 @@ test "triangulation of holes in rows" {
 }
 
 test "2d booleans" {
+    provide { std.tasks.PoolTasks } {
     let u = sketch_boolean(sq(2.0), sq(2.0).translate(v2(1.0, 1.0)), .Union) catch { Bad { .. } => sq(0.0) }
     assert (u.area() - 7.0).abs() < 1e-6
     let d = sketch_boolean(sq(4.0), sq(2.0), .Difference) catch { Bad { .. } => sq(0.0) }
     assert (d.area() - 12.0).abs() < 1e-6 && d.loops.len() == 2
+    }
 }
 
 test "offset and rounding" {
+    provide { std.tasks.PoolTasks } {
     let g = offset_sketch(sq(2.0), 0.5, false, 16) catch { Bad { .. } => sq(0.0) }
     assert (g.area() - 9.0).abs() < 1e-3
     let s = offset_sketch(sq(2.0), -0.5, false, 16) catch { Bad { .. } => sq(0.0) }
     assert (s.area() - 1.0).abs() < 1e-3
     let f = round_corners(sq(2.0), 0.5, 16)
     assert (f.area() - (4.0 - 0.25 * (4.0 - std.f64.PI))).abs() < 0.01
+    }
 }

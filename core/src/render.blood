@@ -558,7 +558,7 @@ fn behind(m: Mesh, y: f64) -> Mesh {
     compact(out)
 }
 
-fn half_scene(s: Scene) -> Scene {
+fn half_scene(s: Scene) -> Scene needs { std.tasks.Tasks } {
     let out = s.clone()
     let y = s.bounds().center().y
     out.items = []
@@ -573,7 +573,7 @@ fn half_scene(s: Scene) -> Scene {
 }
 
 // What a render mode draws, once the options are checked.
-pub fn scene_for(whole: Scene, o: RenderOptions) -> Scene fails { Bad } {
+pub fn scene_for(whole: Scene, o: RenderOptions) -> Scene needs { std.tasks.Tasks } fails { Bad } {
     if o.mode != "shaded" && o.mode != "wire" && o.mode != "section" { fail Bad { msg: "unknown render mode '${o.mode}' (shaded, wire, section)" } }
     if o.width < 8 || o.height < 8 || o.width > 65536 || o.height > 65536 || o.width * o.height > 268435456 { fail Bad { msg: "image size must be from 8x8 to 268 megapixels" } }
     if o.mode == "section" { half_scene(whole) } else { whole.clone() }

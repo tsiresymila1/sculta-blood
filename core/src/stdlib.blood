@@ -30,7 +30,9 @@ fn library_macro(name: str) -> Option<Macro> {
 }
 
 test "library parts are closed solids" {
+    provide { std.tasks.PoolTasks } {
     let calls = ["cbore_hole(2, 4, 3, 10)", "csk_hole(2, 4, 10)", "heatset_boss(4, 2, 8, 5.5)", "snap_hook(20, 5, 2, 1.5)", "gusset(10, 8, 2)", "pip_hinge_leaf(2, 0.3, 1.5, 10, 20, 2)", "living_hinge_cuts(6, 2, 20, 0.6, 3)", "d_shaft(3, 0.5, 20)", "oring_groove(10, 2, 1.5)"]
     for c in calls { let m = run_ok("a = ${c}")?.scene().merged(); assert is_closed_oriented(m) && m.volume() > 0.0 }
     assert calls.len() + 1 == STDLIB.split("def ").len()
+    }
 }

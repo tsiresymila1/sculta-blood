@@ -665,6 +665,7 @@ test "number format" {
 }
 
 test "every mesh format reads back" {
+    provide { std.tasks.PoolTasks } {
     let s = run_ok("units(\"mm\")\na = box(20, 10, 5) | cut(cyl(2, 20)) | mat(\"red\", color=(0.8, 0.1, 0.1))\nb = sphere(3, at=(30, 0, 0))")?.scene()
     let v = s.merged().volume()
     for f in ["glb", "gltf", "fbx", "dae", "obj", "stl", "3mf", "amf", "x3d", "wrl", "usda", "usdz", "ply", "off"] {
@@ -674,10 +675,12 @@ test "every mesh format reads back" {
     }
     let g = import_file("x.glb", export_scene(s, "glb")?, 0.001)?
     assert g.materials.len() == 2 && (g.materials[0].color.x - 0.8).abs() < 1e-3
+    }
 }
 
 
 test "textured glb round trip" {
+    provide { std.tasks.PoolTasks } {
     let s = Session.new()
     s.files.insert("t.png", encode_png(2, 2, [255u8, 0u8, 0u8, 255u8, 0u8, 255u8, 0u8, 255u8, 0u8, 0u8, 255u8, 255u8, 9u8, 9u8, 9u8, 255u8]))
     s.run("a = box(2) | cut(cyl(0.3, 5)) | uv_map(\"box\", scale=0.5) | mat(\"m\", texture=\"t.png\", normal_map=\"t.png\", rough_map=\"t.png\")")?
@@ -687,6 +690,7 @@ test "textured glb round trip" {
     assert r.images[0].rgba == s.images[0].rgba && is_closed_oriented(r.mesh)
     for t in r.mesh.tris { assert t.has_uvs() }
     assert export_obj(s.scene(), "x.mtl").contains("vt ") && export_mtl(s.scene(), "x").contains("map_Kd x_tex0.png")
+    }
 }
 
 // The files of an export: the model at `path`, then the materials and pictures

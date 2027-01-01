@@ -26,7 +26,7 @@ pub fn inspect_scene(s: Scene) -> str {
 }
 
 // Likely mistakes: open parts, thin walls, overlaps and floating parts.
-pub fn lint_scene(s: Scene) -> Vec<str> {
+pub fn lint_scene(s: Scene) -> Vec<str> needs { std.tasks.Tasks } {
     let out: Vec<str> = []
     // Contacts and thin sheets that are meant to be there are not reported.
     let floor = s.bounds().min.z
@@ -126,9 +126,11 @@ Checks and settings
 }
 
 test "reports" {
+    provide { std.tasks.PoolTasks } {
     let s = run_ok("a = box(2, 2, 2) | cut(cyl(0.5, 3))\nb = box(1, 1, 1, at=(0, 0, 9))\nc = box(1, 1, 1, at=(1, 0, 0))")?.scene()
     let t = inspect_scene(s)
     assert t.contains("a: closed=ok") && t.contains("holes=1") && t.contains("size=(2, 2, 2)")
     let l = std.text.join(lint_scene(s), "\n")
     assert l.contains("b: floats") && l.contains("a and c: overlap")
+    }
 }

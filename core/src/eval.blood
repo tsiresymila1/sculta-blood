@@ -72,7 +72,7 @@ pub fn Session.new() -> Session {
     }
 }
 
-pub fn Session.run(mut s: Session, src: str) fails { Bad } {
+pub fn Session.run(mut s: Session, src: str) needs { std.tasks.Tasks } fails { Bad } {
     let lines = parse_script(src)?
     let before = s.st.clone()
     s.notes = []
@@ -210,7 +210,7 @@ fn Session.assign(mut s: Session, name: str, move v: Value) {
     s.st.vars.insert(name.clone(), move v)
 }
 
-fn Session.exec(mut s: Session, stmt: Stmt) fails { Bad } {
+fn Session.exec(mut s: Session, stmt: Stmt) needs { std.tasks.Tasks } fails { Bad } {
     match stmt {
         .Def { name, params, body } => {
             let ps: Vec<Param> = params.clone()
@@ -331,7 +331,7 @@ fn Session.tick(mut s: Session) fails { Bad } {
     if s.steps > 1000000000 { fail Bad { msg: "script exceeds a billion evaluation steps" } }
 }
 
-fn Session.eval(mut s: Session, n: Node) -> Value fails { Bad } {
+fn Session.eval(mut s: Session, n: Node) -> Value needs { std.tasks.Tasks } fails { Bad } {
     s.tick()?
     match n {
         .Num { v } => Value.Num { v }
@@ -367,7 +367,7 @@ fn Session.eval(mut s: Session, n: Node) -> Value fails { Bad } {
     }
 }
 
-fn Session.comprehend(mut s: Session, body: Node, clauses: Vec<Clause>, k: u64, mut out: Vec<Value>) fails { Bad } {
+fn Session.comprehend(mut s: Session, body: Node, clauses: Vec<Clause>, k: u64, mut out: Vec<Value>) needs { std.tasks.Tasks } fails { Bad } {
     if k == clauses.len() {
         out.push(s.eval(body)?)
         if out.len() > 10000000 { fail Bad { msg: "a list comprehension is limited to ten million items" } }
@@ -395,7 +395,7 @@ fn Session.restore(mut s: Session, name: str, v: Option<Value>) {
     if v is .Some(x) { s.st.vars.insert(name.clone(), x.clone()) } else { let _ = s.st.vars.shift_remove(name) }
 }
 
-fn Session.operate(mut s: Session, op: str, args: Vec<Node>) -> Value fails { Bad } {
+fn Session.operate(mut s: Session, op: str, args: Vec<Node>) -> Value needs { std.tasks.Tasks } fails { Bad } {
     let a = s.eval(args[0])?
     if op == "if" { return if truthy(a)? { s.eval(args[1])? } else { s.eval(args[2])? } }
     if op == "not" { return Value.Flag { b: !truthy(a)? } }
@@ -460,7 +460,7 @@ fn Args.pull(mut a: Args, key: str) -> Option<Value> {
     .None
 }
 
-fn Session.eval_args(mut s: Session, name: str, args: Vec<Arg>, piped: bool) -> Args fails { Bad } {
+fn Session.eval_args(mut s: Session, name: str, args: Vec<Arg>, piped: bool) -> Args needs { std.tasks.Tasks } fails { Bad } {
     let out = Args { pos: [], keys: [], named: [] }
     // Selector arguments read bare words even when a variable has that name.
     let words = name == "mirror" || name == "align" || name == "bevel" || name == "extrude" || name == "inset" || name == "between" || (name == "on" && !piped)
@@ -597,7 +597,7 @@ fn to_points2(v: Value, what: str) -> Vec<Vec2> fails { Bad } {
 }
 
 // Outlines to draw on a face: a profile, points, lists of points, or a text.
-fn to_drawing(v: Value, what: str) -> Sketch fails { Bad } {
+fn to_drawing(v: Value, what: str) -> Sketch needs { std.tasks.Tasks } fails { Bad } {
     if v is .Solid { p } { return footprint(p.mesh) }
     if v is .List { items } {
         if !items.is_empty() && items[0] is .List { items: first } {
@@ -651,7 +651,7 @@ fn joined(list: Vec<Mesh>) -> Mesh {
 
 // Union of any number of solids. Those that meet no other are only appended;
 // the rest are joined in pairs within their group.
-pub fn union_all(list: Vec<Mesh>) -> Mesh fails { Bad } {
+pub fn union_all(list: Vec<Mesh>) -> Mesh needs { std.tasks.Tasks } fails { Bad } {
     let boxes: Vec<Aabb> = []
     let order: Vec<u64> = []
     let parent: Vec<u64> = []
@@ -688,7 +688,7 @@ pub fn union_all(list: Vec<Mesh>) -> Mesh fails { Bad } {
     out
 }
 
-fn Session.as_part(s: Session, v: Value, what: str) -> Part fails { Bad } {
+fn Session.as_part(s: Session, v: Value, what: str) -> Part needs { std.tasks.Tasks } fails { Bad } {
     if v is .Solid { p } { return p.clone() }
     if v is .List { items } {
         if !items.is_empty() {
@@ -702,13 +702,13 @@ fn Session.as_part(s: Session, v: Value, what: str) -> Part fails { Bad } {
 }
 
 // The same, without a copy when the value is a solid itself.
-fn Session.take_part(s: Session, move v: Value, what: str) -> Part fails { Bad } {
+fn Session.take_part(s: Session, move v: Value, what: str) -> Part needs { std.tasks.Tasks } fails { Bad } {
     if v is .Solid { .. } { if move v is .Solid { p } { return p }; fail Bad { msg: what.clone() } }
     s.as_part(v, what)?
 }
 
 // cut([a, b, c]) takes the others out of the first.
-fn Session.cut_list(s: Session, v: Value) -> Part fails { Bad } {
+fn Session.cut_list(s: Session, v: Value) -> Part needs { std.tasks.Tasks } fails { Bad } {
     let .List { items } = v else { fail Bad { msg: "cut() needs a solid to remove" } }
     if items.len() < 2 { fail Bad { msg: "cut() needs a solid to remove" } }
     let p = s.as_part(items[0], "cut()")?
@@ -718,7 +718,7 @@ fn Session.cut_list(s: Session, v: Value) -> Part fails { Bad } {
     p
 }
 
-fn Session.mesh(s: Session, b: Bound, i: u64) -> Mesh fails { Bad } {
+fn Session.mesh(s: Session, b: Bound, i: u64) -> Mesh needs { std.tasks.Tasks } fails { Bad } {
     if b.vals[i] is .Some(v) { if v is .Solid { p } { return p.mesh.clone() } }
     s.as_part(b.need(i)?, b.what(i))?.mesh }
 
@@ -744,7 +744,7 @@ fn room_for(faces: f64, what: str) fails { Bad } { if faces > MOST_FACES.to_f64(
 
 pub const MOST_FACES: u64 = 50000000
 
-fn copies(m: Mesh, at: Vec<Vec3>) -> Mesh fails { Bad } {
+fn copies(m: Mesh, at: Vec<Vec3>) -> Mesh needs { std.tasks.Tasks } fails { Bad } {
     room_for(m.tris.len().to_f64() * at.len().to_f64(), "at=")?
     if at.len() == 1 { return m.translate(at[0]) }
     if at.len() > 1000000 { fail Bad { msg: "at= is limited to a million placements" } }
@@ -753,7 +753,7 @@ fn copies(m: Mesh, at: Vec<Vec3>) -> Mesh fails { Bad } {
     union_all(list)?
 }
 
-fn Session.call(mut s: Session, called: str, move a: Args, move subject: Option<Value>) -> Value fails { Bad } {
+fn Session.call(mut s: Session, called: str, move a: Args, move subject: Option<Value>) -> Value needs { std.tasks.Tasks } fails { Bad } {
     let name = called.clone()
     if s.st.macros.lookup(called).is_none() {
         let old = ["hollow_cyl", "bspline", "facts", "unit", "anchor", "bake_color"]
@@ -795,7 +795,7 @@ fn unknown_function(name: str) -> Bad {
     Bad { msg: "unknown function '${name}'; ${hint}" }
 }
 
-fn Session.call_macro(mut s: Session, name: str, m: Macro, a: Args, subject: Option<Value>) -> Value fails { Bad } {
+fn Session.call_macro(mut s: Session, name: str, m: Macro, a: Args, subject: Option<Value>) -> Value needs { std.tasks.Tasks } fails { Bad } {
     s.depth = s.depth + 1
     if s.depth > 64 { fail Bad { msg: "${name}(): macros are nested too deeply" } }
     let args = a.clone()
@@ -825,7 +825,7 @@ fn Session.macro_of(s: Session, b: Bound, i: u64) -> Macro fails { Bad } {
 }
 
 // Value of a macro for a point of the surface and its normal.
-fn Session.at_corner(mut s: Session, f: Macro, p: Vec3, n: Vec3) -> Value fails { Bad } {
+fn Session.at_corner(mut s: Session, f: Macro, p: Vec3, n: Vec3) -> Value needs { std.tasks.Tasks } fails { Bad } {
     let l = [Value.List { items: [Value.Num { v: p.x }, Value.Num { v: p.y }, Value.Num { v: p.z }] }, Value.List { items: [Value.Num { v: n.x }, Value.Num { v: n.y }, Value.Num { v: n.z }] }]
     let args = Args { pos: [], keys: [], named: [] }
     for i in 0..std.num.min(f.params.len(), 2) { args.pos.push(l[i].clone()) }
@@ -989,7 +989,7 @@ fn from_points3(p: Vec<Vec3>) -> Value {
 }
 
 // Outline of a text in the built-in font, or in the one of a file.
-fn Session.letters(s: Session, b: Bound, font: u64, segs: u64) -> Sketch fails { Bad } {
+fn Session.letters(s: Session, b: Bound, font: u64, segs: u64) -> Sketch needs { std.tasks.Tasks } fails { Bad } {
     let size = if b.vals[1].is_some() { b.positive(1)? } else { 0.5 }
     let path = b.text(font, "")?
     if path.is_empty() { return text_sketch(b.text(0, "")?, size)? }
@@ -998,7 +998,7 @@ fn Session.letters(s: Session, b: Bound, font: u64, segs: u64) -> Sketch fails {
 }
 
 // 2D profile constructors.
-fn Session.profile(mut s: Session, name: str, a: Args) -> Option<Value> fails { Bad } {
+fn Session.profile(mut s: Session, name: str, a: Args) -> Option<Value> needs { std.tasks.Tasks } fails { Bad } {
     let loop1: Vec<Vec2> = []
     let at: Option<Value> = .None
     if (name == "load" || name == "import") && !a.pos.is_empty() {
@@ -1047,7 +1047,7 @@ fn Session.profile(mut s: Session, name: str, a: Args) -> Option<Value> fails { 
     .Some(Value.Flat { s: Sketch { loops: [loop1] }.translate(d) })
 }
 
-fn Session.flat_op(s: Session, name: str, sub: Value, a: Args) -> Option<Value> fails { Bad } {
+fn Session.flat_op(s: Session, name: str, sub: Value, a: Args) -> Option<Value> needs { std.tasks.Tasks } fails { Bad } {
     let what = "${name}(): the profile"
     if name == "fillet2d" {
         let b = bind(name, "r|radius segs|segments closed", a)?
@@ -1127,7 +1127,7 @@ fn round_each(p: Vec<Vec2>, r: Vec<f64>, segs: u64) -> Vec<Vec2> {
 
 fn Session.solid(s: Session, move m: Mesh) -> Value { Value.Solid { p: Part { mesh: m, smooth: s.st.smooth } } }
 
-fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> fails { Bad } {
+fn Session.primitive(mut s: Session, name: str, input: Args) -> Option<Value> needs { std.tasks.Tasks } fails { Bad } {
     let a = input.clone()
     // Shared placement arguments.
     let known = " box cyl cylinder prism cone frustum sphere ellipsoid capsule icosphere torus revolve arc_tube tube pipe gear loft facets thread sweep text3d text hull load import sheet heightfield bevel_gear worm helix conform load_solid "
@@ -1522,7 +1522,7 @@ fn Bound.unit_range(b: Bound, i: u64, d: f64) -> f64 fails { Bad } {
 }
 
 // Operators on a solid. The subject keeps its group and shading settings.
-fn Session.solid_op(mut s: Session, name: str, move sub: Value, move a: Args) -> Option<Value> fails { Bad } {
+fn Session.solid_op(mut s: Session, name: str, move sub: Value, move a: Args) -> Option<Value> needs { std.tasks.Tasks } fails { Bad } {
     let known = " add union cut sub diff intersect smooth_add sadd smooth_cut scut smooth_intersect sintersect bevel shell offset solidify extrude inset grid_on map_surface tangents decal_anchor intent subsurf subdiv move translate rot rotate scale align align_z0 on place_on mirror array pattern_linear radial pattern_radial mat material color vcolor pivot imprint smooth flat deform bisect repair remesh decimate lod group inst instance uv_map box_uv unwrap uv "
     if !known.contains(" ${name} ") { return .None }
     // union([a, b]) has nothing left to combine.
@@ -1887,7 +1887,7 @@ fn to_pivot(v: Value, what: str) -> Pivot fails { Bad } {
 
 // Colors on the corners of the selected faces: one color, a gradient from the
 // lowest to the highest point along an axis, or a ramp of (position, color).
-fn Session.vcolor(mut s: Session, mut m: Mesh, smooth: f64, input: Args) fails { Bad } {
+fn Session.vcolor(mut s: Session, mut m: Mesh, smooth: f64, input: Args) needs { std.tasks.Tasks } fails { Bad } {
     let a = input.clone()
     let axis: u64 = 2
     if a.pull("axis") is .Some(v) { axis = axis_index(if v is .Text { s: t } { t.clone() } else { "" }, "vcolor(): 'axis'")? }
@@ -1987,7 +1987,7 @@ fn Session.paint(s: Session, mut m: Mesh, sel: str, id: u64) fails { Bad } {
 }
 
 // Queries, settings and session commands.
-fn Session.command(mut s: Session, name: str, a: Args) -> Option<Value> fails { Bad } {
+fn Session.command(mut s: Session, name: str, a: Args) -> Option<Value> needs { std.tasks.Tasks } fails { Bad } {
     if name == "units" {
         let u = bind(name, "unit|name", a)?.text(0, "")?
         let k = length_unit(u)
@@ -2251,22 +2251,23 @@ pub fn hull_mesh(points: Vec<Vec3>) -> Mesh fails { Bad } {
     out
 }
 
-fn run_ok(src: str) -> Session fails { Bad } {
+fn run_ok(src: str) -> Session needs { std.tasks.Tasks } fails { Bad } {
     let s = Session.new()
     s.run(src)?
     s
 }
 
-fn run_error(src: str) -> str {
+fn run_error(src: str) -> str needs { std.tasks.Tasks } {
     let s = Session.new()
     let msg = ""
     s.run(src) catch { Bad { msg: m } => { msg = m } }
     msg
 }
 
-fn last_volume(src: str) -> f64 fails { Bad } { run_ok(src)?.target().merged().volume() }
+fn last_volume(src: str) -> f64 needs { std.tasks.Tasks } fails { Bad } { run_ok(src)?.target().merged().volume() }
 
 test "script basics" {
+    provide { std.tasks.PoolTasks } {
     assert (last_volume("n = 2\ndef peg(r, h=2) = cyl(r, h, segs=64)\np = box(4, 4, 1)\n  | cut(peg(0.5), at=[(x, 0, 0) for x in range(-1, 2, n)])")? - (16.0 - std.f64.PI * 0.5)).abs() < 0.01
     assert (last_volume("a = box(1) | mirror(x)")? - 1.0).abs() < 1e-9
     assert (last_volume("a = box(1, 1, 1, at=(1, 0, 0)) | mirror(x)")? - 2.0).abs() < 1e-9
@@ -2274,14 +2275,18 @@ test "script basics" {
     assert (last_volume("a = box(10mm, 1cm, 0.01)")? - 1e-6).abs() < 1e-12
     assert (last_volume("units(\"mm\")\na = box(1cm, 10, 10mm)")? - 1000.0).abs() < 1e-6
     assert (last_volume("a = extrude2d([(0,0), (2,0), (2,1), (0,1)], 1, 3, plane=\"xz\")")? - 4.0).abs() < 1e-9
+    }
 }
 
 test "math and lists" {
+    provide { std.tasks.PoolTasks } {
     let s = run_ok("a = [i // 2 for i in range(6) if i % 2 == 0]\nlen(a)\nsum(a)\n-7 // 2\n-1 % 3\nround(-2.5)\nmax(1, 2, 3) if a[-1] == 2 else 0\n\"t_\" + 1\nrand(3, 7) == rand(3, 7)")?
     assert std.text.join(s.notes, " ") == "3 3 -4 2 -3 3 t_1 true"
+    }
 }
 
 test "errors name the line and the cause" {
+    provide { std.tasks.PoolTasks } {
     assert run_error("a = box(1)\nb = a | shel(0.1)") == "line 2: unknown function 'shel'; did you mean 'shell'?"
     assert run_error("a = box(1, 2, 3, wide=4)").contains("no argument 'wide'")
     assert run_error("a = box(1) + box(2)").contains("add(b)")
@@ -2290,25 +2295,32 @@ test "errors name the line and the cause" {
     assert run_error("assert 1 > 2, \"nope\"") == "line 1: assertion failed: nope"
     assert run_error("def f(n) = f(n)\nf(1)").contains("nested too deeply")
     assert run_error("a = box(1) | fillet(0.1)").contains("bevel")
+    }
 }
 
 test "failed scripts leave the session unchanged" {
+    provide { std.tasks.PoolTasks } {
     let s = run_ok("a = box(1)")?
     assert (try s.run("b = box(2)\nc = nope")).is_err()
     assert s.scene().items.len() == 1
     s.run("b = box(2)")?
     assert s.scene().items.len() == 2 && s.undo() && s.scene().items.len() == 1
+    }
 }
 
 test "materials follow faces through booleans" {
+    provide { std.tasks.PoolTasks } {
     let s = run_ok("a = (box(2) | mat(\"red\", color=(1, 0, 0))) | add(box(1, 1, 1, at=(0, 0, 1.2)) | mat(\"blue\", color=(0, 0, 1)))\n_h = box(9)")?
     let m = s.scene().merged()
     let seen: Set<u64> = Set.new()
     for t in m.tris { let _ = seen.insert(t.mat) }
     assert seen.len() == 2 && s.scene().items.len() == 1
+    }
 }
 
 test "contracts" {
+    provide { std.tasks.PoolTasks } {
     let _ = run_ok("a = box(1, 1, 1, z0=0)\nb = box(1, 1, 1) | on(a, 0.5)\nassert grounded(a) and not grounded(b)\nassert clearance(a, b) == 0.5\nassert connected(a)\nassert slide_clear(b, a, dir=(1, 0, 0), dist=3)\nassert not slide_clear(b, a, dir=(0, 0, -1), dist=1)\nassert section_loops(a | cut(cyl(0.2, 5)), 0.5) == 2")?
     assert (last_volume("a = hull([(0,0,0), (1,0,0), (0,1,0), (0,0,1), (0.1,0.1,0.1)])")? - 1.0 / 6.0).abs() < 1e-9
+    }
 }

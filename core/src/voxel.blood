@@ -234,7 +234,7 @@ fn smooth_min(a: f64, b: f64, r: f64) -> f64 {
 
 // Boolean blended over radius r. The result is resampled on a voxel grid, so
 // sharp edges elsewhere soften to about one voxel.
-pub fn smooth_boolean(a: Mesh, b: Mesh, op: BoolOp, radius: f64, res: u64) -> Mesh fails { Bad } {
+pub fn smooth_boolean(a: Mesh, b: Mesh, op: BoolOp, radius: f64, res: u64) -> Mesh needs { std.tasks.Tasks } fails { Bad } {
     if radius <= 0.0 { return boolean(a, b, op)? }
     check_operand(a, "first solid")?
     check_operand(b, "second solid")?
@@ -262,6 +262,7 @@ pub fn remesh(m: Mesh, voxel: f64) -> Mesh fails { Bad } {
 }
 
 test "remesh and smooth union" {
+    provide { std.tasks.PoolTasks } {
     let s = sphere_mesh(1.0, 16, 8)
     let r = solid_or_empty(try remesh(s, 0.2))
     assert is_closed_oriented(r) && (r.volume() - s.volume()).abs() < 0.2
@@ -271,4 +272,5 @@ test "remesh and smooth union" {
     assert is_closed_oriented(soft) && soft.volume() > hard.volume()
     let cut = solid_or_empty(try smooth_boolean(s, b, .Difference, 0.3, 18))
     assert is_closed_oriented(cut) && cut.volume() < s.volume()
+    }
 }

@@ -186,7 +186,7 @@ pub fn offset_mesh(m: Mesh, d: f64, open_top: bool) -> Mesh {
     out
 }
 
-pub fn shell_solid(m: Mesh, t: f64, open_top: bool) -> Mesh fails { Bad } {
+pub fn shell_solid(m: Mesh, t: f64, open_top: bool) -> Mesh needs { std.tasks.Tasks } fails { Bad } {
     if t <= 0.0 { fail Bad { msg: "shell thickness must be positive" } }
     let s = m.bounds().size()
     let least = std.f64.min(s.x, std.f64.min(s.y, s.z))
@@ -391,10 +391,10 @@ fn drop_short_end(m: Mesh, c: Chain) -> Chain {
     Chain { verts: c.verts.slice(lo, lo + n), edges: c.edges.slice(lo, lo + n - 1), closed: false }
 }
 
-pub fn bevel_solid(input: Mesh, sel: str, w: f64, segs: u64) -> Mesh fails { Bad } { bevel_shaped(input, sel, w, segs, 0.5)? }
+pub fn bevel_solid(input: Mesh, sel: str, w: f64, segs: u64) -> Mesh needs { std.tasks.Tasks } fails { Bad } { bevel_shaped(input, sel, w, segs, 0.5)? }
 
 // `shape` is 0.5 for round edges, 0.25 for flat ones, more to stay full.
-pub fn bevel_shaped(input: Mesh, sel: str, w: f64, segs: u64, shape: f64) -> Mesh fails { Bad } {
+pub fn bevel_shaped(input: Mesh, sel: str, w: f64, segs: u64, shape: f64) -> Mesh needs { std.tasks.Tasks } fails { Bad } {
     if w <= 0.0 { fail Bad { msg: "bevel width must be positive" } }
     let m = simplify_flat(weld_mesh(input), 1e-8 * input.diag())
     let box = m.bounds()
@@ -445,7 +445,7 @@ fn face_regions(m: Mesh, picked: Vec<u64>) -> Vec<(Sketch, Affine)> {
 }
 
 // Push (d > 0) or cut (d < 0) the selected flat faces, shrunk by `inset`.
-pub fn extrude_faces(input: Mesh, sel: str, inset: f64, d: f64) -> Mesh fails { Bad } {
+pub fn extrude_faces(input: Mesh, sel: str, inset: f64, d: f64) -> Mesh needs { std.tasks.Tasks } fails { Bad } {
     let m = weld_mesh(input)
     if d == 0.0 { return m }
     let out = m.clone()
@@ -460,7 +460,7 @@ pub fn extrude_faces(input: Mesh, sel: str, inset: f64, d: f64) -> Mesh fails { 
     out
 }
 
-pub fn bisect_solid(m: Mesh, normal: Vec3, offset: f64, clear_inner: bool) -> Mesh fails { Bad } {
+pub fn bisect_solid(m: Mesh, normal: Vec3, offset: f64, clear_inner: bool) -> Mesh needs { std.tasks.Tasks } fails { Bad } {
     let n = normal.norm()
     if n.len() < 0.5 { fail Bad { msg: "bisect needs a non-zero normal" } }
     let k = if clear_inner { n.neg() } else { n }
@@ -802,6 +802,7 @@ pub fn repair_mesh(input: Mesh, tol: f64, fill: bool) -> Mesh {
 fn solid_or_empty(r: Result<Mesh, Bad>) -> Mesh { if r is .Ok(m) { m.clone() } else { Mesh.empty() } }
 
 test "bevel box edges" {
+    provide { std.tasks.PoolTasks } {
     let b = box_mesh(2.0, 2.0, 2.0)
     // A chamfer of width w removes w*w/2 per unit of edge.
     let v = solid_or_empty(try bevel_solid(b, "vertical", 0.2, 1))
@@ -812,17 +813,21 @@ test "bevel box edges" {
     assert is_closed_oriented(a) && a.volume() < 7.8 && a.volume() > 7.2
     let t = solid_or_empty(try bevel_solid(b, "top_rim", 0.2, 1))
     assert is_closed_oriented(t) && t.volume() < 7.9 && t.volume() > 7.8
+    }
 }
 
 test "bevel round rims and holes" {
+    provide { std.tasks.PoolTasks } {
     let c = solid_or_empty(try bevel_solid(cyl_mesh(1.0, 1.0, 48), "top_rim", 0.1, 4))
     assert is_closed_oriented(c) && c.volume() < 3.14 && c.volume() > 3.08
     let d = difference_solid(box_mesh(4.0, 4.0, 1.0), cyl_mesh(0.5, 2.0, 32)) catch { Bad { .. } => Mesh.empty() }
     let e = solid_or_empty(try bevel_solid(d, "between:top,sides", 0.1, 1))
     assert is_closed_oriented(e) && e.volume() < d.volume()
+    }
 }
 
 test "concave seams are filled" {
+    provide { std.tasks.PoolTasks } {
     let l = union_solid(box_mesh(4.0, 4.0, 1.0), cyl_mesh(0.8, 3.0, 32)) catch { Bad { .. } => Mesh.empty() }
     let f = solid_or_empty(try bevel_solid(l, "seam", 0.2, 4))
     assert is_closed_oriented(f) && f.volume() > l.volume()
@@ -830,6 +835,7 @@ test "concave seams are filled" {
     let k = union_solid(box_mesh(4.0, 2.0, 1.0), box_mesh(1.0, 2.0, 3.0))?
     let g = bevel_solid(k, "seam", 0.3, 4)?
     assert (g.bounds().size().y - 2.0).abs() < 1e-9 && g.volume() > k.volume()
+    }
 }
 
 test "opposite faces of one cylinder move apart" {
@@ -842,6 +848,7 @@ test "opposite faces of one cylinder move apart" {
 }
 
 test "shell and face operations" {
+    provide { std.tasks.PoolTasks } {
     let b = box_mesh(2.0, 2.0, 2.0)
     let c = solid_or_empty(try shell_solid(b, 0.1, false))
     assert (c.volume() - (8.0 - 1.8 * 1.8 * 1.8)).abs() < 1e-6
@@ -853,9 +860,11 @@ test "shell and face operations" {
     assert (e.volume() - 12.0).abs() < 1e-6
     let i = solid_or_empty(try extrude_faces(b, "top", 0.5, -0.5))
     assert (i.volume() - 7.5).abs() < 1e-3
+    }
 }
 
 test "deform, subdivide, bisect, repair" {
+    provide { std.tasks.PoolTasks } {
     let b = box_mesh(1.0, 1.0, 4.0)
     let t = solid_or_empty(try deform_mesh(b, "twist", 2, 90.0, 1.0, 16))
     assert is_closed_oriented(t) && (t.volume() - 4.0).abs() < 0.2
@@ -871,4 +880,5 @@ test "deform, subdivide, bisect, repair" {
     broken.tris[3] = Tri { a: t0.a, b: t0.c, c: t0.b, mat: 0 }
     let fixed = repair_mesh(broken, 0.0, true)
     assert is_closed_oriented(fixed) && (fixed.volume() - 4.0).abs() < 1e-6
+    }
 }

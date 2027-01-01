@@ -1046,22 +1046,50 @@ pub fn shell_parts(m: Mesh) -> Vec<Mesh> {
     out
 }
 
-// Emit the patches of one operand that belong to the result.
-fn Arr.collect(s: Arr, first: bool, other: Mesh, op: BoolOp, fill_mat: u64, mut out: Vec<Tri>) -> bool {
+// Pieces of a run of faces, and the face each one comes from.
+fn Arr.split_run(s: Arr, lo: u64, hi: u64) -> Option<(Vec<Tri>, Vec<u32>)> {
     let subs: Vec<Tri> = []
-    let src: Vec<u64> = []
-    let range = if first { 0..s.na } else { s.na..s.tris.len() }
+    let src: Vec<u32> = []
     let slot = Vec.filled<u64>(s.p.len(), 0)
     let patch = Patch { ids: [], q: [], tris: [], nb: [] }
     // Each point on a side adds one triangle, each point inside two.
     let count: u64 = 0
-    for f in range { count = count + 1 + s.point_count(f) + s.face_count[f].to_u64() }
+    for f in lo..hi { count = count + 1 + s.point_count(f) + s.face_count[f].to_u64() }
     subs.reserve(count)
     src.reserve(count)
-    for f in range {
-        if !s.split_face(f, mut slot, mut patch, mut subs) { return false }
-        while src.len() < subs.len() { src.push(f) }
+    for f in lo..hi {
+        if !s.split_face(f, mut slot, mut patch, mut subs) { return .None }
+        while src.len() < subs.len() { src.push(f.to_u32()) }
     }
+    .Some((subs, src))
+}
+
+fn Arr.split_all(s: Arr, lo: u64, hi: u64) -> Option<(Vec<Tri>, Vec<u32>)> needs { std.tasks.Tasks } {
+    // Runs of about equal work; a face with many points is one by itself.
+    let runs: Vec<(u64, u64)> = []
+    let from = lo
+    let work: u64 = 0
+    for f in lo..hi {
+        let w = 1 + 4 * s.point_count(f)
+        if work > 0 && work + w > 30000 { runs.push((from, f)); from = f; work = 0 }
+        work = work + w
+    }
+    if runs.is_empty() { return s.split_run(lo, hi) }
+    runs.push((from, hi))
+    let parts: Vec<Option<(Vec<Tri>, Vec<u32>)>> = []
+    parts = std.tasks.par_map_dynamic(runs, 1, { (r: (u64, u64)) -> Option<(Vec<Tri>, Vec<u32>)> => s.split_run(r.0, r.1) })
+    let (n, subs, src): (u64, Vec<Tri>, Vec<u32>) = (0, [], [])
+    for q in parts { if q is .Some(x) { n = n + x.0.len() } else { return .None } }
+    subs.reserve(n)
+    src.reserve(n)
+    for q in move parts { if move q is .Some(x) { for t in x.0 { subs.push(t) }; for f in x.1 { src.push(f) } } }
+    .Some((subs, src))
+}
+
+// Emit the patches of one operand that belong to the result.
+fn Arr.collect(s: Arr, first: bool, other: Mesh, op: BoolOp, fill_mat: u64, mut out: Vec<Tri>) -> bool needs { std.tasks.Tasks } {
+    let .Some(cut) = s.split_all(if first { 0 } else { s.na }, if first { s.na } else { s.tris.len() }) else { return false }
+    let (subs, src) = cut
     let parent: Vec<u64> = []
     for i in 0..subs.len() { parent.push(i) }
     let fans = Fans.new(subs, s.p.len())
@@ -1087,7 +1115,7 @@ fn Arr.collect(s: Arr, first: bool, other: Mesh, op: BoolOp, fill_mat: u64, mut 
         let t = subs[i]
         let c = s.p[t.a].add(s.p[t.b]).add(s.p[t.c]).scale(1.0 / 3.0)
         let n = s.p[t.b].sub(s.p[t.a]).cross(s.p[t.c].sub(s.p[t.a]))
-        let touch = s.coplanar_side(src[i], c, n)
+        let touch = s.coplanar_side(src[i].to_u64(), c, n)
         let wanted = if touch != 0 {
             first && (if op == .Difference { touch < 0 } else { touch > 0 })
         } else {
@@ -1144,7 +1172,7 @@ fn Arr.meeting(s: Arr) -> Vec<(u64, u64)> {
 }
 
 // The result before its flat parts are tidied; the working state ends here.
-fn raw_boolean(a: Mesh, b: Mesh, op: BoolOp, eps: f64) -> Option<Mesh> {
+fn raw_boolean(a: Mesh, b: Mesh, op: BoolOp, eps: f64) -> Option<Mesh> needs { std.tasks.Tasks } {
     let s = Arr.build(a, b, eps)
     let na = s.na
     let pairs = s.meeting()
@@ -1186,7 +1214,7 @@ fn raw_boolean(a: Mesh, b: Mesh, op: BoolOp, eps: f64) -> Option<Mesh> {
     .Some(out)
 }
 
-fn try_boolean(a: Mesh, b: Mesh, op: BoolOp, eps: f64) -> Option<Mesh> {
+fn try_boolean(a: Mesh, b: Mesh, op: BoolOp, eps: f64) -> Option<Mesh> needs { std.tasks.Tasks } {
     let .Some(out) = raw_boolean(a, b, op, eps) else { return .None }
     if out.tris.is_empty() { return .Some(out) }
     if !is_closed_oriented(out) { return .None }
@@ -1201,7 +1229,7 @@ fn check_operand(m: Mesh, name: str) fails { Bad } {
     if m.volume() <= 0.0 { fail Bad { msg: "${name} has no positive volume" } }
 }
 
-pub fn boolean(a: Mesh, b: Mesh, op: BoolOp) -> Mesh fails { Bad } {
+pub fn boolean(a: Mesh, b: Mesh, op: BoolOp) -> Mesh needs { std.tasks.Tasks } fails { Bad } {
     if a.tris.is_empty() { return if op == .Union { b.clone() } else { Mesh.empty() } }
     if b.tris.is_empty() { return if op == .Intersection { Mesh.empty() } else { a.clone() } }
     check_operand(a, "first solid")?
@@ -1224,9 +1252,9 @@ pub fn boolean(a: Mesh, b: Mesh, op: BoolOp) -> Mesh fails { Bad } {
     fail Bad { msg: "boolean failed: the solids self-intersect or touch in a way that cannot be closed" }
 }
 
-pub fn union_solid(a: Mesh, b: Mesh) -> Mesh fails { Bad } { boolean(a, b, .Union)? }
-pub fn difference_solid(a: Mesh, b: Mesh) -> Mesh fails { Bad } { boolean(a, b, .Difference)? }
-pub fn intersection_solid(a: Mesh, b: Mesh) -> Mesh fails { Bad } { boolean(a, b, .Intersection)? }
+pub fn union_solid(a: Mesh, b: Mesh) -> Mesh needs { std.tasks.Tasks } fails { Bad } { boolean(a, b, .Union)? }
+pub fn difference_solid(a: Mesh, b: Mesh) -> Mesh needs { std.tasks.Tasks } fails { Bad } { boolean(a, b, .Difference)? }
+pub fn intersection_solid(a: Mesh, b: Mesh) -> Mesh needs { std.tasks.Tasks } fails { Bad } { boolean(a, b, .Intersection)? }
 
 // Faces around each vertex. Lists lie in one run; one that grows moves to the
 // end.
@@ -1262,12 +1290,17 @@ fn Around.drop(mut a: Around, v: u64, i: u64) {
 }
 
 // Remove vertices that sit inside a flat region or on a straight crease.
-pub fn simplify_flat(m: Mesh, eps: f64) -> Mesh {
+pub fn simplify_flat(m: Mesh, eps: f64) -> Mesh needs { std.tasks.Tasks } {
     let tris = m.tris.clone()
     let alive = Vec.filled<bool>(tris.len(), true)
     let fans = Around.new(tris, m.positions.len())
-    // Only vertices beside a change are worth another look.
+    // Only vertices that can go, or lie beside a change, are worth a look.
     let fresh = Vec.filled<bool>(m.positions.len(), true)
+    if fresh.len() > 4000 {
+        std.tasks.par_for_chunks_mut(mut fresh, 1024, { (k: u64, mut row: [bool]) -> () =>
+            for i in 0..row.len() { let v = k * 1024 + i; row[i] = fans.size[v] > 0u32 && collapse_target(m.positions, tris, fans, v, eps).is_some() }
+        })
+    }
     for _pass in 0..12 {
         let changed = false
         for v in 0..m.positions.len() {
@@ -1439,14 +1472,14 @@ pub fn has_self_intersections(m: Mesh) -> bool {
     false
 }
 
-fn vol_of(a: Mesh, b: Mesh, op: BoolOp) -> f64 {
+fn vol_of(a: Mesh, b: Mesh, op: BoolOp) -> f64 needs { std.tasks.Tasks } {
     let r = boolean(a, b, op) catch { Bad { .. } => Mesh.empty() }
     if !r.tris.is_empty() && !is_closed_oriented(r) { return -1.0 }
     r.volume()
 }
 
 // |A∪B| = |A| + |B| - |A∩B| and |A\B| = |A| - |A∩B| tie the three results.
-fn consistent(a: Mesh, b: Mesh) -> bool {
+fn consistent(a: Mesh, b: Mesh) -> bool needs { std.tasks.Tasks } {
     let u = vol_of(a, b, .Union)
     let d = vol_of(a, b, .Difference)
     let i = vol_of(a, b, .Intersection)
@@ -1455,6 +1488,7 @@ fn consistent(a: Mesh, b: Mesh) -> bool {
 }
 
 test "box booleans" {
+    provide { std.tasks.PoolTasks } {
     let a = box_mesh(2.0, 2.0, 2.0)
     let b = a.translate(v3(1.0, 0.0, 0.0))
     assert (vol_of(a, b, .Union) - 12.0).abs() < 1e-6
@@ -1462,47 +1496,58 @@ test "box booleans" {
     assert (vol_of(a, b, .Difference) - 4.0).abs() < 1e-6
     assert (vol_of(a, box_mesh(1.0, 1.0, 4.0), .Difference) - 6.0).abs() < 1e-6
     assert (vol_of(a, box_mesh(1.0, 1.0, 1.0), .Difference) - 7.0).abs() < 1e-6
+    }
 }
 
 test "identical and flush operands" {
+    provide { std.tasks.PoolTasks } {
     let a = box_mesh(2.0, 2.0, 2.0)
     assert (vol_of(a, a, .Union) - 8.0).abs() < 1e-6
     assert (vol_of(a, a, .Intersection) - 8.0).abs() < 1e-6
     assert vol_of(a, a, .Difference) == 0.0
     assert (vol_of(a, a.translate(v3(2.0, 0.0, 0.0)), .Union) - 16.0).abs() < 1e-6
     assert (vol_of(a, box_mesh(1.0, 1.0, 1.0).translate(v3(0.5, 0.5, 1.5)), .Union) - 9.0).abs() < 1e-6
+    }
 }
 
 test "flat faces are simplified" {
+    provide { std.tasks.PoolTasks } {
     let a = box_mesh(2.0, 2.0, 2.0)
     let r = boolean(a, a.translate(v3(1.0, 0.0, 0.0)), .Union) catch { Bad { .. } => Mesh.empty() }
     assert r.triangle_count() == 12
+    }
 }
 
 test "curved operands stay closed" {
+    provide { std.tasks.PoolTasks } {
     let s = sphere_mesh(1.0, 32, 16)
     assert consistent(s, sphere_mesh(0.7, 32, 16).translate(v3(0.6, 0.0, 0.0)))
     assert consistent(box_mesh(2.0, 2.0, 2.0), sphere_mesh(1.3, 24, 16))
     assert consistent(s, cyl_mesh(0.3, 3.0, 32))
     assert consistent(cyl_mesh(1.0, 1.0, 32), cyl_mesh(0.5, 2.0, 32).rotate(0, 90.0))
+    }
 }
 
 test "many random placements stay closed" {
+    provide { std.tasks.PoolTasks } {
     let a = cyl_mesh(1.0, 1.5, 24)
     for i in 0..40 {
         let k = i.to_f64()
         let b = box_mesh(1.0, 0.7, 1.2).rotate(0, k * 37.0).rotate(2, k * 15.0).translate(v3((k * 0.71).sin(), (k * 1.3).cos() * 0.8, (k * 0.37).sin() * 0.6))
         assert consistent(a, b)
     }
+    }
 }
 
 test "drilled plate" {
+    provide { std.tasks.PoolTasks } {
     let m = box_mesh(4.0, 3.0, 1.0)
     for q in rect_loop(2.0, 2.0) {
         m = boolean(m, cyl_mesh(0.2, 3.0, 24).translate(v3(q.x, q.y, 0.0)), .Difference) catch { Bad { .. } => Mesh.empty() }
     }
     assert is_closed_oriented(m)
     assert m.volume() > 11.4 && m.volume() < 11.6
+    }
 }
 
 test "welding never opens a closed solid" {
@@ -1536,10 +1581,12 @@ test "manifold checks" {
 }
 
 test "a plate with hundreds of holes" {
+    provide { std.tasks.PoolTasks } {
     let tools = Mesh.empty()
     for i in 0..400 { tools.append(cyl_mesh(0.3, 3.0, 8).translate(v3((i % 20).to_f64() - 9.5, (i / 20).to_f64() - 9.5, 0.0))) }
     let m = difference_solid(box_mesh(20.0, 20.0, 1.0), tools)?
     // One hole per tool: V - E + F = 2 - 2 * holes.
     assert is_closed_oriented(m) && m.positions.len().to_i64() - (m.tris.len() / 2).to_i64() == 2 - 800
     assert (m.volume() - (400.0 - tools.volume() / 3.0)).abs() < 1e-6
+    }
 }

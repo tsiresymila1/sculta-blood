@@ -2,9 +2,10 @@ namespace sculta_core
 
 // Cases that once went wrong.
 
-fn refused(script: str) -> bool { let s = Session.new(); (try s.run(script)).is_err() }
+fn refused(script: str) -> bool needs { std.tasks.Tasks } { let s = Session.new(); (try s.run(script)).is_err() }
 
 test "copies, decals and frames stay together" {
+    provide { std.tasks.PoolTasks } {
     let s = run_ok("a = cut([box(1) | inst(at=[(0, 0, 0), (3, 0, 0)], name=\"n\"), box(1)])\nb = box(1) | inst(at=[(0, 6, 0), (3, 6, 0)], name=\"m\") | vcolor(ramp=[(0, (1, 0, 0)), (1, (0, 0, 1))], axis=x)\nc = box(1) | decal_anchor(\"d\") | tangents(\"radial\", origin=(0, 0, 0), axis=z) | inst(at=[(3, 0, 0), (6, 0, 0)], name=\"k\")\nd = box(1) | tangents(\"radial\", origin=(0, 0, 0), axis=z) | move(3, 0, 0)")?.scene()
     for it in s.items {
         assert is_closed_oriented(weld_closed(it.mesh))
@@ -12,19 +13,24 @@ test "copies, decals and frames stay together" {
         if it.name.starts_with("k_") { assert it.decals.len() == 1 && it.decals[0].at.dist(it.mesh.bounds().center()) < 1e-9 }
     }
     assert refused("a = cut([box(1), box(2)])")
+    }
 }
 
 test "memory is asked for before it is used" {
+    provide { std.tasks.PoolTasks } {
     for t in ["sphere(1, segs=65536)", "torus(3, 1, segs=65536)", "box(1) | smooth_add(box(1), r=0.1, res=1024)", "box(1) | smooth_add(box(1), r=0.1, voxel_size=0.000000001)", "box(1) | remesh(0.000000001)", "box(1) | deform(\"twist\", angle=9, subdivs=4096)"] { assert refused("a = ${t}") }
+    }
 }
 
 test "bodies keep their cavities" {
+    provide { std.tasks.PoolTasks } {
     let s = run_ok("a = box(4) | cut(sphere(1))\n_b = box(1) | inst(at=[(0, 0, 0), (10, 0, 0)])\n_c = box(1, at=(1, 0, 0))\nb = box(1) | move(0, 0, 9)\nassert(not connected([_b, _c]))")?
     let .Some(a) = s.part("a") else { assert false; return }
     let two = a.mesh.clone()
     two.append(a.mesh.translate(v3(9.0, 0.0, 0.0)))
     assert shell_parts(two).len() == 4 && solid_parts(two).len() == 2
     assert (union_all(solid_parts(two))?.volume() - 2.0 * a.mesh.volume()).abs() < 1e-6
+    }
 }
 
 test "small files that unfold without end are refused" {
@@ -64,6 +70,7 @@ test "USD headers, resets and nested shapes" {
 fn usda_width(t: str) -> f64 fails { Bad } { import_file("a.usda", std.bytes.of_str(t), 1.0)?.mesh.bounds().size().x }
 
 test "drawings follow their styles" {
+    provide { std.tasks.PoolTasks } {
     for q in [("<svg display=\"none\"><rect width=\"2\" height=\"2\"/></svg>", false), ("<svg><style>.a{fill:none}.b{fill:black}</style><rect class=\"b a\" width=\"2\" height=\"2\"/></svg>", true), ("<svg><symbol id=\"s\" fill=\"none\"><rect width=\"2\" height=\"2\"/></symbol><use href=\"#s\"/><rect width=\"1\" height=\"1\"/></svg>", true)] {
         let r = try import_outline("a.svg", std.bytes.of_str(q.0), 1.0, 8)
         assert r.is_ok() == q.1
@@ -71,9 +78,11 @@ test "drawings follow their styles" {
     }
     let named = "0\nSECTION\n2\nENTITIES\n0\nLWPOLYLINE\n8\n3DFACE\n90\n3\n70\n1\n10\n0\n20\n0\n10\n1\n20\n0\n10\n0\n20\n1\n0\nENDSEC\n0\nEOF\n"
     assert !dxf_holds_faces(std.bytes.of_str(named)) && dxf_holds_faces(std.bytes.of_str(export_dxf(Scene.of_mesh(box_mesh(1.0, 1.0, 1.0)))?))
+    }
 }
 
 test "names, links and tables are read as written" {
+    provide { std.tasks.PoolTasks } {
     let s = run_ok("a_b = box(1) | mat(\"A B\", color=(1, 0, 0))\na__b = box(1, at=(3, 0, 0)) | mat(\"A_B\", color=(0, 1, 0))")?.scene()
     assert import_file("a.dxf", export_scene(s, "dxf")?, 1.0)?.parts.len() == 2
     assert mtl_name(s, s.items[0].mesh.tris[0].mat) != mtl_name(s, s.items[1].mesh.tris[0].mat)
@@ -88,11 +97,14 @@ test "names, links and tables are read as written" {
     files.insert("m/x/p.png", encode_png(1, 1, [9u8, 9u8, 9u8, 255u8]))
     let r = import_file("m/a.obj", std.bytes.of_str("mtllib x/a.mtl\nusemtl k\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"), 1.0, 8, Side { dir: "m/", files })?
     assert r.images.len() == 1
+    }
 }
 
 test "marks stay on the faces that were chosen" {
+    provide { std.tasks.PoolTasks } {
     assert refused("p = box(4, 4, 1) | imprint(rect2d(1, 1, at=(-1, 0)), tag=\"patch\") | imprint(circle2d(0.25, at=(1, 0)), faces=\"patch\", tag=\"second\")")
     let _ = run_ok("p = box(4, 4, 1) | imprint(rect2d(1, 1, at=(-1, 0)), tag=\"patch\") | imprint(circle2d(0.25, at=(-1, 0)), faces=\"patch\", tag=\"second\")")?
+    }
 }
 
 test "scattered bodies do not overflow the tree" {

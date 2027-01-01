@@ -193,6 +193,7 @@ pub fn from_dialect(src: str, dialect: str) -> str fails { Bad } {
 }
 
 test "compact scripts build the same solids" {
+    provide { std.tasks.PoolTasks } {
     let src = "units mm # plate\nnew p box 40 20 4 z0 0\nsub p cyl 2 10 24 @ 15 5 2 , -15 5 2 , 0 -5 2\nbev p vertical 2 4\nnew c cone 3 1 6 y @ 0 0 20\ncyl d 1 6/2 ax x\nmov d 0 0 10*3\nadd p c\nckpt k\nscl p 2 2 2\nrb k\nnew r rev 32 0,0 2,0 2,3 0,3 @ 50 0 0\nnew e ext2 0 2 0,0 4,0 0,4 @ 60 0 0\nmir e x\ndel d"
     let a = Session.new()
     a.run(compact_to_pipe(src)?)?
@@ -207,5 +208,6 @@ test "compact scripts build the same solids" {
     for bad in ["new p box 1 1", "new p box 1 1 1 7", "sub p", "bev p all 1 2 3", "mov p 1 2 x", "new 1p box 1 1 1", "fly p", "new p box 1 1 1 @ 1 2", "new p rev 8 1", "shl p 1 ajar"] {
         let said = compact_to_pipe("\n${bad}") catch { Bad { msg } => msg }
         assert said.starts_with("line 2: ")
+    }
     }
 }

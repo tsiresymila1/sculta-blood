@@ -1362,6 +1362,7 @@ pub fn import_step(bytes: Vec<u8>, unit: f64, segs: u64) -> Imported fails { Bad
 }
 
 test "step solids read back" {
+    provide { std.tasks.PoolTasks } {
     let s = run_ok("units(\"mm\")\na = box(4, 4, 1) | cut(cyl(0.5, 3)) | add(cyl(0.8, 1, at=(1, 1, 0.8)))\nb = sphere(1, at=(9, 0, 0)) | cut(box(1, 1, 1, at=(9, 0, 1)))\nc = torus(2, 0.5) | rot(20, 0, 0) | move(0, 9, 0)\nd = box(2) | cut(box(1)) | move(9, 9, 0)\ne = cone(1, 0, 2) | rot(0, 50, 0) | move(-9, 0, 0)\nf = box(3, 3, 1) | bevel(vertical, 0.4, segs=6) | cut(cone(0.3, 0.6, 2)) | move(-9, 9, 0)")?.scene()
     for it in s.items {
         let one = s.clone()
@@ -1375,9 +1376,11 @@ test "step solids read back" {
     let (text, _rough) = export_step(s)?
     let m = import_step(std.bytes.of_str(text), 0.0254, 32)?.mesh
     assert (m.volume() * 25.4 * 25.4 * 25.4 / s.merged().volume() - 1.0).abs() < 0.03
+    }
 }
 
 test "broken step files are rejected, never trusted" {
+    provide { std.tasks.PoolTasks } {
     let s = run_ok("a = cyl(1, 2, segs=16) | cut(box(1, 1, 3)) | bevel(top_rim, 0.1, segs=2)")?.scene()
     let good = std.bytes.of_str(export_step(s)?.0)
     assert import_step(good.clone(), 1.0, 8)?.mesh.tris.len() > 0
@@ -1387,9 +1390,11 @@ test "broken step files are rejected, never trusted" {
         for x in [57u8, 45u8, 35u8, 41u8, 36u8] { let odd = good.clone(); odd[at] = x; let _ = try import_step(odd, 1.0, 8) }
         at = at + 97
     }
+    }
 }
 
 test "odd but valid step files, and traps" {
+    provide { std.tasks.PoolTasks } {
     let s = run_ok("units(\"mm\")\na = box(2, 2, 2)")?.scene()
     let t = export_step(s)?.0
     let read = import_step(std.bytes.of_str(t.replace("sculta-blood solids", "DATA model")), 0.001, 16)?
@@ -1408,4 +1413,5 @@ test "odd but valid step files, and traps" {
     let first = t[shell..t.len()].find(",#") catch { NotFound {} => return }
     let cut = "${t[0..shell]}CLOSED_SHELL('',(#${t[shell + first + 2..t.len()]}"
     assert (try import_step(std.bytes.of_str(cut), 0.001, 16)).is_err()
+    }
 }

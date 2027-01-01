@@ -667,11 +667,13 @@ pub fn export_step(s: Scene) -> (str, Vec<str>) fails { Bad } {
 }
 
 test "step rebuilds exact surfaces" {
+    provide { std.tasks.PoolTasks } {
     let s = run_ok("a = box(4, 4, 1) | cut(cyl(0.5, 3)) | add(cyl(0.8, 1, at=(1, 1, 0.8)))\nb = sphere(1, at=(9, 0, 0)) | cut(box(1, 1, 1, at=(9, 0, 1)))\nc = torus(2, 0.5) | rot(20, 0, 0) | move(0, 9, 0)\nd = box(2) | cut(box(1)) | move(9, 9, 0)")?.scene()
     let (t, rough) = export_step(s)?
     assert rough.is_empty()
     assert t.contains("CYLINDRICAL_SURFACE") && t.contains("SPHERICAL_SURFACE") && t.contains("TOROIDAL_SURFACE") && t.contains("CIRCLE(")
     assert t.contains("BREP_WITH_VOIDS") && t.contains("ORIENTED_CLOSED_SHELL") && !t.contains("POLY_LOOP")
+    }
 }
 
 test "arcs are found in outlines" {

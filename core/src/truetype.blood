@@ -340,7 +340,7 @@ fn Font.run_glyph(f: Font, c: Cff, local: Vec<u64>, from: u64, to: u64, segs: u6
 }
 
 // Text centred on the origin like the built-in font, capitals `height` tall.
-pub fn font_sketch(file: Vec<u8>, text: str, height: f64, segs: u64) -> Sketch fails { Bad } {
+pub fn font_sketch(file: Vec<u8>, text: str, height: f64, segs: u64) -> Sketch needs { std.tasks.Tasks } fails { Bad } {
     let f = open_font(file)?
     // Size of a capital, or most of the em without one.
     let flat: Vec<Vec<Vec2>> = []

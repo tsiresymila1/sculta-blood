@@ -432,6 +432,7 @@ pub fn export_fbx(s: Scene) -> Vec<u8> fails { Bad } {
 }
 
 test "parts, groups and names survive a trip through files" {
+    provide { std.tasks.PoolTasks } {
     let s = run_ok("units(\"mm\")\na = box(2) | mat(\"red\", color=(1, 0, 0)) | group(\"arm/hand\")\nb = cyl(1, 3, at=(5, 0, 0)) | group(\"arm\")\nc = box(1, at=(0, 9, 0))")?.scene()
     for f in ["glb", "step"] {
         let t = Session.new()
@@ -446,6 +447,7 @@ test "parts, groups and names survive a trip through files" {
         }
     }
     assert part_name("L-Bracket (2)") == "L_Bracket_2" && part_name("8 nuts") == "p_8_nuts" && part_name("--") == "part"
+    }
 }
 
 // Records of a binary FBX node list; false when an offset does not add up.
@@ -463,9 +465,11 @@ fn fbx_sound(b: Vec<u8>, from: u64, end: u64) -> bool {
 }
 
 test "fbx and collada describe every part" {
+    provide { std.tasks.PoolTasks } {
     let s = run_ok("a = box(2) | mat(\"r\", color=(1, 0, 0), faces=top) | group(\"g\")\nb = sphere(1, at=(5, 0, 0))")?.scene()
     let f = export_fbx(s)?
     assert fbx_sound(f, 27, f.len())
     let d = export_dae(s, "")
     assert d.split("<geometry ").len() == 3 && d.split("<triangles ").len() == 4 && d.contains("name=\"g\"")
+    }
 }

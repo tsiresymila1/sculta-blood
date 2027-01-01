@@ -158,6 +158,7 @@ test "unwrap stays in the unit square without overlap" {
 }
 
 test "coordinates survive booleans" {
+    provide { std.tasks.PoolTasks } {
     let m = box_mesh(2.0, 2.0, 2.0)
     map_uvs(mut m, "box", 2, 0.5)?
     let r = boolean(m, cyl_mesh(0.4, 3.0, 24).translate(v3(0.2, 0.1, 0.0)), .Difference)?
@@ -170,4 +171,5 @@ test "coordinates survive booleans" {
         seen = seen + 1
     }
     assert seen > 20
+    }
 }
